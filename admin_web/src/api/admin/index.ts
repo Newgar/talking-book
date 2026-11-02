@@ -1,0 +1,139 @@
+import request from "@/utils/request";
+import type { AdminUser, Paged, TemplateMeta, UsageEntry, UsageStat, WalletTxn } from "./types";
+
+/**
+ * 后端列表接口可能直接返回数组，也可能包在 `items` / `users` / `ledger` 里。
+ */
+export function asList<T>(data: unknown, key = "items"): T[] {
+  if (Array.isArray(data)) return data as T[];
+
+  if (data && typeof data === "object") {
+    const record = data as Record<string, unknown>;
+    const candidate =
+      record[key] ??
+      record.items ??
+      record.list ??
+      record.users ??
+      record.templates ??
+      record.ledger ??
+      record.usage;
+    if (Array.isArray(candidate)) return candidate as T[];
+
+    // 兼容其他字段名：返回对象里第一个数组值
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) return value as T[];
+    }
+  }
+  return [];
+}
+
+function toPaged<T>(data: unknown, key: string): Paged<T> {
+  const items = asList<T>(data, key);
+  const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  const total = typeof record?.total === "number" ? record.total : items.length;
+  return { items, total };
+}
+
+function buildQuery(params: Record<string, string | number | undefined | null>): string {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== "") {
+      search.set(key, String(value));
+    }
+  });
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+/** 登录：POST /admin/login */
+export function login(payload: { username: string; password: string }) {
+  return request<{ token: string; token_type?: string; user?: AdminUser | null }>({
+    url: "/admin/login",
+    method: "post",
+    data: payload,
+  });
+}
+
+/** 用户列表：GET /admin/users */
+export function fetchUsers(limit = 50, offset = 0): Promise<Paged<AdminUser>> {
+  return request<unknown>({
+    url: `/admin/users${buildQuery({ limit, offset })}`,
+    method: "get",
+  }).then((data) => toPaged<AdminUser>(data, "users"));
+}
+
+/** 调整积分（正负均可）：POST /admin/users/{id}/points */
+export function adjustUserPoints(
+  userId: number,
+  amount: number,
+  note: string,
+): Promise<unknown> {
+  return request({
+    url: `/admin/users/${userId}/points`,
+    method: "post",
+    data: { amount, note },
+  });
+}
+
+export interface WalletQuery {
+  userId?: number | null;
+  limit?: number;
+  offset?: number;
+}
+
+export function buildWalletPath(query: WalletQuery = {}): string {
+  return `/admin/wallet${buildQuery({
+    user_id: query.userId,
+    limit: query.limit ?? 50,
+    offset: query.offset ?? 0,
+  })}`;
+}
+
+/** 钱包流水：GET /admin/wallet */
+export function fetchWallet(query: WalletQuery = {}): Promise<Paged<WalletTxn>> {
+  return request<unknown>({ url: buildWalletPath(query), method: "get" }).then((data) =>
+    toPaged<WalletTxn>(data, "items"),
+  );
+}
+
+export interface UsageQuery {
+  userId?: number | null;
+  modality?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function buildUsagePath(query: UsageQuery = {}): string {
+  return `/admin/usage${buildQuery({
+    user_id: query.userId,
+    modality: query.modality,
+    from: query.from,
+    to: query.to,
+    limit: query.limit ?? 50,
+    offset: query.offset ?? 0,
+  })}`;
+}
+
+/** 用量明细：GET /admin/usage */
+export function fetchUsage(query: UsageQuery = {}): Promise<Paged<UsageEntry>> {
+  return request<unknown>({ url: buildUsagePath(query), method: "get" }).then((data) =>
+    toPaged<UsageEntry>(data, "items"),
+  );
+}
+
+/** 按天/模态聚合统计：GET /admin/usage/stats */
+export function fetchUsageStats(days = 7): Promise<UsageStat[]> {
+  return request<unknown>({
+    url: `/admin/usage/stats${buildQuery({ days })}`,
+    method: "get",
+  }).then((data) => asList<UsageStat>(data, "items"));
+}
+
+/** 模板列表：GET /admin/templates */
+export function fetchTemplates(): Promise<TemplateMeta[]> {
+  return request<unknown>({ url: "/admin/templates", method: "get" }).then((data) =>
+    asList<TemplateMeta>(data, "templates"),
+  );
+}
