@@ -171,9 +171,12 @@ export function useCommandPalette() {
    */
   function loadRoutes(routes: RouteRecordRaw[], parentPath = "") {
     routes.forEach((route) => {
-      const path = route.path.startsWith("/")
-        ? route.path
-        : `${parentPath}${parentPath.endsWith("/") ? "" : "/"}${route.path}`;
+      const path =
+        route.path === ""
+          ? parentPath
+          : route.path.startsWith("/")
+            ? route.path
+            : `${parentPath}${parentPath.endsWith("/") ? "" : "/"}${route.path}`;
 
       if (EXCLUDED_PATHS.includes(route.path) || isExternal(route.path)) return;
 

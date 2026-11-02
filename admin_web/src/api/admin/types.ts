@@ -66,6 +66,21 @@ export interface TemplateMeta {
   active?: boolean | null;
 }
 
+export interface PriceConfig {
+  id?: number;
+  kind: string;
+  unit: string;
+  unit_price: number;
+  active: boolean;
+}
+
+export interface PriceInput {
+  kind: string;
+  unit: string;
+  unit_price: number;
+  active: boolean;
+}
+
 export interface Paged<T> {
   items: T[];
   total: number;

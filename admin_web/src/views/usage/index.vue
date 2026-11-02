@@ -31,75 +31,6 @@
       </el-tag>
     </div>
 
-    <el-card shadow="never" class="page-search">
-      <el-form inline @submit.prevent="applyFilter">
-        <el-form-item label="用户">
-          <el-select
-            v-model="userId"
-            placeholder="全部用户"
-            clearable
-            filterable
-            class="w-220px"
-            @change="applyFilter"
-          >
-            <el-option
-              v-for="user in users"
-              :key="user.id"
-              :label="`${user.nickname}（#${user.id}）`"
-              :value="user.id"
-            />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item label="模态">
-          <el-select
-            v-model="modality"
-            placeholder="全部模态"
-            clearable
-            class="w-140px"
-            @change="applyFilter"
-          >
-            <el-option
-              v-for="item in MODALITY_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item label="时间">
-          <el-date-picker
-            v-model="dateRange"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            range-separator="至"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
-            unlink-panels
-            class="w-260px"
-            @change="applyFilter"
-          />
-        </el-form-item>
-
-        <el-form-item>
-          <el-button type="primary" @click="applyFilter">查询</el-button>
-          <el-button @click="resetFilter">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <div class="page-toolbar">
-      <div class="page-toolbar__left">
-        <span class="text-13px text-[var(--el-text-color-secondary)]">
-          共 {{ total }} 条记录
-        </span>
-      </div>
-      <div class="page-toolbar__right">
-        <el-button :loading="loading || statsLoading" @click="refresh">刷新</el-button>
-      </div>
-    </div>
-
     <el-alert
       v-if="loadError"
       :title="loadError"
@@ -108,7 +39,54 @@
       :closable="false"
     />
 
-    <el-card shadow="never" class="page-content">
+    <el-card shadow="never" class="page-card">
+      <div class="filter-bar">
+        <span class="filter-bar__label">用户</span>
+        <el-select
+          v-model="userId"
+          placeholder="全部用户"
+          clearable
+          filterable
+          class="w-220px"
+        >
+          <el-option
+            v-for="user in users"
+            :key="user.id"
+            :label="`${user.nickname}（#${user.id}）`"
+            :value="user.id"
+          />
+        </el-select>
+
+        <span class="filter-bar__label">模态</span>
+        <el-select v-model="modality" placeholder="全部模态" class="w-140px">
+          <el-option label="全部模态" value="" />
+          <el-option
+            v-for="item in MODALITY_OPTIONS"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+
+        <span class="filter-bar__label">日期</span>
+        <el-date-picker
+          v-model="dateRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          range-separator="至"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          unlink-panels
+          class="w-260px"
+        />
+
+        <div class="filter-bar__actions">
+          <el-button type="primary" :loading="loading" @click="applyFilter">查询</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+          <el-button :loading="loading || statsLoading" @click="refresh">刷新</el-button>
+        </div>
+      </div>
+
       <el-table
         v-loading="loading"
         :data="entries"
@@ -153,13 +131,13 @@
         </el-table-column>
       </el-table>
 
-      <div class="page-pagination">
+      <div class="pager">
         <el-pagination
           v-model:current-page="page"
           :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100, 200]"
-          layout="total, sizes, prev, pager, next, jumper"
+          layout="sizes, prev, pager, next, jumper"
           background
           @current-change="loadUsage"
           @size-change="handleSizeChange"
@@ -279,7 +257,7 @@ function userLabel(id: number): string {
 
 async function loadUsers(): Promise<void> {
   try {
-    const result = await fetchUsers(200, 0);
+    const result = await fetchUsers({ limit: 200, offset: 0 });
     users.value = result.items;
   } catch {
     users.value = [];

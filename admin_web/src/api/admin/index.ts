@@ -1,5 +1,14 @@
 import request from "@/utils/request";
-import type { AdminUser, Paged, TemplateMeta, UsageEntry, UsageStat, WalletTxn } from "./types";
+import type {
+  AdminUser,
+  Paged,
+  PriceConfig,
+  PriceInput,
+  TemplateMeta,
+  UsageEntry,
+  UsageStat,
+  WalletTxn,
+} from "./types";
 
 /**
  * 后端列表接口可能直接返回数组，也可能包在 `items` / `users` / `ledger` 里。
@@ -15,6 +24,7 @@ export function asList<T>(data: unknown, key = "items"): T[] {
       record.list ??
       record.users ??
       record.templates ??
+      record.prices ??
       record.ledger ??
       record.usage;
     if (Array.isArray(candidate)) return candidate as T[];
@@ -54,12 +64,27 @@ export function login(payload: { username: string; password: string }) {
   });
 }
 
+export interface UsersQuery {
+  keyword?: string;
+  role?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function buildUsersPath(query: UsersQuery = {}): string {
+  return `/admin/users${buildQuery({
+    keyword: query.keyword,
+    role: query.role,
+    limit: query.limit ?? 50,
+    offset: query.offset ?? 0,
+  })}`;
+}
+
 /** 用户列表：GET /admin/users */
-export function fetchUsers(limit = 50, offset = 0): Promise<Paged<AdminUser>> {
-  return request<unknown>({
-    url: `/admin/users${buildQuery({ limit, offset })}`,
-    method: "get",
-  }).then((data) => toPaged<AdminUser>(data, "users"));
+export function fetchUsers(query: UsersQuery = {}): Promise<Paged<AdminUser>> {
+  return request<unknown>({ url: buildUsersPath(query), method: "get" }).then((data) =>
+    toPaged<AdminUser>(data, "users"),
+  );
 }
 
 /** 调整积分（正负均可）：POST /admin/users/{id}/points */
@@ -77,6 +102,9 @@ export function adjustUserPoints(
 
 export interface WalletQuery {
   userId?: number | null;
+  type?: string;
+  from?: string;
+  to?: string;
   limit?: number;
   offset?: number;
 }
@@ -84,6 +112,9 @@ export interface WalletQuery {
 export function buildWalletPath(query: WalletQuery = {}): string {
   return `/admin/wallet${buildQuery({
     user_id: query.userId,
+    type: query.type,
+    from: query.from,
+    to: query.to,
     limit: query.limit ?? 50,
     offset: query.offset ?? 0,
   })}`;
@@ -136,4 +167,20 @@ export function fetchTemplates(): Promise<TemplateMeta[]> {
   return request<unknown>({ url: "/admin/templates", method: "get" }).then((data) =>
     asList<TemplateMeta>(data, "templates"),
   );
+}
+
+/** 价目表：GET /admin/prices */
+export function fetchPrices(): Promise<PriceConfig[]> {
+  return request<unknown>({ url: "/admin/prices", method: "get" }).then((data) =>
+    asList<PriceConfig>(data, "prices"),
+  );
+}
+
+/** 新增或更新价格（按 kind upsert）：POST /admin/prices */
+export function savePrice(payload: PriceInput): Promise<PriceConfig> {
+  return request<PriceConfig>({
+    url: "/admin/prices",
+    method: "post",
+    data: payload,
+  });
 }

@@ -1,16 +1,5 @@
 <template>
   <div class="page-container">
-    <div class="page-toolbar">
-      <div class="page-toolbar__left">
-        <span class="text-13px text-[var(--el-text-color-secondary)]">
-          云端登记的模板版本与校验信息
-        </span>
-      </div>
-      <div class="page-toolbar__right">
-        <el-button :loading="loading" @click="loadTemplates">刷新</el-button>
-      </div>
-    </div>
-
     <el-alert
       v-if="loadError"
       :title="loadError"
@@ -19,10 +8,34 @@
       :closable="false"
     />
 
-    <el-card shadow="never" class="page-content">
+    <el-card shadow="never" class="page-card">
+      <div class="filter-bar">
+        <span class="filter-bar__label">关键字</span>
+        <el-input
+          v-model="keyword"
+          placeholder="模板 ID / 名称"
+          clearable
+          class="w-240px"
+          @keyup.enter="applyFilter"
+          @clear="applyFilter"
+        />
+
+        <span class="filter-bar__label">类型</span>
+        <el-select v-model="kind" placeholder="全部类型" class="w-140px">
+          <el-option label="全部类型" value="" />
+          <el-option v-for="item in kindOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+
+        <div class="filter-bar__actions">
+          <el-button type="primary" :loading="loading" @click="applyFilter">查询</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+          <el-button :loading="loading" @click="refresh">刷新</el-button>
+        </div>
+      </div>
+
       <el-table
         v-loading="loading"
-        :data="templates"
+        :data="pagedTemplates"
         stripe
         empty-text="暂无模板数据"
         height="100%"
@@ -58,7 +71,17 @@
         </el-table-column>
       </el-table>
 
-      <div />
+      <div class="pager">
+        <el-pagination
+          v-model:current-page="page"
+          :page-size="pageSize"
+          :total="filteredTemplates.length"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="sizes, prev, pager, next, jumper"
+          background
+          @size-change="handleSizeChange"
+        />
+      </div>
     </el-card>
   </div>
 </template>
@@ -73,6 +96,33 @@ defineOptions({ name: "Templates" });
 const templates = ref<TemplateMeta[]>([]);
 const loading = ref(false);
 const loadError = ref("");
+const keyword = ref("");
+const kind = ref("");
+const page = ref(1);
+const pageSize = ref(20);
+
+const kindOptions = computed(() => {
+  const kinds = new Set(
+    templates.value
+      .map((item) => item.kind)
+      .filter((item): item is string => Boolean(item)),
+  );
+  return kinds.size ? [...kinds] : ["docx", "book"];
+});
+
+const filteredTemplates = computed(() => {
+  const text = keyword.value.trim().toLowerCase();
+  return templates.value.filter((item) => {
+    if (kind.value && (item.kind || "docx") !== kind.value) return false;
+    if (!text) return true;
+    return [item.id, item.name].some((value) => value.toLowerCase().includes(text));
+  });
+});
+
+const pagedTemplates = computed(() => {
+  const start = (page.value - 1) * pageSize.value;
+  return filteredTemplates.value.slice(start, start + pageSize.value);
+});
 
 function shortHash(value?: string | null): string {
   if (!value) return "—";
@@ -90,6 +140,25 @@ async function loadTemplates(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+function applyFilter(): void {
+  page.value = 1;
+}
+
+function resetFilter(): void {
+  keyword.value = "";
+  kind.value = "";
+  page.value = 1;
+}
+
+async function refresh(): Promise<void> {
+  await loadTemplates();
+}
+
+function handleSizeChange(size: number): void {
+  pageSize.value = size;
+  page.value = 1;
 }
 
 onMounted(loadTemplates);

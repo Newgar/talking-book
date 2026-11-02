@@ -181,6 +181,7 @@ const quickLinks = [
   { title: "用户管理", desc: "查看用户并调整积分", path: "/users", icon: "i-svg:group" },
   { title: "钱包流水", desc: "核对充值、消费与调整", path: "/wallet", icon: "i-svg:table" },
   { title: "用量统计", desc: "按用户、模态与时间筛选", path: "/usage", icon: "i-svg:monitor" },
+  { title: "价格设置", desc: "维护各计费项单价", path: "/prices", icon: "i-svg:setting" },
   { title: "模板列表", desc: "查看云端模板版本", path: "/templates", icon: "i-svg:document" },
 ];
 
@@ -193,7 +194,7 @@ async function loadAll(): Promise<void> {
   errorText.value = "";
 
   const [usersResult, statsResult] = await Promise.allSettled([
-    fetchUsers(200, 0),
+    fetchUsers({ limit: 200, offset: 0 }),
     fetchUsageStats(7),
   ]);
 

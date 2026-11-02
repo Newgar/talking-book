@@ -5,7 +5,17 @@ vi.mock("@/utils/request", () => ({
 }));
 
 import request from "@/utils/request";
-import { adjustUserPoints, fetchUsage, fetchUsers, login } from "./admin";
+import {
+  adjustUserPoints,
+  buildUsagePath,
+  buildUsersPath,
+  buildWalletPath,
+  fetchPrices,
+  fetchUsage,
+  fetchUsers,
+  login,
+  savePrice,
+} from "./admin";
 import { buildErrorMessage } from "@/utils/http-error";
 
 const mockedRequest = vi.mocked(request);
@@ -33,7 +43,7 @@ describe("admin api", () => {
       users: [{ id: 1, nickname: "设备用户", role: "user", points_balance: 10 }],
     });
 
-    const result = await fetchUsers(20, 40);
+    const result = await fetchUsers({ limit: 20, offset: 40 });
 
     expect(mockedRequest).toHaveBeenCalledWith({
       url: "/admin/users?limit=20&offset=40",
@@ -41,6 +51,71 @@ describe("admin api", () => {
     });
     expect(result.total).toBe(1);
     expect(result.items[0]?.nickname).toBe("设备用户");
+  });
+
+  it("用户列表拼接关键字与角色筛选", () => {
+    expect(buildUsersPath({ keyword: "dev", role: "admin", limit: 20, offset: 40 })).toBe(
+      "/admin/users?keyword=dev&role=admin&limit=20&offset=40",
+    );
+  });
+
+  it("钱包流水拼接用户、类型与日期筛选", () => {
+    expect(
+      buildWalletPath({
+        userId: 3,
+        type: "consume",
+        from: "2026-11-01",
+        to: "2026-11-02",
+        limit: 20,
+        offset: 0,
+      }),
+    ).toBe("/admin/wallet?user_id=3&type=consume&from=2026-11-01&to=2026-11-02&limit=20&offset=0");
+  });
+
+  it("用量筛选参数拼接", () => {
+    expect(
+      buildUsagePath({
+        userId: 3,
+        modality: "image",
+        from: "2026-11-01",
+        to: "2026-11-02",
+        limit: 50,
+        offset: 0,
+      }),
+    ).toBe("/admin/usage?user_id=3&modality=image&from=2026-11-01&to=2026-11-02&limit=50&offset=0");
+  });
+
+  it("价格列表走 GET /admin/prices 并解包 prices", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      prices: [{ id: 1, kind: "outline", unit: "page", unit_price: 2, active: true }],
+    });
+
+    const result = await fetchPrices();
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/prices",
+      method: "get",
+    });
+    expect(result[0]?.kind).toBe("outline");
+    expect(result[0]?.unit_price).toBe(2);
+  });
+
+  it("保存价格走 POST /admin/prices", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      id: 1,
+      kind: "outline",
+      unit: "page",
+      unit_price: 3,
+      active: false,
+    });
+
+    await savePrice({ kind: "outline", unit: "page", unit_price: 3, active: false });
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/prices",
+      method: "post",
+      data: { kind: "outline", unit: "page", unit_price: 3, active: false },
+    });
   });
 
   it("调整积分走 POST /admin/users/{id}/points", async () => {

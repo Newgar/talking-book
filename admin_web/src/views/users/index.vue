@@ -1,26 +1,5 @@
 <template>
   <div class="page-container">
-    <div class="page-toolbar">
-      <div class="page-toolbar__left">
-        <el-input
-          v-model="keyword"
-          placeholder="搜索昵称 / 设备号 / 令牌"
-          clearable
-          class="w-260px"
-        >
-          <template #prefix>
-            <el-icon><Search /></el-icon>
-          </template>
-        </el-input>
-        <span class="text-12px text-[var(--el-text-color-secondary)]">
-          共 {{ total }} 位用户
-        </span>
-      </div>
-      <div class="page-toolbar__right">
-        <el-button :loading="loading" @click="loadUsers">刷新</el-button>
-      </div>
-    </div>
-
     <el-alert
       v-if="loadError"
       :title="loadError"
@@ -29,10 +8,39 @@
       :closable="false"
     />
 
-    <el-card shadow="never" class="page-content">
+    <el-card shadow="never" class="page-card">
+      <div class="filter-bar">
+        <span class="filter-bar__label">关键字</span>
+        <el-input
+          v-model="keyword"
+          placeholder="昵称 / 标签 / 设备号"
+          clearable
+          class="w-240px"
+          @keyup.enter="applyFilter"
+          @clear="applyFilter"
+        >
+          <template #prefix>
+            <el-icon><Search /></el-icon>
+          </template>
+        </el-input>
+
+        <span class="filter-bar__label">角色</span>
+        <el-select v-model="role" placeholder="全部角色" class="w-140px">
+          <el-option label="全部角色" value="" />
+          <el-option label="用户" value="user" />
+          <el-option label="管理员" value="admin" />
+        </el-select>
+
+        <div class="filter-bar__actions">
+          <el-button type="primary" :loading="loading" @click="applyFilter">查询</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+          <el-button :loading="loading" @click="refresh">刷新</el-button>
+        </div>
+      </div>
+
       <el-table
         v-loading="loading"
-        :data="filteredUsers"
+        :data="users"
         stripe
         empty-text="暂无用户数据"
         height="100%"
@@ -49,7 +57,7 @@
         <el-table-column label="角色" width="96">
           <template #default="{ row }">
             <el-tag :type="row.role === 'admin' ? 'danger' : 'info'" effect="plain">
-              {{ row.role === "admin" ? "管理员" : row.role }}
+              {{ row.role === "admin" ? "管理员" : "用户" }}
             </el-tag>
           </template>
         </el-table-column>
@@ -87,13 +95,13 @@
         </el-table-column>
       </el-table>
 
-      <div class="page-pagination">
+      <div class="pager">
         <el-pagination
           v-model:current-page="page"
           :page-size="pageSize"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
-          layout="total, sizes, prev, pager, next, jumper"
+          layout="sizes, prev, pager, next, jumper"
           background
           @current-change="loadUsers"
           @size-change="handleSizeChange"
@@ -159,21 +167,12 @@ const page = ref(1);
 const pageSize = ref(20);
 const total = ref(0);
 const keyword = ref("");
+const role = ref("");
 
 const dialogVisible = ref(false);
 const submitting = ref(false);
 const current = ref<AdminUser | null>(null);
 const form = reactive({ amount: 0, note: "" });
-
-const filteredUsers = computed(() => {
-  const text = keyword.value.trim().toLowerCase();
-  if (!text) return users.value;
-  return users.value.filter((user) =>
-    [String(user.id), user.nickname, user.device_id, user.device_id_masked, user.newapi_token_id]
-      .filter((item) => item !== undefined && item !== null)
-      .some((item) => String(item).toLowerCase().includes(text)),
-  );
-});
 
 function formatInt(value?: number | null): string {
   return Number(value ?? 0).toLocaleString("zh-CN");
@@ -193,7 +192,12 @@ async function loadUsers(): Promise<void> {
   loading.value = true;
   loadError.value = "";
   try {
-    const result = await fetchUsers(pageSize.value, (page.value - 1) * pageSize.value);
+    const result = await fetchUsers({
+      keyword: keyword.value.trim(),
+      role: role.value,
+      limit: pageSize.value,
+      offset: (page.value - 1) * pageSize.value,
+    });
     users.value = result.items;
     total.value = result.total;
   } catch (error) {
@@ -203,6 +207,21 @@ async function loadUsers(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+function applyFilter(): void {
+  page.value = 1;
+  void loadUsers();
+}
+
+function resetFilter(): void {
+  keyword.value = "";
+  role.value = "";
+  applyFilter();
+}
+
+function refresh(): void {
+  void loadUsers();
 }
 
 function handleSizeChange(size: number): void {
