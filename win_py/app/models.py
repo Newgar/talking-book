@@ -76,11 +76,13 @@ class CharacterIn(ApiModel):
     id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
     name_cn: str = Field(min_length=1, max_length=100)
     name_en: str = Field(min_length=1, max_length=100)
+    voice_preset: str | None = Field(default=None, max_length=100)
 
 
 class CharacterUpdate(ApiModel):
     name_cn: str | None = Field(default=None, min_length=1, max_length=100)
     name_en: str | None = Field(default=None, min_length=1, max_length=100)
+    voice_preset: str | None = Field(default=None, max_length=100)
 
 
 class ProjectCreate(ApiModel):
@@ -134,6 +136,18 @@ class CloudLoginRequest(ApiModel):
 class TaskCreate(ApiModel):
     type: str = Field(min_length=1, max_length=64)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class OutlineGenerateRequest(ApiModel):
+    theme: str = Field(min_length=1, max_length=200)
+    page_count: int = Field(ge=3, le=30)
+    character_ids: list[str] | None = Field(default=None, max_length=10)
+    style: dict[str, Any] | None = None
+
+
+class GenerationRequest(ApiModel):
+    # 保留 Any 以便对非法页码（含 ../）统一返回中文 400，而不是框架级 422。
+    numbers: list[Any] | None = Field(default=None, max_length=30)
 
 
 class SettingsUpdate(ApiModel):

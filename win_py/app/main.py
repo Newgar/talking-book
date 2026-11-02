@@ -18,7 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .errors import AppError
-from .routers import characters, export, projects, settings, tasks, templates
+from .routers import characters, export, generation, projects, settings, tasks, templates
+from .services.jobs import JobManager
 from .services.library import CharacterLibrary
 from .services.store import LibraryStore, SettingsStore, load_or_create_token
 
@@ -106,6 +107,9 @@ def create_app(
     application.state.settings = SettingsStore(
         data_path, defaults={"cloud_base_url": cloud_url}
     )
+    application.state.jobs = JobManager()
+    # 测试或桌面端可替换成假客户端；留空时按 session.json 创建真实 CloudClient。
+    application.state.cloud_client_factory = None
 
     @application.exception_handler(AppError)
     async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
@@ -129,6 +133,7 @@ def create_app(
 
     protected = [Depends(require_token)]
     application.include_router(projects.router, dependencies=protected)
+    application.include_router(generation.router, dependencies=protected)
     application.include_router(characters.router, dependencies=protected)
     application.include_router(templates.router, dependencies=protected)
     application.include_router(export.router, dependencies=protected)
