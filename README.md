@@ -55,10 +55,13 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 **两个脚本搞定**
 
 ```powershell
-.\install.ps1     # 首次：装 Python / npm 依赖 + Electron 运行时
+.\install.ps1     # 首次：创建 .venv + 装 Python/npm 依赖 + Electron 运行时
 .\start_dev.ps1   # 启动全部：云端 + 本地后端 + 运营后台 + 桌面端
 .\stop_dev.ps1    # 停止全部
 ```
+
+- Python 依赖装在仓库根的 **`.venv`**，不污染全局环境；`start_dev.ps1` 会自动用 `.venv\Scripts\python.exe`
+- 跑测试也走 venv：`.\.venv\Scripts\python scripts\run_all_tests.py`
 
 - 云端 `http://127.0.0.1:18080/docs`（默认 SQLite + mock 模型，不联网）
 - 本地后端 `http://127.0.0.1:8765`（token 在 `win_py\data\local_token`）

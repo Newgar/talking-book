@@ -72,8 +72,10 @@ foreach ($port in @($ServerPort, $WinPyPort, $AdminPort)) {
     if (-not (Test-PortFree $port)) { Fail "端口 $port 已被占用，请先关闭占用它的程序" }
 }
 
-$python = Get-Command python -ErrorAction SilentlyContinue
-if (-not $python) { Fail '找不到 python，请先运行 .\install.ps1' }
+$venvPython = Join-Path $Root '.venv\Scripts\python.exe'
+if (-not (Test-Path $venvPython)) {
+    Fail '未找到 .venv，请先运行 .\install.ps1'
+}
 $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
 if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
 if (-not $npm) { Fail '找不到 npm，请先运行 .\install.ps1' }
@@ -86,14 +88,14 @@ $services.server = Start-Service 'server' (Join-Path $Root 'server') @(
     "DATABASE_URL=$databaseUrl",
     'JWT_SECRET=dev-jwt-secret-change-me',
     'MACHINE_SALT=dev-machine-salt'
-) "python -m uvicorn app.main:app --host 127.0.0.1 --port $ServerPort"
+) "`"$venvPython`" -m uvicorn app.main:app --host 127.0.0.1 --port $ServerPort"
 
 $services.winpy = Start-Service 'winpy' (Join-Path $Root 'win_py') @(
     "WINPY_PORT=$WinPyPort",
     "WINPY_DATA_DIR=$(Join-Path $Root 'win_py\data')",
     "WINPY_TEMPLATES=$(Join-Path $Root 'templates')",
     "WINPY_CLOUD_URL=http://127.0.0.1:$ServerPort/api/v1"
-) "python -m uvicorn app.main:app --host 127.0.0.1 --port $WinPyPort"
+) "`"$venvPython`" -m uvicorn app.main:app --host 127.0.0.1 --port $WinPyPort"
 
 $services.admin = Start-Service 'admin' (Join-Path $Root 'admin_web') @(
     "VITE_API_BASE=http://127.0.0.1:$ServerPort/api/v1"

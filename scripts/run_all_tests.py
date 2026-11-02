@@ -17,11 +17,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NPM = shutil.which("npm") or shutil.which("npm.cmd") or "npm"
+VENV_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
+PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 
 PYTHON_SUITES = [
-    ("shared", [sys.executable, "-m", "pytest", "shared/tests", "-q"]),
-    ("server", [sys.executable, "-m", "pytest", "server/tests", "-q"]),
-    ("win_py", [sys.executable, "-m", "pytest", "win_py/tests", "-q"]),
+    ("shared", [PYTHON, "-m", "pytest", "shared/tests", "-q"]),
+    ("server", [PYTHON, "-m", "pytest", "server/tests", "-q"]),
+    ("win_py", [PYTHON, "-m", "pytest", "win_py/tests", "-q"]),
 ]
 
 NODE_SUITES = [

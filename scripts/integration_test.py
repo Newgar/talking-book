@@ -37,6 +37,8 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 PROGRAM_ROOT = Path(__file__).resolve().parents[1]
+VENV_PYTHON = PROGRAM_ROOT / ".venv" / "Scripts" / "python.exe"
+PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 WIN_PY_DIR = PROGRAM_ROOT / "win_py"
 FIXTURES = PROGRAM_ROOT / "scripts" / "fixtures"
 
@@ -88,7 +90,7 @@ class UvicornProcess:
         self._log = self.log_path.open("wb")
         self.proc = subprocess.Popen(
             [
-                sys.executable,
+                PYTHON,
                 "-m",
                 "uvicorn",
                 "app.main:app",
