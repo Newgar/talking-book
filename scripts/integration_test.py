@@ -10,12 +10,15 @@
 * 两个 uvicorn 都跑在随机空闲端口，数据库 / 资源 / 本地数据都放在临时目录；
 * 结束时（含失败）一定 terminate 两个子进程并清理临时目录。
 
-流程共 8 步，每一步输出 [OK] / [FAIL]，全部通过时打印
-``INTEGRATION OK (8/8)`` 并以 0 退出，否则以 1 退出。
+流程共 14 步：前 8 步覆盖账号 / 计费 / 单任务 / 本地导出，后 6 步把 win_py
+的“登录 → 建项目 → 大纲 → 整本生图 → 整本配音 → 导出 → 积分核对”整条
+生成链路跑通。每一步输出 [OK] / [FAIL]，全部通过时打印
+``INTEGRATION OK (14/14)`` 并以 0 退出，否则以 1 退出。
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -26,6 +29,7 @@ import tempfile
 import time
 import traceback
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Callable
 
@@ -42,9 +46,12 @@ PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 WIN_PY_DIR = PROGRAM_ROOT / "win_py"
 FIXTURES = PROGRAM_ROOT / "scripts" / "fixtures"
 
-TOTAL_STEPS = 8
+TOTAL_STEPS = 14
 PASSWORD = "secret123"
 PNG_MAGIC = b"\x89PNG"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+INITIAL_BALANCE = 1000
+JOB_TIMEOUT = 60.0
 
 
 class StepError(AssertionError):
@@ -163,6 +170,42 @@ def wait_task(client: httpx.Client, task_id: str, timeout: float = 30.0) -> dict
             return last
         time.sleep(0.05)
     raise StepError(f"任务 {task_id} 在 {timeout:.0f}s 内未结束：{last}")
+
+
+def wait_job(client: httpx.Client, job_id: str, timeout: float = JOB_TIMEOUT) -> dict:
+    """轮询 win_py 的生成任务，直到 done / failed / cancelled。"""
+    deadline = time.time() + timeout
+    last: dict = {}
+    while time.time() < deadline:
+        response = client.get(f"/jobs/{job_id}")
+        check(
+            response.status_code == 200,
+            f"查询生成任务 {job_id} 失败：HTTP {response.status_code} {response.text}",
+        )
+        last = response.json()
+        status = last.get("status")
+        if status == "done":
+            return last
+        if status in {"failed", "cancelled"}:
+            raise StepError(
+                f"生成任务 {job_id[:8]}… 状态为 {status}：{last.get('message') or last}"
+            )
+        time.sleep(0.1)
+    raise StepError(f"生成任务 {job_id[:8]}… 在 {timeout:.0f}s 内未完成：{last}")
+
+
+def load_book(project_dir: Path) -> dict:
+    path = project_dir / "book.json"
+    check(path.is_file(), f"book.json 未落盘：{path}")
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def assert_wav(path: Path) -> int:
+    check(path.is_file(), f"音频文件不存在：{path}")
+    content = path.read_bytes()
+    check(content[:4] == b"RIFF", f"{path.name} 头不是 RIFF：{content[:4]!r}")
+    check(content[8:12] == b"WAVE", f"{path.name} WAVE 标识不正确：{content[8:12]!r}")
+    return len(content)
 
 
 def run_step(index: int, label: str, func: Callable[[], str]) -> None:
@@ -539,6 +582,7 @@ def main() -> int:
             check(token_path.is_file(), "win_py 没有生成本地访问令牌")
             local_token = token_path.read_text(encoding="utf-8").strip()
             local_api.headers["X-Local-Token"] = local_token
+            state["local_token"] = local_token
 
             response = local_api.get("/health")
             check(response.status_code == 200, f"win_py /health 失败：HTTP {response.status_code}")
@@ -654,6 +698,304 @@ def main() -> int:
                 "validate_docx 通过；云地址改为 127.0.0.1:1 重启后仍可导出"
             )
 
+        # ------------------------------------------------------------ 生成链路
+        def generation_client() -> httpx.Client:
+            """步骤 8 为了验证离线导出停掉了在线实例，这里重新拉起一个。"""
+            existing = state.get("gen_api")
+            if existing is not None:
+                return existing
+            port = free_port()
+            env = {**win_env_base, "WINPY_PORT": str(port)}
+            restarted = UvicornProcess(
+                "win_py(online)", "win_py", port, env, temp_root / "win_py-online.log"
+            )
+            restarted.start()
+            processes.append(restarted)
+            restarted.wait_ready("/health")
+            client = httpx.Client(base_url=restarted.base_url, timeout=30.0)
+            clients.append(client)
+            client.headers["X-Local-Token"] = state["local_token"]
+            state["gen_api"] = client
+            state["gen_local"] = restarted
+            return client
+
+        # ---------------------------------------------------------------- 步骤 9
+        def step_cloud_login() -> str:
+            client = generation_client()
+            response = client.post(
+                "/cloud/login",
+                json={
+                    "email": state["email"],
+                    "password": PASSWORD,
+                    "machine_code": state["machine"],
+                },
+            )
+            check(
+                response.status_code == 200,
+                f"win_py 登录云端失败：HTTP {response.status_code} {response.text}",
+            )
+            body = response.json()
+            check(bool(body.get("token")), "云端登录响应缺少 token")
+            check(
+                (body.get("user") or {}).get("email") == state["email"],
+                f"云端登录返回的邮箱不一致：{body.get('user')}",
+            )
+
+            response = client.get("/settings")
+            check(
+                response.status_code == 200,
+                f"读取 /settings 失败：HTTP {response.status_code} {response.text}",
+            )
+            settings = response.json()
+            check(
+                settings.get("cloud_logged_in") is True,
+                f"/settings 的 cloud_logged_in 应为 true，实际 {settings.get('cloud_logged_in')!r}",
+            )
+            session_user = settings.get("session_user") or {}
+            check(
+                session_user.get("email") == state["email"],
+                f"/settings 的 session_user 不正确：{session_user}",
+            )
+            return f"win_py 以 {state['email']} 登录云端，/settings 返回 cloud_logged_in=true"
+
+        # ---------------------------------------------------------------- 步骤 10
+        def step_generate_outline() -> str:
+            client = generation_client()
+            response = client.post(
+                "/projects",
+                json={
+                    "title_cn": "森林里的朋友",
+                    "title_en": "Friends in the Forest",
+                    "page_count": 3,
+                    "template_id": "peppa-zoo",
+                    "template_version": 1,
+                    "style_id": "default",
+                    "characters": [
+                        {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"}
+                    ],
+                },
+            )
+            check(
+                response.status_code == 201,
+                f"创建生成项目失败：HTTP {response.status_code} {response.text}",
+            )
+            project_id = response.json()["meta"]["id"]
+            project_dir = win_data / "books" / project_id
+            check(project_dir.is_dir(), f"项目目录未创建：{project_dir}")
+            state["gen_project_id"] = project_id
+            state["gen_project_dir"] = project_dir
+
+            response = client.post(
+                f"/projects/{project_id}/generate/outline",
+                json={
+                    "theme": "森林里的朋友",
+                    "page_count": 3,
+                    "character_ids": ["peppa"],
+                },
+            )
+            check(
+                response.status_code == 200,
+                f"生成大纲失败：HTTP {response.status_code} {response.text}",
+            )
+
+            book = load_book(project_dir)
+            check(
+                book["meta"]["page_count"] == 3,
+                f"book.json 页数应为 3，实际 {book['meta']['page_count']}",
+            )
+            pages = book["pages"]
+            check(len(pages) == 3, f"book.json 页面条目应为 3，实际 {len(pages)}")
+            for page in pages:
+                number = page["number"]
+                check(
+                    bool(str(page.get("image_prompt") or "").strip()),
+                    f"第 {number} 页 image_prompt 为空",
+                )
+                check(
+                    bool(str(page.get("transcript_cn") or "").strip()),
+                    f"第 {number} 页 transcript_cn 为空",
+                )
+            animals = [page["animal_cn"] for page in pages]
+            return (
+                f"项目 {project_id[:8]}… 生成 3 页大纲（{', '.join(animals)}），"
+                "image_prompt / transcript_cn 均已落盘"
+            )
+
+        # ---------------------------------------------------------------- 步骤 11
+        def step_generate_images() -> str:
+            client = generation_client()
+            project_id = state["gen_project_id"]
+            project_dir = state["gen_project_dir"]
+
+            response = client.post(f"/projects/{project_id}/generate/images")
+            check(
+                response.status_code == 202,
+                f"提交整本生图失败：HTTP {response.status_code} {response.text}",
+            )
+            job_id = response.json()["job_id"]
+            job = wait_job(client, job_id)
+            check(
+                sorted(job.get("pages_done") or []) == [1, 2, 3],
+                f"生图完成页数不正确：{job.get('pages_done')}",
+            )
+            check(not (job.get("pages_failed") or []), f"生图存在失败页：{job.get('pages_failed')}")
+
+            book = load_book(project_dir)
+            for number in (1, 2, 3):
+                path = project_dir / "pages" / f"{number:03d}.png"
+                check(path.is_file(), f"缺少整本生图产物：{path}")
+                content = path.read_bytes()
+                check(
+                    content.startswith(PNG_SIGNATURE),
+                    f"{path.name} 的 PNG 魔数不正确：{content[:8]!r}",
+                )
+                page = book["pages"][number - 1]
+                check(
+                    page["status"]["image"] == "done",
+                    f"第 {number} 页 status.image 应为 done，实际 {page['status']['image']}",
+                )
+                check(
+                    page["image"] == f"pages/{number:03d}.png",
+                    f"第 {number} 页 image 路径不正确：{page['image']}",
+                )
+            return (
+                f"job {job_id[:8]}… 完成，pages/001.png–003.png 均为合法 PNG，"
+                "book.json 三页 status.image=done"
+            )
+
+        # ---------------------------------------------------------------- 步骤 12
+        def step_generate_audio() -> str:
+            client = generation_client()
+            project_id = state["gen_project_id"]
+            project_dir = state["gen_project_dir"]
+
+            response = client.post(f"/projects/{project_id}/generate/audio")
+            check(
+                response.status_code == 202,
+                f"提交整本配音失败：HTTP {response.status_code} {response.text}",
+            )
+            job_id = response.json()["job_id"]
+            job = wait_job(client, job_id)
+            check(
+                sorted(job.get("pages_done") or []) == [1, 2, 3],
+                f"配音完成页数不正确：{job.get('pages_done')}",
+            )
+            check(not (job.get("pages_failed") or []), f"配音存在失败页：{job.get('pages_failed')}")
+
+            book = load_book(project_dir)
+            sizes = []
+            for number in (1, 2, 3):
+                path = project_dir / "audio" / f"{number:03d}.wav"
+                sizes.append(assert_wav(path))
+                page = book["pages"][number - 1]
+                check(
+                    page["status"]["audio"] == "done",
+                    f"第 {number} 页 status.audio 应为 done，实际 {page['status']['audio']}",
+                )
+                check(
+                    page["audio"] == f"audio/{number:03d}.wav",
+                    f"第 {number} 页 audio 路径不正确：{page['audio']}",
+                )
+            return (
+                f"job {job_id[:8]}… 完成，audio/001.wav–003.wav 的 RIFF/WAVE 头正确"
+                f"（{min(sizes)}–{max(sizes)} B），三页 status.audio=done"
+            )
+
+        # ---------------------------------------------------------------- 步骤 13
+        def step_export_generated() -> str:
+            sys.path.insert(0, str(WIN_PY_DIR / "scripts"))
+            from validate_docx import validate as validate_docx  # noqa: PLC0415
+
+            client = generation_client()
+            project_id = state["gen_project_id"]
+            response = client.post(f"/projects/{project_id}/export", json={})
+            check(
+                response.status_code == 200,
+                f"生成后导出失败：HTTP {response.status_code} {response.text}",
+            )
+            result = response.json()
+            docx_path = Path(result["path"])
+            check(docx_path.is_file(), f"导出返回的路径不存在：{docx_path}")
+            check(result["pages"] == 3, f"导出页数应为 3，实际 {result['pages']}")
+            problems = validate_docx(docx_path)
+            check(not problems, f"生成后导出的 docx 未通过 validate_docx：{problems}")
+            return (
+                f"导出 {docx_path.name}（{docx_path.stat().st_size} B，{result['pages']} 页），"
+                "validate_docx 通过"
+            )
+
+        # ---------------------------------------------------------------- 步骤 14
+        def step_credit_audit() -> str:
+            response = api.get("/credits/ledger")
+            check(
+                response.status_code == 200,
+                f"查询积分流水失败：HTTP {response.status_code} {response.text}",
+            )
+            body = response.json()
+            rows = body["ledger"]
+            check(len(rows) < 50, "流水条数达到接口上限，无法完整核对扣费")
+
+            reserve_counts = Counter(
+                row["task_id"] for row in rows if row["kind"] == "reserve"
+            )
+            duplicated = {
+                task_id: count for task_id, count in reserve_counts.items() if count > 1
+            }
+            check(not duplicated, f"同一任务出现多条预扣（重复扣费）：{duplicated}")
+
+            known = set(state["tasks"].values())
+            new_task_ids = {
+                row["task_id"]
+                for row in rows
+                if row["task_id"] and row["task_id"] not in known
+            }
+            check(
+                len(new_task_ids) == 3,
+                f"生成链路应新增 3 个云端任务（大纲/生图/配音），实际 {len(new_task_ids)}",
+            )
+
+            new_reserves = []
+            for task_id in new_task_ids:
+                task_rows = [row for row in rows if row["task_id"] == task_id]
+                kinds = [row["kind"] for row in task_rows]
+                check(kinds.count("reserve") == 1, f"任务 {task_id[:8]}… 预扣不唯一：{kinds}")
+                check(kinds.count("settle") == 1, f"任务 {task_id[:8]}… 结算不唯一：{kinds}")
+                check("refund" not in kinds, f"任务 {task_id[:8]}… 出现退款记录：{kinds}")
+                settle = next(row for row in task_rows if row["kind"] == "settle")
+                check(
+                    settle["amount"] == 0,
+                    f"任务 {task_id[:8]}… 结算差额为 {settle['amount']}，存在多扣",
+                )
+                reserve = next(row for row in task_rows if row["kind"] == "reserve")
+                new_reserves.append(-reserve["amount"])
+            check(
+                sorted(new_reserves) == [15, 24, 30],
+                f"大纲/生图/配音预扣应为 15/24/30，实际 {sorted(new_reserves)}",
+            )
+
+            spent = sum(
+                -row["amount"] for row in rows if row["kind"] == "reserve"
+            )
+            check(
+                body["balance"] == INITIAL_BALANCE - spent,
+                f"余额应为 {INITIAL_BALANCE} - {spent} = {INITIAL_BALANCE - spent}，"
+                f"实际 {body['balance']}",
+            )
+            check(
+                sum(int(row["amount"]) for row in rows) == body["balance"],
+                "流水合计与余额不一致",
+            )
+            check(
+                body["balance"] == 893,
+                f"全部任务结算后余额应为 893，实际 {body['balance']}",
+            )
+            all_tasks = {row["task_id"] for row in rows if row["kind"] == "reserve"}
+            check(len(all_tasks) == 6, f"应有 6 个计费任务，实际 {len(all_tasks)}")
+            return (
+                f"6 个任务各 1 条预扣、无重复扣费；花费 {spent}，余额 "
+                f"{INITIAL_BALANCE} - {spent} = {body['balance']}，与流水合计一致"
+            )
+
         steps = [
             ("注册（首个用户即管理员）/ 登录 / 余额", step_register_login),
             ("换机登录 409", step_machine_binding),
@@ -663,6 +1005,12 @@ def main() -> int:
             ("积分流水与余额一致", step_ledger),
             ("普通用户 403 / 余额不足 402", step_insufficient),
             ("win_py 项目与 docx 导出（含离线）", step_win_py_export),
+            ("win_py 登录云端", step_cloud_login),
+            ("建项目 + 3 页大纲落盘", step_generate_outline),
+            ("整本生图（3 页 PNG）", step_generate_images),
+            ("整本配音（3 页 WAV）", step_generate_audio),
+            ("生成后导出 docx 并自检", step_export_generated),
+            ("积分流水核对（无重复扣费）", step_credit_audit),
         ]
 
         for index, (label, func) in enumerate(steps, start=1):
