@@ -1,0 +1,299 @@
+"""任务队列与执行：pending → running → done | failed | cancelled。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from ..billing import credits
+from ..db import SessionLocal, get_price
+from ..models import Task, TaskStatus, TaskType, utcnow
+from ..providers import (
+    ProviderError,
+    build_chat_provider,
+    build_image_provider,
+    build_tts_provider,
+)
+from ..orchestrator.outline import generate_outline
+from . import store
+
+logger = logging.getLogger("diandushu.tasks")
+
+DEFAULT_PAGE_COUNT = 4
+
+
+def estimate_units(task_type: str, payload: dict) -> int:
+    if task_type == TaskType.OUTLINE:
+        try:
+            return max(1, int(payload.get("page_count") or DEFAULT_PAGE_COUNT))
+        except (TypeError, ValueError):
+            return DEFAULT_PAGE_COUNT
+    if task_type == TaskType.IMAGE:
+        pages = payload.get("pages")
+        if isinstance(pages, list) and pages:
+            return len(pages)
+        try:
+            return max(1, int(payload.get("count") or 1))
+        except (TypeError, ValueError):
+            return 1
+    if task_type == TaskType.TTS:
+        texts = payload.get("texts")
+        if isinstance(texts, list) and texts:
+            return len(texts)
+        return 1
+    return 1
+
+
+def estimate_cost(db: Session, task_type: str, payload: dict) -> tuple[int, int, int]:
+    """返回 (单位数, 单价, 预估总价)。"""
+    units = estimate_units(task_type, payload)
+    _unit, unit_price = get_price(db, task_type)
+    return units, unit_price, units * unit_price
+
+
+def prepare_task(db: Session, user_id: int, task_type: str, payload: dict) -> tuple[Task, int]:
+    """落库并预扣积分，返回 (任务, 预扣金额)。
+
+    预扣失败时会删除任务行，保证不留脏数据。
+    """
+    import uuid
+
+    _units, _unit_price, cost = estimate_cost(db, task_type, payload)
+    task = Task(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        type=task_type,
+        status=TaskStatus.PENDING,
+        progress=0,
+        payload_json=json.dumps(payload, ensure_ascii=False),
+        reserved=cost,
+        settled=0,
+    )
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    try:
+        credits.reserve(user_id, cost, task.id, "任务预扣")
+    except Exception:
+        db.delete(task)
+        db.commit()
+        raise
+    return task, cost
+
+
+def _set_progress(db: Session, task: Task, progress: int) -> None:
+    task.progress = max(0, min(100, int(progress)))
+    db.commit()
+
+
+def _cancelled(db: Session, task_id: str) -> bool:
+    db.expire_all()
+    current = db.get(Task, task_id)
+    return current is None or current.status == TaskStatus.CANCELLED
+
+
+def _asset_public(name: str, size: int, content_type: str) -> dict:
+    return {"name": name, "size": size, "content_type": content_type}
+
+
+def _run_outline(db: Session, task: Task, payload: dict) -> dict:
+    page_count = estimate_units(TaskType.OUTLINE, payload)
+    outline = generate_outline(
+        theme=str(payload.get("theme") or "动物园的一天"),
+        page_count=page_count,
+        characters=payload.get("characters") or [],
+        style=payload.get("style") if isinstance(payload.get("style"), dict) else None,
+        chat=build_chat_provider(),
+    )
+    _set_progress(db, task, 90)
+    return outline
+
+
+def _run_images(db: Session, task: Task, payload: dict) -> dict:
+    provider = build_image_provider()
+    pages = payload.get("pages")
+    if not isinstance(pages, list) or not pages:
+        pages = [{"number": 1, "prompt": payload.get("prompt") or ""}]
+    assets: list[dict] = []
+    total = len(pages)
+    for index, page in enumerate(pages):
+        if _cancelled(db, task.id):
+            return {"assets": assets, "cancelled": True}
+        page = page if isinstance(page, dict) else {}
+        prompt = str(page.get("image_prompt") or page.get("prompt") or payload.get("prompt") or "")
+        if not prompt.strip():
+            raise ProviderError(f"第 {index + 1} 页缺少图片提示词")
+        number = int(page.get("number") or index + 1)
+        data = provider.edit(b"", prompt, str(page.get("size") or "1024x1024"))
+        name = f"{number:03d}.png"
+        store.write_asset(task.id, name, data)
+        assets.append(_asset_public(name, len(data), "image/png"))
+        _set_progress(db, task, 10 + int(80 * (index + 1) / total))
+    return {"assets": assets, "pages": total}
+
+
+def _run_tts(db: Session, task: Task, payload: dict) -> dict:
+    provider = build_tts_provider()
+    texts = payload.get("texts")
+    if not isinstance(texts, list) or not texts:
+        texts = [str(payload.get("text") or "")]
+    if not any(str(text).strip() for text in texts):
+        raise ProviderError("缺少需要合成的文本")
+    assets: list[dict] = []
+    total = len(texts)
+    voice_ref = payload.get("voice_ref")
+    for index, text in enumerate(texts):
+        if _cancelled(db, task.id):
+            return {"assets": assets, "cancelled": True}
+        if not str(text).strip():
+            raise ProviderError(f"第 {index + 1} 段文本为空")
+        data = provider.synthesize(str(text), voice_ref)
+        name = f"{index + 1:03d}.wav"
+        store.write_asset(task.id, name, data)
+        assets.append(_asset_public(name, len(data), "audio/wav"))
+        _set_progress(db, task, 10 + int(80 * (index + 1) / total))
+    return {"assets": assets, "segments": total}
+
+
+def _run_prompt(db: Session, task: Task, payload: dict) -> dict:
+    from ..orchestrator.prompt import rebuild_prompt
+
+    page = payload.get("page") if isinstance(payload.get("page"), dict) else payload
+    prompt = rebuild_prompt(
+        page,
+        payload.get("style") if isinstance(payload.get("style"), dict) else None,
+        payload.get("character") if isinstance(payload.get("character"), dict) else None,
+    )
+    _set_progress(db, task, 90)
+    return {"image_prompt": prompt}
+
+
+def _actual_units(task_type: str, payload: dict, result: dict) -> int:
+    if task_type == TaskType.IMAGE:
+        assets = result.get("assets") or []
+        if assets:
+            return len(assets)
+    if task_type == TaskType.TTS:
+        assets = result.get("assets") or []
+        if assets:
+            return len(assets)
+    return estimate_units(task_type, payload)
+
+
+def execute_task(task_id: str) -> None:
+    """同步执行单个任务；由队列放到线程池里调用。"""
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        if task is None or task.status != TaskStatus.PENDING:
+            return
+        task.status = TaskStatus.RUNNING
+        task.progress = 5
+        db.commit()
+        try:
+            payload: dict[str, Any] = json.loads(task.payload_json or "{}")
+            if task.type == TaskType.OUTLINE:
+                result = _run_outline(db, task, payload)
+            elif task.type == TaskType.IMAGE:
+                result = _run_images(db, task, payload)
+            elif task.type == TaskType.TTS:
+                result = _run_tts(db, task, payload)
+            elif task.type == TaskType.PROMPT:
+                result = _run_prompt(db, task, payload)
+            else:
+                raise ProviderError("不支持的任务类型")
+
+            if result.get("cancelled") or _cancelled(db, task_id):
+                return
+
+            units = _actual_units(task.type, payload, result)
+            _unit, unit_price = get_price(db, task.type)
+            actual = units * unit_price
+            user_id = task.user_id
+            outcome = db.execute(
+                update(Task)
+                .where(Task.id == task_id, Task.status == TaskStatus.RUNNING)
+                .values(
+                    status=TaskStatus.DONE,
+                    progress=100,
+                    result_json=json.dumps(result, ensure_ascii=False),
+                    settled=actual,
+                    updated_at=utcnow(),
+                )
+            )
+            db.commit()
+            if outcome.rowcount == 0:
+                # 任务已被取消，不能再结算。
+                return
+            try:
+                credits.settle(user_id, task_id, actual)
+            except credits.CreditError as exc:
+                logger.warning("任务 %s 结算失败：%s", task_id, exc)
+        except Exception as exc:  # noqa: BLE001 - 失败必须落库并退款
+            db.rollback()
+            current = db.get(Task, task_id)
+            if current is None or current.status == TaskStatus.CANCELLED:
+                return
+            message = str(exc) if isinstance(exc, ProviderError) else "任务执行失败，请稍后重试"
+            current.status = TaskStatus.FAILED
+            current.error = message
+            current.progress = min(current.progress, 99)
+            db.commit()
+            try:
+                credits.refund(current.user_id, current.id, "任务失败退款")
+            except credits.CreditError as refund_error:
+                logger.warning("任务 %s 退款失败：%s", current.id, refund_error)
+            logger.exception("任务 %s 执行失败", task_id)
+    finally:
+        db.close()
+
+
+class TaskQueue:
+    """进程内 asyncio 队列；单 worker 串行执行，避免本地 SQLite 写竞争。"""
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[str] | None = None
+        self._worker: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        if self._queue is None:
+            self._queue = asyncio.Queue()
+            self._worker = asyncio.create_task(self._loop(), name="worker-tasks")
+
+    async def stop(self) -> None:
+        if self._worker is not None:
+            self._worker.cancel()
+            try:
+                await self._worker
+            except asyncio.CancelledError:
+                pass
+        self._worker = None
+        self._queue = None
+
+    async def put(self, task_id: str) -> None:
+        if self._queue is None:
+            await self.start()
+        assert self._queue is not None
+        await self._queue.put(task_id)
+
+    async def _loop(self) -> None:
+        assert self._queue is not None
+        while True:
+            task_id = await self._queue.get()
+            try:
+                await asyncio.to_thread(execute_task, task_id)
+            except asyncio.CancelledError:
+                self._queue.task_done()
+                raise
+            except Exception:  # noqa: BLE001 - 单任务异常不能拖垮 worker
+                logger.exception("任务 %s 队列执行异常", task_id)
+            finally:
+                self._queue.task_done()
+
+
+task_queue = TaskQueue()

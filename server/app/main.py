@@ -1,0 +1,76 @@
+"""FastAPI 应用入口。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import settings
+from .db import init_db
+from .routers import admin, auth, books, credits, me, tasks
+from .tasks import store
+from .tasks.queue import task_queue
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("diandushu")
+
+
+async def _cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(max(60, settings.cleanup_interval_seconds))
+        try:
+            await asyncio.to_thread(store.cleanup_expired)
+        except Exception:  # noqa: BLE001 - 清理失败不能影响服务
+            logger.exception("临时资源清理失败")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    removed = store.cleanup_expired(settings.asset_ttl_hours)
+    if removed:
+        logger.info("启动清理过期临时资源：%s 个", removed)
+    await task_queue.start()
+    cleaner = asyncio.create_task(_cleanup_loop(), name="asset-cleaner")
+    try:
+        yield
+    finally:
+        cleaner.cancel()
+        try:
+            await cleaner
+        except asyncio.CancelledError:
+            pass
+        await task_queue.stop()
+
+
+app = FastAPI(
+    title="点读书云端 API",
+    version="1.0.0",
+    description="用户 / 积分 / 任务 / 编排 / 模型出口",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+API_PREFIX = "/api/v1"
+app.include_router(auth.router, prefix=API_PREFIX)
+app.include_router(me.router, prefix=API_PREFIX)
+app.include_router(credits.router, prefix=API_PREFIX)
+app.include_router(books.router, prefix=API_PREFIX)
+app.include_router(tasks.router, prefix=API_PREFIX)
+app.include_router(admin.router, prefix=API_PREFIX)
+
+
+@app.get(f"{API_PREFIX}/health", tags=["health"])
+def health() -> dict:
+    return {"status": "ok", "mock_providers": settings.mock_providers}
