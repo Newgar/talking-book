@@ -75,9 +75,13 @@ def make_client(app_state: Any) -> Any:
     token = session.get("token")
     client_class = _client_class()
     if not token and not _client_is_patched(client_class):
-        raise CloudError("尚未登录云端，请先在设置页登录", 401)
+        raise CloudError("尚未注册云端账号，请刷新账号后重试", 401)
     settings = app_state.settings.get()
-    return client_class(settings["cloud_base_url"], token=token or "")
+    return client_class(
+        settings["cloud_base_url"],
+        token=token or "",
+        data_dir=app_state.data_dir,
+    )
 
 
 def close_client(client: Any) -> None:

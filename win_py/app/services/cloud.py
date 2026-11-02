@@ -6,10 +6,7 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import platform
-import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -20,12 +17,6 @@ from ..errors import CloudError
 from .store import atomic_write_json, read_json
 
 SESSION_FILE = "session.json"
-
-
-def machine_code() -> str:
-    """稳定的本机标识哈希；不上送任何原始硬件信息。"""
-    raw = f"{platform.node()}|{uuid.getnode()}|diandushu-local".encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
 
 
 def read_session(data_dir: Path) -> dict[str, Any]:
@@ -63,7 +54,7 @@ def _status_message(response: httpx.Response) -> CloudError:
     code = response.status_code
     detail = _detail(response)
     if code == 401:
-        return CloudError("云端登录已失效，请重新登录（或检查邮箱与密码）", 401)
+        return CloudError("云端凭证已失效，请刷新账号后重试", 401)
     if code == 402:
         return CloudError("积分不足，请充值后再试", 402)
     if code == 403:
@@ -87,12 +78,16 @@ class CloudClient:
         base_url: str = "http://127.0.0.1:8000/api/v1",
         token: str | None = None,
         timeout: float = 120.0,
+        data_dir: str | Path | None = None,
     ) -> None:
         self.base_url = (base_url or "").strip().rstrip("/") + "/"
         if not (self.base_url.startswith("http://") or self.base_url.startswith("https://")):
             raise CloudError("云地址必须以 http:// 或 https:// 开头", 400)
         self.token = token or ""
         self.timeout = timeout
+        # 设置 data_dir 后，每次请求都从 session.json 读取最新 token，避免
+        # 手动刷新账号后旧客户端仍带着过期凭证。
+        self.data_dir = Path(data_dir) if data_dir is not None else None
         self._client = httpx.Client(
             base_url=self.base_url,
             timeout=httpx.Timeout(timeout),
@@ -108,10 +103,21 @@ class CloudClient:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
+    def _current_token(self) -> str:
+        if self.data_dir is not None:
+            try:
+                session_token = read_session(self.data_dir).get("token")
+            except Exception:  # noqa: BLE001 - 读取失败时退回构造时传入的 token
+                session_token = None
+            if session_token:
+                return str(session_token)
+        return self.token
+
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        token = self._current_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         return headers
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
@@ -144,24 +150,29 @@ class CloudClient:
 
     # ------------------------------------------------------------------ 接口
 
-    def login(
-        self,
-        email: str,
-        password: str,
-        code: str | None = None,
-    ) -> dict[str, Any]:
+    def device_register(self, device_id: str, label: str | None = None) -> dict[str, Any]:
+        """按硬件码开户/取回 token；服务端保证幂等。"""
+        payload: dict[str, Any] = {"device_id": device_id}
+        if label:
+            payload["label"] = label
+        return self._json("POST", "device/register", json=payload)
+
+    def device_token(self, device_id: str | None = None) -> dict[str, Any]:
+        payload = {"device_id": device_id} if device_id else {}
+        return self._json("POST", "device/token", json=payload)
+
+    def userinfo(self) -> dict[str, Any]:
+        return self._json("GET", "userinfo")
+
+    def usage(self, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         return self._json(
-            "POST",
-            "auth/login",
-            json={
-                "email": email,
-                "password": password,
-                "machine_code": code or machine_code(),
-            },
+            "GET",
+            "usage",
+            params={"limit": int(limit), "offset": int(offset)},
         )
 
-    def me(self) -> dict[str, Any]:
-        return self._json("GET", "me")
+    def wallet_ledger(self, limit: int = 50) -> dict[str, Any]:
+        return self._json("GET", "wallet/ledger", params={"limit": int(limit)})
 
     def outline(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "books/outline", json=payload)

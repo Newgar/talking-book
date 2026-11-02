@@ -15,9 +15,13 @@ def _client(request: Request) -> CloudClient:
     session = read_session(request.app.state.data_dir)
     token = session.get("token")
     if not token:
-        raise CloudError("尚未登录云端，请先在设置页登录", 401)
+        raise CloudError("尚未注册云端账号，请刷新账号后重试", 401)
     settings = request.app.state.settings.get()
-    return CloudClient(settings["cloud_base_url"], token=token)
+    return CloudClient(
+        settings["cloud_base_url"],
+        token=token,
+        data_dir=request.app.state.data_dir,
+    )
 
 
 @router.post("", status_code=201)

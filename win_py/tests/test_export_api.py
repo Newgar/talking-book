@@ -58,8 +58,7 @@ def test_offline_export(client, local_app) -> None:
         "/cloud/login",
         json={"email": "user@example.com", "password": "secret"},
     )
-    assert login.status_code == 502
-    assert "云端" in login.json()["detail"]
+    assert login.status_code == 404
 
 
 def test_templates_list(client) -> None:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -18,10 +19,22 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .errors import AppError
-from .routers import characters, export, generation, projects, settings, tasks, templates
+from .routers import (
+    account,
+    characters,
+    export,
+    generation,
+    projects,
+    settings,
+    tasks,
+    templates,
+)
+from .services.bootstrap import ensure_device_session
 from .services.jobs import JobManager
 from .services.library import CharacterLibrary
 from .services.store import LibraryStore, SettingsStore, load_or_create_token
+
+logger = logging.getLogger(__name__)
 
 WIN_PY = Path(__file__).resolve().parents[1]
 PROGRAM_ROOT = WIN_PY.parent
@@ -90,6 +103,19 @@ def create_app(
     async def lifespan(app: FastAPI):
         if not getattr(app.state, "local_token", None):
             app.state.local_token = load_or_create_token(data_path / "local_token")
+        # 首次启动自动开户；后续启动复用 session token。失败只记日志，
+        # 本地项目、导出等离线功能不受影响。
+        try:
+            cloud_base = app.state.settings.get()["cloud_base_url"]
+            result = ensure_device_session(
+                data_path,
+                cloud_base,
+                client_factory=getattr(app.state, "cloud_client_factory", None),
+            )
+            if not result.get("ok"):
+                logger.warning("自动开户未完成：%s", result.get("error"))
+        except Exception as exc:  # noqa: BLE001 - 启动阶段不能因账号失败而崩溃
+            logger.warning("自动开户异常：%s", exc)
         yield
 
     application = FastAPI(
@@ -139,6 +165,7 @@ def create_app(
     application.include_router(export.router, dependencies=protected)
     application.include_router(tasks.router, dependencies=protected)
     application.include_router(settings.router, dependencies=protected)
+    application.include_router(account.router, dependencies=protected)
 
     @application.get("/health", tags=["health"])
     def health() -> dict[str, str]:

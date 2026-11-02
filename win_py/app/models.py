@@ -127,12 +127,6 @@ class ExportRequest(ApiModel):
     template_id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
 
 
-class CloudLoginRequest(ApiModel):
-    email: str = Field(min_length=1, max_length=200)
-    password: str = Field(min_length=1, max_length=200)
-    machine_code: str | None = Field(default=None, max_length=128)
-
-
 class TaskCreate(ApiModel):
     type: str = Field(min_length=1, max_length=64)
     payload: dict[str, Any] = Field(default_factory=dict)
