@@ -3,7 +3,7 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { errorMessage } from '../api/client'
+import { ApiError, errorMessage } from '../api/client'
 import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
@@ -12,16 +12,21 @@ const auth = useAuthStore()
 
 const formRef = ref<FormInstance>()
 const form = reactive({
-  email: '',
+  username: '',
   password: '',
 })
 
 const rules: FormRules = {
-  email: [
-    { required: true, message: '请输入邮箱', trigger: 'blur' },
-    { type: 'email', message: '邮箱格式不正确', trigger: 'blur' },
-  ],
+  username: [{ required: true, message: '请输入管理员用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+}
+
+function loginErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return '用户名或密码不正确'
+    if (error.status === 403) return '该账号已被禁用，无法登录后台'
+  }
+  return errorMessage(error)
 }
 
 async function submit(): Promise<void> {
@@ -30,12 +35,12 @@ async function submit(): Promise<void> {
   if (!valid) return
 
   try {
-    await auth.login({ email: form.email.trim(), password: form.password })
+    await auth.login({ username: form.username.trim(), password: form.password })
     ElMessage.success('登录成功')
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/users'
     await router.replace(redirect)
   } catch (error) {
-    ElMessage.error(errorMessage(error))
+    ElMessage.error(loginErrorText(error))
   }
 }
 </script>
@@ -47,8 +52,12 @@ async function submit(): Promise<void> {
       <p class="login-sub">仅限管理员账号登录</p>
 
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="submit">
-        <el-form-item label="邮箱" prop="email">
-          <el-input v-model="form.email" placeholder="admin@example.com" autocomplete="username" />
+        <el-form-item label="用户名" prop="username">
+          <el-input
+            v-model="form.username"
+            placeholder="请输入管理员用户名"
+            autocomplete="username"
+          />
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input

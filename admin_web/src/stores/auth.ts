@@ -5,9 +5,6 @@ import type { AdminUser, LoginPayload, LoginResult } from '../types'
 
 const USER_KEY = 'admin_user'
 
-/** 后台在云端登录时使用的固定机器标识，避免管理员浏览器被识别成新设备。 */
-const ADMIN_MACHINE_CODE = 'admin-web'
-
 function readUser(): AdminUser | null {
   try {
     const raw = localStorage.getItem(USER_KEY)
@@ -27,12 +24,11 @@ export const useAuthStore = defineStore('auth', () => {
   async function login(payload: LoginPayload): Promise<LoginResult> {
     loading.value = true
     try {
-      const result = await request<LoginResult>('/auth/login', {
+      const result = await request<LoginResult>('/admin/login', {
         method: 'POST',
         body: JSON.stringify({
-          email: payload.email,
+          username: payload.username.trim(),
           password: payload.password,
-          machine_code: payload.machine_code ?? ADMIN_MACHINE_CODE,
         }),
       })
 

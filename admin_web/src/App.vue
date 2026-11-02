@@ -11,7 +11,8 @@ const isLoginPage = computed(() => route.path === '/login')
 
 const menus = [
   { path: '/users', label: '用户管理' },
-  { path: '/credits', label: '积分流水' },
+  { path: '/wallet', label: '钱包流水' },
+  { path: '/usage', label: '用量统计' },
   { path: '/prices', label: '价目表' },
   { path: '/templates', label: '模板列表' },
 ]
@@ -43,7 +44,7 @@ function logout(): void {
         <div class="header-title">{{ route.meta.title ?? '运营后台' }}</div>
         <div class="header-user">
           <el-tag type="success" effect="plain">{{ auth.user?.role ?? 'admin' }}</el-tag>
-          <span class="header-email">{{ auth.user?.email ?? '管理员' }}</span>
+          <span class="header-email">{{ auth.user?.nickname ?? '管理员' }}</span>
           <el-button link type="primary" @click="logout">退出登录</el-button>
         </div>
       </el-header>

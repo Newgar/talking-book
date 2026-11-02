@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { setUnauthorizedHandler, TOKEN_KEY } from '../api/client'
+import { API_BASE, setUnauthorizedHandler, TOKEN_KEY } from '../api/client'
 import { useAuthStore } from './auth'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -21,20 +21,26 @@ describe('auth store', () => {
     setUnauthorizedHandler(() => undefined)
   })
 
-  it('登录成功后 token 持久化到 localStorage，重建 store 仍可恢复', async () => {
+  it('管理员用户名密码登录成功后持久化 token，重建 store 仍可恢复', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse({
         token: 'token-123',
-        user: { id: 1, email: 'admin@example.com', role: 'admin', balance: 100 },
+        user: {
+          id: 1,
+          nickname: '管理员',
+          role: 'admin',
+          points_balance: 100,
+          newapi_token_id: 9,
+        },
       }),
     )
     vi.stubGlobal('fetch', fetchMock)
 
     const auth = useAuthStore()
-    await auth.login({ email: 'admin@example.com', password: 'secret' })
+    await auth.login({ username: 'admin', password: 'secret' })
 
     expect(auth.token).toBe('token-123')
-    expect(auth.user?.email).toBe('admin@example.com')
+    expect(auth.user?.nickname).toBe('管理员')
     expect(auth.isLoggedIn).toBe(true)
     expect(localStorage.getItem(TOKEN_KEY)).toBe('token-123')
 
@@ -42,19 +48,23 @@ describe('auth store', () => {
     setActivePinia(createPinia())
     const restored = useAuthStore()
     expect(restored.token).toBe('token-123')
-    expect(restored.user?.email).toBe('admin@example.com')
+    expect(restored.user?.nickname).toBe('管理员')
 
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(JSON.parse(String(init.body))).toMatchObject({
-      email: 'admin@example.com',
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`${API_BASE}/admin/login`)
+    expect(JSON.parse(String(init.body))).toEqual({
+      username: 'admin',
       password: 'secret',
-      machine_code: 'admin-web',
     })
+    expect(JSON.parse(String(init.body))).not.toHaveProperty('machine_code')
   })
 
   it('退出登录清空 token 与用户信息', async () => {
     localStorage.setItem(TOKEN_KEY, 'token-123')
-    localStorage.setItem('admin_user', JSON.stringify({ id: 1, email: 'a@b.c' }))
+    localStorage.setItem(
+      'admin_user',
+      JSON.stringify({ id: 1, nickname: '管理员', role: 'admin', points_balance: 0 }),
+    )
 
     const auth = useAuthStore()
     expect(auth.token).toBe('token-123')
@@ -67,18 +77,31 @@ describe('auth store', () => {
     expect(localStorage.getItem('admin_user')).toBeNull()
   })
 
-  it('登录失败时不写入 token', async () => {
+  it('登录失败时不写入 token，并保留后端中文提示', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(jsonResponse({ detail: '邮箱或密码错误' }, 401)),
+      vi.fn().mockResolvedValue(jsonResponse({ detail: '管理员用户名或密码不正确' }, 401)),
     )
 
     const auth = useAuthStore()
-    await expect(auth.login({ email: 'a@b.c', password: 'wrong' })).rejects.toThrow(
-      '邮箱或密码错误',
+    await expect(auth.login({ username: 'admin', password: 'wrong' })).rejects.toThrow(
+      '管理员用户名或密码不正确',
     )
 
     expect(auth.token).toBe('')
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
+  })
+
+  it('账号被禁用时返回 403 中文提示', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ detail: '账号已被禁用' }, 403)),
+    )
+
+    const auth = useAuthStore()
+    await expect(auth.login({ username: 'admin', password: 'secret' })).rejects.toThrow(
+      '账号已被禁用',
+    )
+    expect(auth.token).toBe('')
   })
 })

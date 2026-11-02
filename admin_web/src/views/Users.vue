@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { asList, errorMessage, request } from '../api/client'
+import { adjustUserPoints, fetchUsers } from '../api/admin'
+import { errorMessage } from '../api/client'
 import type { AdminUser } from '../types'
 
 const users = ref<AdminUser[]>([])
@@ -13,15 +14,14 @@ const submitting = ref(false)
 const current = ref<AdminUser | null>(null)
 const form = reactive({
   amount: 0,
-  reason: '',
+  note: '',
 })
 
 async function loadUsers(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const data = await request<unknown>('/admin/users')
-    users.value = asList<AdminUser>(data, 'users')
+    users.value = await fetchUsers()
   } catch (error) {
     loadError.value = errorMessage(error)
     users.value = []
@@ -33,7 +33,7 @@ async function loadUsers(): Promise<void> {
 function openAdjust(user: AdminUser): void {
   current.value = user
   form.amount = 0
-  form.reason = ''
+  form.note = ''
   dialogVisible.value = true
 }
 
@@ -43,17 +43,14 @@ async function submitAdjust(): Promise<void> {
     ElMessage.warning('请输入非零整数积分（正数增加，负数扣减）')
     return
   }
-  if (!form.reason.trim()) {
-    ElMessage.warning('请填写调整原因')
+  if (!form.note.trim()) {
+    ElMessage.warning('请填写调整备注')
     return
   }
 
   submitting.value = true
   try {
-    await request(`/admin/users/${current.value.id}/credits`, {
-      method: 'POST',
-      body: JSON.stringify({ amount: form.amount, reason: form.reason.trim() }),
-    })
+    await adjustUserPoints(current.value.id, form.amount, form.note.trim())
     ElMessage.success('积分已调整')
     dialogVisible.value = false
     await loadUsers()
@@ -70,6 +67,10 @@ function formatDate(value?: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN')
 }
 
+function deviceLabel(user: AdminUser): string {
+  return user.device_id_masked ?? user.device_id ?? ''
+}
+
 onMounted(loadUsers)
 </script>
 
@@ -78,7 +79,7 @@ onMounted(loadUsers)
     <div class="page-header">
       <div>
         <h2>用户管理</h2>
-        <p>查看注册用户，并按需增减积分余额。</p>
+        <p>查看设备开户用户、积分余额、new-api 令牌与累计 AI 用量。</p>
       </div>
       <el-button :loading="loading" @click="loadUsers">刷新</el-button>
     </div>
@@ -94,19 +95,37 @@ onMounted(loadUsers)
 
     <el-card shadow="never">
       <el-table v-loading="loading" :data="users" stripe empty-text="暂无用户数据">
-        <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column prop="email" label="邮箱" min-width="200" />
-        <el-table-column prop="role" label="角色" width="110">
+        <el-table-column prop="id" label="ID" width="70" />
+        <el-table-column prop="nickname" label="昵称" min-width="150">
+          <template #default="{ row }">
+            {{ row.nickname || `用户 #${row.id}` }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="role" label="角色" width="100">
           <template #default="{ row }">
             <el-tag :type="row.role === 'admin' ? 'danger' : 'info'">{{ row.role }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="balance" label="积分余额" width="110" align="right" />
-        <el-table-column label="绑定机器" width="110">
+        <el-table-column label="积分余额" width="110" align="right">
+          <template #default="{ row }">{{ row.points_balance ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="new-api 令牌" width="130" align="center">
           <template #default="{ row }">
-            <el-tag :type="row.machine_hash ? 'success' : 'info'" effect="plain">
-              {{ row.machine_hash ? '已绑定' : '未绑定' }}
+            <span class="mono">{{ row.newapi_token_id ?? '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="累计用量" width="150">
+          <template #default="{ row }">
+            <span>{{ row.usage_total_points ?? 0 }} 积分</span>
+            <span class="cell-sub"> / {{ row.usage_total_calls ?? 0 }} 次</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="设备" min-width="160">
+          <template #default="{ row }">
+            <el-tag v-if="deviceLabel(row)" type="success" effect="plain">
+              {{ deviceLabel(row) }}
             </el-tag>
+            <el-tag v-else type="info" effect="plain">未绑定</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" min-width="180">
@@ -120,10 +139,14 @@ onMounted(loadUsers)
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="`调整积分 · ${current?.email ?? ''}`" width="440px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="`调整积分 · ${current?.nickname ?? ''}`"
+      width="440px"
+    >
       <el-form label-width="84px">
-        <el-form-item label="当前余额">
-          <span>{{ current?.balance ?? '—' }}</span>
+        <el-form-item label="当前积分">
+          <span>{{ current?.points_balance ?? '—' }}</span>
         </el-form-item>
         <el-form-item label="调整值" required>
           <el-input-number
@@ -135,9 +158,9 @@ onMounted(loadUsers)
           />
           <span class="form-hint">正数增加，负数扣减</span>
         </el-form-item>
-        <el-form-item label="原因" required>
+        <el-form-item label="备注" required>
           <el-input
-            v-model="form.reason"
+            v-model="form.note"
             type="textarea"
             :rows="3"
             maxlength="200"

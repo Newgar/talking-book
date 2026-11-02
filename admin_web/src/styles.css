@@ -133,6 +133,79 @@ body,
   font-size: 12px;
 }
 
+.cell-sub {
+  color: #909399;
+  font-size: 12px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.filter-label {
+  color: #606266;
+  font-size: 13px;
+}
+
+.filter-total {
+  margin-left: auto;
+  color: #909399;
+  font-size: 13px;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.stats-row {
+  margin-bottom: 16px;
+}
+
+.stat-card .stat-label {
+  color: #909399;
+  font-size: 13px;
+}
+
+.stat-value {
+  margin-top: 8px;
+  font-size: 24px;
+  font-weight: 600;
+  color: #1f2d3d;
+}
+
+.stat-unit {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #909399;
+}
+
+.stat-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #c0c4cc;
+}
+
+.stat-block {
+  display: block;
+  margin-top: 2px;
+}
+
+.stats-modalities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+
 .login-page {
   display: flex;
   align-items: center;
