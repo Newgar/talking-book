@@ -1,0 +1,39 @@
+{
+  "border": {
+    "color": null,
+    "dash": "sysDot",
+    "width_pt": 6.0
+  },
+  "page": {
+    "en": {
+      "family": "Ranchers",
+      "size_pt": 36.0,
+      "color": null,
+      "letter_spacing_pt": null,
+      "line_spacing": null
+    },
+    "cn": {
+      "family": "纳挼崩音黑",
+      "size_pt": 24.0,
+      "color": null,
+      "letter_spacing_pt": null,
+      "line_spacing": null
+    }
+  },
+  "cover": {
+    "en": {
+      "family": "Ranchers",
+      "size_pt": 26.0,
+      "color": null,
+      "letter_spacing_pt": null,
+      "line_spacing": null
+    },
+    "cn": {
+      "family": "纳挼崩音黑",
+      "size_pt": 26.0,
+      "color": null,
+      "letter_spacing_pt": null,
+      "line_spacing": null
+    }
+  }
+}

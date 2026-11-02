@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+dist-electron/
+release/
+*.tsbuildinfo
+
+# 产物（体积大，不进仓库）
+output/
+*.docx
+!**/templates/**/*.docx
+*.mp3
+*.wav
+*.pdf
+
+# 本地配置
+.env
+.env.local
+*.local.json
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
