@@ -89,6 +89,10 @@ export interface Character {
   name_en: string
   voice_file: string
   voice_id: string
+  /** 参考图相对路径列表，例如 `ref/reference.png`；空表示未上传。 */
+  ref_images?: string[]
+  /** 兼容旧后端的单图字段。 */
+  ref_image?: string
   created_at: string
   updated_at: string
 }
@@ -146,4 +150,35 @@ export interface PageUpdatePayload {
   image?: string
   audio?: string
   status?: Partial<PageStatus>
+}
+
+/** 生成任务状态，与 win_py `GET /jobs/{id}` 保持一致。 */
+export type JobStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
+
+export interface GenerationJob {
+  id: string
+  /** outline / image / audio 等。 */
+  kind: string
+  status: JobStatus
+  progress: number
+  message?: string
+  /** win_py 返回页码数组；兼容返回数量的实现。 */
+  pages_done: number | number[]
+  pages_failed: number | number[]
+}
+
+export interface OutlinePayload {
+  theme: string
+  page_count: number
+  character_ids?: string[]
+  /** 与 book.json 的 style 对象一致；兼容旧的 style_id 字符串。 */
+  style?: string | Record<string, unknown>
+}
+
+export interface GeneratePagesPayload {
+  numbers?: number[]
+}
+
+export interface GenerationAccepted {
+  job_id: string
 }

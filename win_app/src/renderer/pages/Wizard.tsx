@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import type { Character, TemplateInfo } from '../../shared/types'
+import type { Book, Character, TemplateInfo } from '../../shared/types'
 import {
   charactersApi,
+  generationApi,
   projectsApi,
   settingsApi,
   templatesApi,
@@ -34,6 +35,10 @@ export function Wizard() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
+  const [createdBook, setCreatedBook] = useState<Book | null>(null)
+  const [outlineTheme, setOutlineTheme] = useState('')
+  const [outlineLoading, setOutlineLoading] = useState(false)
+  const [outlineError, setOutlineError] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -122,12 +127,101 @@ export function Wizard() {
         style_id: template?.style_id ?? 'default',
         ...(chosenCharacters.length > 0 ? { characters: chosenCharacters } : {})
       })
-      navigate(`/books/${book.meta.id}`)
+      setOutlineTheme(titleCn.trim())
+      setOutlineError('')
+      setCreatedBook(book)
     } catch (submitError) {
       setError(toChineseError(submitError))
     } finally {
       setSubmitting(false)
     }
+  }
+
+  async function generateOutline() {
+    if (!createdBook) return
+    setOutlineError('')
+    if (!outlineTheme.trim()) {
+      setOutlineError('请填写故事主题')
+      return
+    }
+    setOutlineLoading(true)
+    try {
+      const characterIds = createdBook.characters.map((character) => character.id)
+      await generationApi.outline(createdBook.meta.id, {
+        theme: outlineTheme.trim(),
+        page_count: createdBook.meta.page_count,
+        ...(characterIds.length > 0 ? { character_ids: characterIds } : {}),
+        style: createdBook.style
+      })
+      navigate(`/books/${createdBook.meta.id}`)
+    } catch (outlineFailure) {
+      setOutlineError(toChineseError(outlineFailure))
+    } finally {
+      setOutlineLoading(false)
+    }
+  }
+
+  if (createdBook) {
+    const characterNames = createdBook.characters
+      .map((character) => character.name_cn)
+      .filter(Boolean)
+      .join('、')
+    return (
+      <div className="page">
+        <PageHeader
+          title="生成故事大纲"
+          description={`《${createdBook.meta.title_cn || '未命名绘本'}》已创建。先让 AI 按主题填好每页的单词与台词，再进入编辑器微调。`}
+        />
+
+        {outlineError ? <ErrorBanner message={outlineError} /> : null}
+
+        <form
+          className="wizard"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void generateOutline()
+          }}
+        >
+          <section className="panel">
+            <h2>故事主题</h2>
+            <p className="muted">
+              主题越具体，生成内容越贴合。例如「佩奇和家人去动物园认识大象和长颈鹿」。
+            </p>
+            <label className="field">
+              <span>主题 *</span>
+              <input
+                value={outlineTheme}
+                maxLength={200}
+                placeholder="例如：佩奇去动物园认识新朋友"
+                disabled={outlineLoading}
+                onChange={(event) => setOutlineTheme(event.target.value)}
+              />
+            </label>
+            <p className="muted small">
+              将生成 {createdBook.meta.page_count} 页 · 模板 {createdBook.meta.template_id}
+              {characterNames ? ` · 角色 ${characterNames}` : ''}
+            </p>
+            {outlineLoading ? (
+              <Loading label="正在生成故事大纲，通常需要 10–60 秒，请勿关闭窗口…" />
+            ) : null}
+          </section>
+
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={outlineLoading}
+              onClick={() => navigate(`/books/${createdBook.meta.id}`)}
+            >
+              跳过，稍后手动填写
+            </button>
+            <button type="submit" className="button button-primary" disabled={outlineLoading}>
+              {outlineLoading ? '生成中…' : '生成故事大纲'}
+            </button>
+          </div>
+        </form>
+      </div>
+    )
   }
 
   return (

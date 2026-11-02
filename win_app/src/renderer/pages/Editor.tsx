@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import type { Book, BookCharacter, BookPage } from '../../shared/types'
-import { localAssetUrl, projectsApi, toChineseError } from '../api/local'
+import { generationApi, localAssetUrl, projectsApi, toChineseError } from '../api/local'
 import { Badge, ErrorBanner, Loading, NoticeBanner, PageHeader } from '../components/ui'
 import { stateLabel, stateTone, summarizePages } from '../lib/project'
+import { jobPageCount, jobProgressPercent, pollJob } from '../lib/pollJob'
 
 interface Draft {
   characterId: string
@@ -11,6 +12,14 @@ interface Draft {
   animalEn: string
   transcriptCn: string
   transcriptEn: string
+}
+
+type BatchKind = 'images' | 'audio'
+
+interface BatchJobState {
+  kind: BatchKind
+  progress: number
+  message: string
 }
 
 function toDraft(page: BookPage): Draft {
@@ -27,12 +36,16 @@ function PageCard({
   projectId,
   page,
   characters,
-  onSaved
+  onSaved,
+  onRefresh,
+  batchBusy = false
 }: {
   projectId: string
   page: BookPage
   characters: BookCharacter[]
   onSaved: (page: BookPage) => void
+  onRefresh: () => Promise<void>
+  batchBusy?: boolean
 }) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(page))
   const [saving, setSaving] = useState(false)
@@ -40,6 +53,9 @@ function PageCard({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [imageBroken, setImageBroken] = useState(false)
+  const [jobProgress, setJobProgress] = useState<number | null>(null)
+  const [jobMessage, setJobMessage] = useState('')
+  const jobAbort = useRef<AbortController | null>(null)
 
   useEffect(() => {
     setDraft(toDraft(page))
@@ -48,6 +64,12 @@ function PageCard({
   useEffect(() => {
     setImageBroken(false)
   }, [page.image])
+
+  useEffect(() => {
+    return () => {
+      jobAbort.current?.abort()
+    }
+  }, [])
 
   useEffect(() => {
     if (!saved) return
@@ -85,11 +107,45 @@ function PageCard({
     }
   }
 
-  function regenerate() {
+  async function regenerate() {
+    if (jobProgress !== null) return
+    const controller = new AbortController()
+    jobAbort.current = controller
     setSaved(false)
-    setNotice(
-      `第 ${page.number} 页重新生成需要登录云端，请先到「设置」页登录云端账号后再试。`
-    )
+    setNotice('')
+    setError('')
+    setJobProgress(0)
+    setJobMessage('正在提交生图任务…')
+    try {
+      const accepted = await generationApi.images(projectId, [page.number])
+      const finished = await pollJob(generationApi.job, accepted.job_id, {
+        interval: 1200,
+        timeout: 5 * 60 * 1000,
+        signal: controller.signal,
+        onUpdate: (job) => {
+          setJobProgress(jobProgressPercent(job))
+          if (job.message) setJobMessage(job.message)
+        }
+      })
+      setJobProgress(null)
+      setJobMessage('')
+      const failed = jobPageCount(finished.pages_failed)
+      setNotice(
+        failed > 0
+          ? `第 ${page.number} 页生成完成，但有 ${failed} 页失败，请重试`
+          : `第 ${page.number} 页插图已更新`
+      )
+      await onRefresh()
+    } catch (jobError) {
+      if (controller.signal.aborted) return
+      setJobProgress(null)
+      setJobMessage('')
+      setError(toChineseError(jobError))
+    } finally {
+      if (jobAbort.current === controller) {
+        jobAbort.current = null
+      }
+    }
   }
 
   return (
@@ -181,6 +237,17 @@ function PageCard({
 
       {error ? <ErrorBanner message={error} /> : null}
       {notice ? <NoticeBanner message={notice} /> : null}
+      {jobProgress !== null ? (
+        <div className="job-status" role="status">
+          <div className="job-status-row">
+            <span>{jobMessage || '正在生成插图…'}</span>
+            <strong>{jobProgress}%</strong>
+          </div>
+          <div className="progress-track" aria-hidden="true">
+            <span style={{ width: `${jobProgress}%` }} />
+          </div>
+        </div>
+      ) : null}
       {audioUrl ? (
         <audio className="page-audio" controls preload="none" src={audioUrl}>
           当前环境不支持音频播放。
@@ -191,10 +258,11 @@ function PageCard({
         <button
           type="button"
           className="button button-small"
-          onClick={regenerate}
-          title="重新生成单页插图与配音"
+          disabled={jobProgress !== null || batchBusy}
+          onClick={() => void regenerate()}
+          title="调用本地接口重新生成这一页插图"
         >
-          重新生成
+          {jobProgress !== null ? `生成中 ${jobProgress}%` : '重新生成插图'}
         </button>
         <span className="muted small">{saved ? '已保存' : ''}</span>
         <button
@@ -218,14 +286,17 @@ export function Editor() {
   const [actionError, setActionError] = useState('')
   const [exporting, setExporting] = useState(false)
   const [exportMessage, setExportMessage] = useState('')
+  const [batchJob, setBatchJob] = useState<BatchJobState | null>(null)
+  const [jobNotice, setJobNotice] = useState('')
+  const batchAbort = useRef<AbortController | null>(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (options: { silent?: boolean } = {}) => {
     if (!id) {
       setError('缺少绘本 ID，请返回列表重新打开')
       setLoading(false)
       return
     }
-    setLoading(true)
+    if (!options.silent) setLoading(true)
     setError('')
     try {
       setBook(await projectsApi.get(id))
@@ -233,13 +304,19 @@ export function Editor() {
       setBook(null)
       setError(toChineseError(loadError))
     } finally {
-      setLoading(false)
+      if (!options.silent) setLoading(false)
     }
   }, [id])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    return () => {
+      batchAbort.current?.abort()
+    }
+  }, [])
 
   function handleSaved(updated: BookPage) {
     setBook((current) => {
@@ -263,6 +340,52 @@ export function Editor() {
       setActionError(toChineseError(exportError))
     } finally {
       setExporting(false)
+    }
+  }
+
+  async function runBatch(kind: BatchKind) {
+    if (!book || batchJob) return
+    const controller = new AbortController()
+    batchAbort.current = controller
+    const label = kind === 'images' ? '整本生图' : '整本配音'
+    setActionError('')
+    setExportMessage('')
+    setJobNotice('')
+    setBatchJob({ kind, progress: 0, message: `正在提交${label}任务…` })
+
+    try {
+      const accepted =
+        kind === 'images'
+          ? await generationApi.images(book.meta.id)
+          : await generationApi.audio(book.meta.id)
+      const finished = await pollJob(generationApi.job, accepted.job_id, {
+        interval: 1500,
+        timeout: kind === 'images' ? 20 * 60 * 1000 : 15 * 60 * 1000,
+        signal: controller.signal,
+        onUpdate: (job) => {
+          setBatchJob({
+            kind,
+            progress: jobProgressPercent(job),
+            message: job.message?.trim() || `${label}进行中…`
+          })
+        }
+      })
+      setBatchJob(null)
+      const done = jobPageCount(finished.pages_done)
+      const failed = jobPageCount(finished.pages_failed)
+      setJobNotice(
+        `${label}完成：成功 ${done} 页` +
+          (failed > 0 ? `，失败 ${failed} 页，可对失败页单独重试` : '')
+      )
+      await load({ silent: true })
+    } catch (jobError) {
+      if (controller.signal.aborted) return
+      setBatchJob(null)
+      setActionError(toChineseError(jobError))
+    } finally {
+      if (batchAbort.current === controller) {
+        batchAbort.current = null
+      }
     }
   }
 
@@ -307,6 +430,24 @@ export function Editor() {
             </button>
             <button
               type="button"
+              className="button"
+              disabled={exporting || batchJob !== null}
+              onClick={() => void runBatch('images')}
+              title="为整本绘本生成插图"
+            >
+              {batchJob?.kind === 'images' ? `生图中 ${batchJob.progress}%` : '整本生图'}
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={exporting || batchJob !== null}
+              onClick={() => void runBatch('audio')}
+              title="为整本绘本生成配音"
+            >
+              {batchJob?.kind === 'audio' ? `配音中 ${batchJob.progress}%` : '整本配音'}
+            </button>
+            <button
+              type="button"
               className="button button-primary"
               disabled={exporting}
               onClick={() => void exportDocx()}
@@ -340,6 +481,18 @@ export function Editor() {
       {error ? <ErrorBanner message={error} onRetry={() => void load()} /> : null}
       {actionError ? <ErrorBanner message={actionError} /> : null}
       {exportMessage ? <NoticeBanner message={exportMessage} /> : null}
+      {jobNotice ? <NoticeBanner message={jobNotice} /> : null}
+      {batchJob ? (
+        <div className="job-status job-status-wide" role="status">
+          <div className="job-status-row">
+            <span>{batchJob.message}</span>
+            <strong>{batchJob.progress}%</strong>
+          </div>
+          <div className="progress-track" aria-hidden="true">
+            <span style={{ width: `${batchJob.progress}%` }} />
+          </div>
+        </div>
+      ) : null}
 
       <div className="page-grid">
         {book.pages.map((page) => (
@@ -349,6 +502,8 @@ export function Editor() {
             page={page}
             characters={book.characters}
             onSaved={handleSaved}
+            onRefresh={() => load({ silent: true })}
+            batchBusy={batchJob !== null}
           />
         ))}
       </div>

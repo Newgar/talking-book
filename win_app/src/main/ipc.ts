@@ -156,27 +156,31 @@ export function registerAssetScheme(): void {  protocol.registerSchemesAsPrivile
 }
 
 /**
- * 把 `local-asset://project/<projectId>/<相对路径>` 映射到 books/<id>/ 下的文件。
- * 只允许读取项目目录内的资源，越界一律 404。
+ * 把 `local-asset://project/<projectId>/<相对路径>` 映射到 books/<id>/ 下的文件，
+ * `local-asset://character/<characterId>/<相对路径>` 映射到 characters/<id>/ 下的文件。
+ * 只允许读取对应目录内的资源，越界一律 404。
  */
-export function registerAssetProtocol(booksRoot: string): void {
-  const root = resolve(booksRoot)
-  const rootPrefix = `${root}${sep}`.toLowerCase()
+export function registerAssetProtocol(booksRoot: string, charactersRoot?: string): void {
+  const roots: Record<string, string> = { project: resolve(booksRoot) }
+  if (charactersRoot) {
+    roots.character = resolve(charactersRoot)
+  }
 
   protocol.handle('local-asset', async (request) => {
     try {
       const url = new URL(request.url)
-      if (url.hostname !== 'project') {
+      const root = roots[url.hostname]
+      if (!root) {
         return new Response('Not Found', { status: 404 })
       }
       const segments = url.pathname
         .split('/')
         .filter(Boolean)
         .map((segment) => decodeURIComponent(segment))
-      const [projectId, ...rest] = segments
+      const [resourceId, ...rest] = segments
       if (
-        !projectId ||
-        !PROJECT_ID.test(projectId) ||
+        !resourceId ||
+        !PROJECT_ID.test(resourceId) ||
         rest.length === 0 ||
         rest.some(
           (segment) =>
@@ -187,7 +191,8 @@ export function registerAssetProtocol(booksRoot: string): void {
       ) {
         return new Response('Not Found', { status: 404 })
       }
-      const target = resolve(root, projectId, ...rest)
+      const target = resolve(root, resourceId, ...rest)
+      const rootPrefix = `${root}${sep}`.toLowerCase()
       if (!target.toLowerCase().startsWith(rootPrefix)) {
         return new Response('Not Found', { status: 404 })
       }

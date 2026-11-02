@@ -6,6 +6,9 @@ import type {
   Character,
   CharacterCreatePayload,
   ExportResult,
+  GenerationAccepted,
+  GenerationJob,
+  OutlinePayload,
   PageUpdatePayload,
   ProjectCreatePayload,
   ProjectSummary,
@@ -75,6 +78,25 @@ function extractDetail(data: unknown, status: number): string {
   return `本地请求失败（HTTP ${status}）`
 }
 
+async function parseResponse<T>(response: Response): Promise<T> {
+  const raw = await response.text()
+  let data: unknown = null
+  if (raw) {
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      if (response.ok) {
+        throw new LocalApiError('本地服务返回了无法解析的数据', response.status)
+      }
+    }
+  }
+
+  if (!response.ok) {
+    throw new LocalApiError(extractDetail(data, response.status), response.status)
+  }
+  return data as T
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const baseUrl = resolveLocalBaseUrl()
   const token = resolveLocalToken()
@@ -99,22 +121,29 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     )
   }
 
-  const raw = await response.text()
-  let data: unknown = null
-  if (raw) {
-    try {
-      data = JSON.parse(raw)
-    } catch {
-      if (response.ok) {
-        throw new LocalApiError('本地服务返回了无法解析的数据', response.status)
-      }
-    }
+  return parseResponse<T>(response)
+}
+
+/**
+ * multipart 上传：交给浏览器设置 Content-Type（含 boundary），
+ * 手动补 Content-Type 会让后端解析不到 file 字段。
+ */
+async function upload<T>(path: string, form: FormData): Promise<T> {
+  const baseUrl = resolveLocalBaseUrl()
+  const token = resolveLocalToken()
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (token) headers['X-Local-Token'] = token
+
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}${path}`, { method: 'POST', headers, body: form })
+  } catch {
+    throw new LocalApiError(
+      `无法连接本地服务（${baseUrl}），请确认本地服务已启动后重试`
+    )
   }
 
-  if (!response.ok) {
-    throw new LocalApiError(extractDetail(data, response.status), response.status)
-  }
-  return data as T
+  return parseResponse<T>(response)
 }
 
 function hasBridge(): boolean {
@@ -183,7 +212,28 @@ export const charactersApi = {
   create: (payload: CharacterCreatePayload) => local.post<Character>('/characters', payload),
   update: (characterId: string, payload: Partial<CharacterCreatePayload>) =>
     local.put<Character>(`/characters/${id(characterId)}`, payload),
-  remove: (characterId: string) => local.del<{ ok: boolean }>(`/characters/${id(characterId)}`)
+  remove: (characterId: string) => local.del<{ ok: boolean }>(`/characters/${id(characterId)}`),
+  uploadRef: (characterId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return upload<Character>(`/characters/${id(characterId)}/ref`, form)
+  }
+}
+
+export const generationApi = {
+  outline: (projectId: string, payload: OutlinePayload) =>
+    local.post<Book>(`/projects/${id(projectId)}/generate/outline`, payload),
+  images: (projectId: string, numbers?: number[]) =>
+    local.post<GenerationAccepted>(
+      `/projects/${id(projectId)}/generate/images`,
+      numbers && numbers.length > 0 ? { numbers } : {}
+    ),
+  audio: (projectId: string, numbers?: number[]) =>
+    local.post<GenerationAccepted>(
+      `/projects/${id(projectId)}/generate/audio`,
+      numbers && numbers.length > 0 ? { numbers } : {}
+    ),
+  job: (jobId: string) => local.get<GenerationJob>(`/jobs/${id(jobId)}`)
 }
 
 export const templatesApi = {
@@ -217,14 +267,58 @@ export const tasksApi = {
 
 /** local-asset:// 由主进程注册，只允许读取 books/<projectId>/ 内的文件。 */
 export function localAssetUrl(projectId: string, relativePath: string): string {
-  const segments = relativePath
+  const segments = safeSegments(relativePath)
+  if (!segments.length) {
+    return ''
+  }
+  return `local-asset://project/${id(projectId)}/${segments.map(id).join('/')}`
+}
+
+const CHARACTER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+function safeSegments(relativePath: string): string[] {
+  const segments = (relativePath || '')
     .replace(/\\/g, '/')
     .split('/')
     .filter(Boolean)
   if (!segments.length || segments.some((segment) => segment === '.' || segment === '..')) {
-    return ''
+    return []
   }
-  return `local-asset://project/${id(projectId)}/${segments.map(id).join('/')}`
+  return segments
+}
+
+/** 角色参考图：local-asset://character/<id>/<相对路径>，由主进程映射到 characters/<id>/。 */
+export function characterAssetUrl(characterId: string, relativePath: string): string {
+  if (!CHARACTER_ID.test(characterId)) return ''
+  const segments = safeSegments(relativePath)
+  if (!segments.length) return ''
+  return `local-asset://character/${id(characterId)}/${segments.map(id).join('/')}`
+}
+
+/**
+ * 兼容后端给的几种路径写法：
+ * - 完整 URL / data: / local-asset: 原样返回
+ * - `characters/<id>/ref/x.png` → 去掉 characters 前缀
+ * - `ref/x.png` / `x.png` → 相对角色目录
+ */
+export function characterRefUrl(characterId: string, refImage?: string): string {
+  const raw = (refImage || '').trim()
+  if (!raw) return ''
+  if (/^(https?:|data:|blob:|local-asset:)/i.test(raw)) return raw
+  let relative = raw.replace(/\\/g, '/').replace(/^\/+/, '')
+  const prefix = `characters/${characterId}/`
+  if (relative.toLowerCase().startsWith(prefix.toLowerCase())) {
+    relative = relative.slice(prefix.length)
+  }
+  return characterAssetUrl(characterId, relative)
+}
+
+/** win_py 返回 ref_images 数组；兼容旧的单图 ref_image。 */
+export function primaryRefImage(
+  character: Pick<Character, 'ref_image' | 'ref_images'>
+): string {
+  if (character.ref_image) return character.ref_image
+  return character.ref_images?.find((item) => item.trim()) || ''
 }
 
 /** 把任意异常转成可直接展示的中文。 */

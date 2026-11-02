@@ -90,7 +90,7 @@ async function bootstrap(): Promise<void> {
     logger: (message) => console.log(message)
   })
 
-  registerAssetProtocol(join(dataDir, 'books'))
+  registerAssetProtocol(join(dataDir, 'books'), join(dataDir, 'characters'))
   installLocalCorsShim()
   registerIpcHandlers({
     sidecar,

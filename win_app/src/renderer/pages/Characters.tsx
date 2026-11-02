@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import type { Character } from '../../shared/types'
-import { charactersApi, toChineseError } from '../api/local'
+import { characterRefUrl, charactersApi, primaryRefImage, toChineseError } from '../api/local'
 import {
   Badge,
   EmptyState,
@@ -19,6 +19,7 @@ export function Characters() {
   const [nameEn, setNameEn] = useState('')
   const [creating, setCreating] = useState(false)
   const [deleting, setDeleting] = useState('')
+  const [uploading, setUploading] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -79,6 +80,23 @@ export function Characters() {
     }
   }
 
+  async function uploadRef(character: Character, file: File) {
+    setUploading(character.id)
+    setError('')
+    setNotice('')
+    try {
+      const updated = await charactersApi.uploadRef(character.id, file)
+      setCharacters((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item))
+      )
+      setNotice(`已更新「${updated.name_cn}」的参考图，生图时会用它保持角色一致。`)
+    } catch (uploadError) {
+      setError(toChineseError(uploadError))
+    } finally {
+      setUploading('')
+    }
+  }
+
   return (
     <div className="page">
       <PageHeader
@@ -135,36 +153,80 @@ export function Characters() {
           ) : null}
           {characters.length > 0 ? (
             <div className="character-list">
-              {characters.map((character) => (
-                <article className="character-card" key={character.id}>
-                  <div className="avatar" aria-hidden="true">
-                    {character.name_cn.slice(0, 1) || '角'}
-                  </div>
-                  <div className="character-info">
-                    <h3>{character.name_cn}</h3>
-                    <p className="muted">{character.name_en}</p>
-                    <div className="meta-row">
-                      <code>{character.id}</code>
-                      {character.voice_file ? (
-                        <Badge tone="ok">已上传参考音频</Badge>
-                      ) : (
-                        <Badge tone="muted">未上传参考音频</Badge>
-                      )}
-                      <span className="muted small">
-                        {character.created_at?.slice(0, 10) || '—'}
-                      </span>
+              {characters.map((character) => {
+                const refImage = primaryRefImage(character)
+                const refUrl =
+                  typeof window !== 'undefined' && window.api
+                    ? characterRefUrl(character.id, refImage)
+                    : ''
+                return (
+                  <article className="character-card" key={character.id}>
+                    <div className="avatar" aria-hidden="true">
+                      <span>{character.name_cn.slice(0, 1) || '角'}</span>
+                      {refUrl ? (
+                        <img
+                          src={refUrl}
+                          alt={`${character.name_cn}参考图`}
+                          onError={(event) => {
+                            event.currentTarget.style.display = 'none'
+                          }}
+                        />
+                      ) : null}
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="button button-small button-danger"
-                    disabled={deleting === character.id}
-                    onClick={() => void remove(character)}
-                  >
-                    {deleting === character.id ? '删除中…' : '删除'}
-                  </button>
-                </article>
-              ))}
+                    <div className="character-info">
+                      <h3>{character.name_cn}</h3>
+                      <p className="muted">{character.name_en}</p>
+                      <div className="meta-row">
+                        <code>{character.id}</code>
+                        {character.voice_file ? (
+                          <Badge tone="ok">已上传参考音频</Badge>
+                        ) : (
+                          <Badge tone="muted">未上传参考音频</Badge>
+                        )}
+                        {refImage ? (
+                          <Badge tone="ok">已上传参考图</Badge>
+                        ) : (
+                          <Badge tone="muted">未上传参考图</Badge>
+                        )}
+                        <span className="muted small">
+                          {character.created_at?.slice(0, 10) || '—'}
+                        </span>
+                      </div>
+                    </div>
+                    <label
+                      className={`button button-small${
+                        uploading === character.id ? ' disabled' : ''
+                      }`}
+                      title="上传一张角色参考图，生图时用于保持角色一致"
+                    >
+                      {uploading === character.id
+                        ? '上传中…'
+                        : refImage
+                          ? '更换参考图'
+                          : '上传参考图'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        hidden
+                        disabled={uploading !== '' || deleting === character.id}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0]
+                          event.target.value = ''
+                          if (file) void uploadRef(character, file)
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="button button-small button-danger"
+                      disabled={deleting === character.id || uploading !== ''}
+                      onClick={() => void remove(character)}
+                    >
+                      {deleting === character.id ? '删除中…' : '删除'}
+                    </button>
+                  </article>
+                )
+              })}
             </div>
           ) : null}
         </section>
