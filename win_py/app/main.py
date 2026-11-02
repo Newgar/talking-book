@@ -162,6 +162,7 @@ def create_app(
     application.include_router(projects.router, dependencies=protected)
     application.include_router(generation.router, dependencies=protected)
     application.include_router(characters.router, dependencies=protected)
+    application.include_router(characters.styles_router, dependencies=protected)
     application.include_router(templates.router, dependencies=protected)
     application.include_router(export.router, dependencies=protected)
     application.include_router(tasks.router, dependencies=protected)

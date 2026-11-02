@@ -1,0 +1,245 @@
+"""角色资料、预览草稿与头像测试：全部使用假 CloudClient，不联网。"""
+
+from __future__ import annotations
+
+import base64
+import json
+
+from app.errors import CloudError
+
+
+class FakeCloud:
+    def __init__(
+        self,
+        *,
+        styles: list[dict] | None = None,
+        styles_error: Exception | None = None,
+        assets: dict[str, bytes] | None = None,
+        create_error: Exception | None = None,
+        task_error: Exception | None = None,
+    ) -> None:
+        self.styles_result = styles if styles is not None else [{"id": "modern", "name": "现代"}]
+        self.styles_error = styles_error
+        self.assets = assets or {}
+        self.create_error = create_error
+        self.task_error = task_error
+        self.created: list[tuple[str, dict]] = []
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def styles(self) -> list[dict]:
+        if self.styles_error is not None:
+            raise self.styles_error
+        return self.styles_result
+
+    def create_task(self, task_type: str, payload: dict) -> dict:
+        self.created.append((task_type, payload))
+        if self.create_error is not None:
+            raise self.create_error
+        return {"task_id": f"{task_type}-draft", "status": "pending", "balance": 10}
+
+    def get_task(self, task_id: str) -> dict:
+        if self.task_error is not None:
+            raise self.task_error
+        return {
+            "task_id": task_id,
+            "status": "done",
+            "result": {"assets": [{"name": name} for name in self.assets]},
+        }
+
+    def get_asset(self, task_id: str, name: str) -> tuple[bytes, str]:
+        return self.assets[name], "image/png"
+
+
+def use_fake(local_app, fake: FakeCloud) -> FakeCloud:
+    local_app.state.cloud_client_factory = lambda: fake
+    return fake
+
+
+def upload_temp_ref(client, name: str = "ref.png", content: bytes = b"\x89PNG-ref") -> str:
+    response = client.post(
+        "/characters/ref-temp",
+        files={"file": (name, content, "image/png")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["path"]
+
+
+def test_original_requires_art_style(client) -> None:
+    response = client.post(
+        "/characters",
+        json={
+            "id": "rabbit",
+            "name_cn": "小兔",
+            "traits": "活泼、爱跳",
+            "origin_type": "original",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "画风" in response.json()["detail"]
+
+
+def test_existing_requires_reference_image(client) -> None:
+    response = client.post(
+        "/characters",
+        json={
+            "id": "peppa-copy",
+            "name_cn": "佩奇",
+            "traits": "爱笑",
+            "origin_type": "existing",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "参考图" in response.json()["detail"]
+
+
+def test_preview_success_writes_draft(client, local_app) -> None:
+    ref_path = upload_temp_ref(client)
+    fake = use_fake(
+        local_app,
+        FakeCloud(assets={"001.png": b"\x89PNG-draft"}),
+    )
+
+    response = client.post(
+        "/characters/preview",
+        json={
+            "name_cn": "佩奇",
+            "traits": "穿红裙子、爱跳泥坑",
+            "origin_type": "existing",
+            "ref_image_path": ref_path,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["image"].startswith("characters/_drafts/")
+    draft = local_app.state.data_dir / body["image"]
+    assert draft.is_file()
+    assert draft.read_bytes() == b"\x89PNG-draft"
+
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    page = payload["pages"][0]
+    assert page["number"] == 1
+    assert "character design sheet, full body, white background, no text" in page["image_prompt"]
+    assert "爱跳泥坑" in page["image_prompt"]
+    assert page["ref_image_b64"] == base64.b64encode(b"\x89PNG-ref").decode("ascii")
+
+
+def test_preview_cloud_failure_is_chinese(client, local_app) -> None:
+    use_fake(
+        local_app,
+        FakeCloud(create_error=CloudError("积分不足，请充值后再试", 402)),
+    )
+    response = client.post(
+        "/characters/preview",
+        json={
+            "name_cn": "乔治",
+            "traits": "喜欢恐龙",
+            "origin_type": "original",
+            "art_style": "modern",
+        },
+    )
+    assert response.status_code == 402, response.text
+    assert "角色预览生成失败" in response.json()["detail"]
+    assert "积分不足" in response.json()["detail"]
+
+
+def test_create_with_draft_avatar(client, local_app) -> None:
+    draft = upload_temp_ref(client, "head.png", b"\x89PNG-avatar")
+    response = client.post(
+        "/characters",
+        json={
+            "id": "daddy",
+            "name_cn": "猪爸爸",
+            "traits": "温和、爱讲笑话",
+            "origin_type": "original",
+            "art_style": "flat",
+            "draft_image": draft,
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["avatar"] == "avatar.png"
+    assert body["traits"] == "温和、爱讲笑话"
+    assert body["origin_type"] == "original"
+    assert body["art_style"] == "flat"
+
+    character_dir = local_app.state.data_dir / "characters" / "daddy"
+    assert (character_dir / "avatar.png").read_bytes() == b"\x89PNG-avatar"
+    stored = json.loads((character_dir / "character.json").read_text(encoding="utf-8"))
+    assert stored["avatar"] == "avatar.png"
+    # 草稿保留，不因保存角色而删除。
+    assert (local_app.state.data_dir / draft).is_file()
+
+
+def test_update_replaces_avatar_and_keeps_old(client, local_app) -> None:
+    first = upload_temp_ref(client, "one.png", b"\x89PNG-old")
+    created = client.post(
+        "/characters",
+        json={
+            "id": "mummy",
+            "name_cn": "猪妈妈",
+            "traits": "温柔、能干",
+            "origin_type": "original",
+            "art_style": "3d",
+            "draft_image": first,
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    second = upload_temp_ref(client, "two.png", b"\x89PNG-new")
+    response = client.put("/characters/mummy", json={"draft_image": second})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["avatar"] == "avatar.png"
+    assert "avatar-old-" in body["avatar_note"]
+
+    character_dir = local_app.state.data_dir / "characters" / "mummy"
+    assert (character_dir / "avatar.png").read_bytes() == b"\x89PNG-new"
+    olds = list(character_dir.glob("avatar-old-*.png"))
+    assert len(olds) == 1
+    assert olds[0].read_bytes() == b"\x89PNG-old"
+
+
+def test_styles_falls_back_when_cloud_fails(client, local_app) -> None:
+    use_fake(local_app, FakeCloud(styles_error=CloudError("云端不可达", 502)))
+    response = client.get("/styles")
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()] == ["3d", "modern", "flat"]
+
+
+def test_styles_prefers_cloud(client, local_app) -> None:
+    use_fake(local_app, FakeCloud(styles=[{"id": "watercolor", "name": "水彩"}]))
+    response = client.get("/styles")
+    assert response.status_code == 200, response.text
+    assert response.json() == [{"id": "watercolor", "name": "水彩"}]
+
+
+def test_draft_path_traversal_rejected(client, local_app) -> None:
+    response = client.post(
+        "/characters",
+        json={
+            "id": "escape",
+            "name_cn": "越界",
+            "traits": "测试",
+            "origin_type": "original",
+            "art_style": "3d",
+            "draft_image": "../../escape.png",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert not (local_app.state.data_dir.parent / "escape.png").exists()
+
+    use_fake(local_app, FakeCloud(assets={"001.png": b"x"}))
+    preview = client.post(
+        "/characters/preview",
+        json={
+            "name_cn": "越界",
+            "traits": "测试",
+            "origin_type": "existing",
+            "ref_image_path": "../escape.png",
+        },
+    )
+    assert preview.status_code == 400, preview.text

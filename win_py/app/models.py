@@ -75,14 +75,33 @@ class ApiModel(BaseModel):
 class CharacterIn(ApiModel):
     id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
     name_cn: str = Field(min_length=1, max_length=100)
-    name_en: str = Field(min_length=1, max_length=100)
+    name_en: str = Field(default="", max_length=100)
+    traits: str = Field(default="", max_length=2000)
+    origin_type: str | None = Field(default=None, max_length=20)
+    art_style: str | None = Field(default=None, max_length=64)
     voice_preset: str | None = Field(default=None, max_length=100)
+    avatar: str = Field(default="", max_length=260)
+    ref_images: list[str] | None = Field(default=None, max_length=30)
+    draft_image: str | None = Field(default=None, max_length=260)
 
 
 class CharacterUpdate(ApiModel):
     name_cn: str | None = Field(default=None, min_length=1, max_length=100)
-    name_en: str | None = Field(default=None, min_length=1, max_length=100)
+    name_en: str | None = Field(default=None, max_length=100)
+    traits: str | None = Field(default=None, max_length=2000)
+    art_style: str | None = Field(default=None, max_length=64)
     voice_preset: str | None = Field(default=None, max_length=100)
+    ref_images: list[str] | None = Field(default=None, max_length=30)
+    draft_image: str | None = Field(default=None, max_length=260)
+
+
+class CharacterPreviewIn(ApiModel):
+    name_cn: str = Field(default="", max_length=100)
+    traits: str = Field(default="", max_length=2000)
+    origin_type: str = Field(default="original", max_length=20)
+    art_style: str | None = Field(default=None, max_length=64)
+    ref_image_path: str | None = Field(default=None, max_length=500)
+    ref_image: str | None = Field(default=None, max_length=2_000_000)
 
 
 class ProjectCreate(ApiModel):

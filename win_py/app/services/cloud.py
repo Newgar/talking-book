@@ -180,8 +180,39 @@ class CloudClient:
     def prompt(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "books/prompt", json=payload)
 
+    def styles(self) -> list[dict[str, str]]:
+        """云端画风字典：兼容 `{styles: [...]}` 与直接返回数组两种形式。"""
+        data = self._json("GET", "styles")
+        raw: Any = None
+        if isinstance(data, dict):
+            raw = data.get("styles") or data.get("data") or data.get("items")
+            if raw is None and "id" in data:
+                raw = [data]
+        elif isinstance(data, list):
+            raw = data
+        items: list[dict[str, str]] = []
+        for entry in raw or []:
+            if isinstance(entry, dict):
+                style_id = entry.get("id") or entry.get("style_id") or entry.get("key")
+                if not style_id:
+                    continue
+                name = entry.get("name") or entry.get("label") or style_id
+                item: dict[str, str] = {"id": str(style_id), "name": str(name)}
+                for key in ("prompt", "description"):
+                    value = entry.get(key)
+                    if value:
+                        item[key] = str(value)
+                items.append(item)
+            elif isinstance(entry, str) and entry.strip():
+                items.append({"id": entry.strip(), "name": entry.strip()})
+        return items
+
     def create_task(self, task_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "tasks", json={"type": task_type, "payload": payload})
+
+    def image_task(self, pages: list[dict[str, Any]]) -> dict[str, Any]:
+        """构造 image 任务；pages 可带 ref_image_b64 作为参考图。"""
+        return self.create_task("image", {"pages": pages})
 
     def get_task(self, task_id: str) -> dict[str, Any]:
         return self._json("GET", f"tasks/{quote(task_id, safe='')}")
