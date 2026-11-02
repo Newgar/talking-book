@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from ..accounts import find_admin, seed_admin
@@ -38,6 +38,8 @@ protected = APIRouter(
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_USER_ROLES = ("user", "admin")
+_WALLET_TYPES = ("recharge", "consume", "adjust")
 
 
 class AdminLoginIn(BaseModel):
@@ -93,6 +95,41 @@ def _parse_dt(raw: str | None, *, end: bool = False) -> datetime | None:
         raise HTTPException(status_code=400, detail="时间格式不正确") from exc
 
 
+def _choice(raw: str | None, allowed: tuple[str, ...], name: str) -> str | None:
+    """校验枚举类筛选参数；非法值返回 422，提示保持中文。"""
+    if raw is None:
+        return None
+    value = raw.strip()
+    if value not in allowed:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name} 参数不合法，仅支持：{'、'.join(allowed)}",
+        )
+    return value
+
+
+def _user_conditions(keyword: str | None, role: str | None) -> list:
+    conditions = []
+    if role:
+        conditions.append(User.role == role)
+    text = (keyword or "").strip()
+    if text:
+        pattern = f"%{text}%"
+        # nickname 优先取 label，为空时回退为「点读书用户{id}」，与 user_public 一致。
+        nickname = func.coalesce(
+            func.nullif(func.trim(User.label), ""),
+            literal("点读书用户") + cast(User.id, String),
+        )
+        conditions.append(
+            or_(
+                nickname.ilike(pattern),
+                User.device_id.ilike(pattern),
+                User.email.ilike(pattern),
+            )
+        )
+    return conditions
+
+
 @router.post("/login")
 def admin_login(body: AdminLoginIn, db: Session = Depends(get_db)) -> dict:
     username_ok = hmac.compare_digest(
@@ -120,13 +157,22 @@ def admin_login(body: AdminLoginIn, db: Session = Depends(get_db)) -> dict:
 
 @protected.get("/users")
 def list_users(
+    keyword: str | None = Query(default=None, max_length=100),
+    role: str | None = Query(default=None, max_length=20),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
-    total = db.query(User).count()
+    role = _choice(role, _USER_ROLES, "role")
+    conditions = _user_conditions(keyword, role)
+    count_query = select(func.count()).select_from(User)
+    query = select(User)
+    for condition in conditions:
+        count_query = count_query.where(condition)
+        query = query.where(condition)
+    total = db.scalar(count_query)
     rows = db.scalars(
-        select(User).order_by(User.id).offset(offset).limit(limit)
+        query.order_by(User.id).offset(offset).limit(limit)
     ).all()
     usage_rows = db.execute(
         select(
@@ -270,15 +316,30 @@ def list_usage(
 @protected.get("/wallet")
 def list_wallet(
     user_id: int | None = Query(default=None),
+    type: str | None = Query(default=None, max_length=20),
+    from_: str | None = Query(default=None, alias="from"),
+    to_: str | None = Query(default=None, alias="to"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    txn_type = _choice(type, _WALLET_TYPES, "type")
+    conditions = []
+    if user_id is not None:
+        conditions.append(WalletTxn.user_id == user_id)
+    if txn_type:
+        conditions.append(WalletTxn.type == txn_type)
+    start = _parse_dt(from_)
+    end = _parse_dt(to_, end=True)
+    if start is not None:
+        conditions.append(WalletTxn.created_at >= start)
+    if end is not None:
+        conditions.append(WalletTxn.created_at <= end)
     query = select(WalletTxn)
     count_query = select(func.count()).select_from(WalletTxn)
-    if user_id is not None:
-        query = query.where(WalletTxn.user_id == user_id)
-        count_query = count_query.where(WalletTxn.user_id == user_id)
+    for condition in conditions:
+        query = query.where(condition)
+        count_query = count_query.where(condition)
     total = db.scalar(count_query)
     rows = db.scalars(
         query.order_by(WalletTxn.id.desc()).offset(offset).limit(limit)
