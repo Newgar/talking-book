@@ -8,19 +8,18 @@
 约束：
 * 全程离线（MOCK_PROVIDERS=1），只依赖标准库 + httpx；
 * 两个 uvicorn 都跑在随机空闲端口，数据库 / 资源 / 本地数据都放在临时目录；
-* 结束时（含失败）一定 terminate 两个子进程并清理临时目录。
+* 结束时（含失败）一定 terminate 子进程并清理临时目录。
 
-流程共 14 步：前 8 步覆盖账号 / 计费 / 单任务 / 本地导出，后 6 步把 win_py
-的“登录 → 建项目 → 大纲 → 整本生图 → 整本配音 → 导出 → 积分核对”整条
-生成链路跑通。每一步输出 [OK] / [FAIL]，全部通过时打印
-``INTEGRATION OK (14/14)`` 并以 0 退出，否则以 1 退出。
+覆盖：设备码开户（幂等 / 未知设备 / 多设备隔离）、大纲 → 生图 → 配音 → docx
+导出、钱包与 AI 用量账本、运营后台用户/积分/用量/钱包，以及本地端自动开户、
+账号页和云端不可达时的离线导出。每一步输出 [OK] / [FAIL]，全部通过时打印
+``INTEGRATION OK (N/N)`` 并以 0 退出，否则以 1 退出。
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -46,11 +45,20 @@ PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 WIN_PY_DIR = PROGRAM_ROOT / "win_py"
 FIXTURES = PROGRAM_ROOT / "scripts" / "fixtures"
 
-TOTAL_STEPS = 14
-PASSWORD = "secret123"
+TOTAL_STEPS = 17
+INITIAL_POINTS = 1000
+OUTLINE_COST = 20
+IMAGE_COST = 10
+TTS_COST = 8
+GEN_OUTLINE_COST = 15
+GEN_IMAGE_COST = 30
+GEN_TTS_COST = 24
+DIRECT_BALANCE = INITIAL_POINTS - OUTLINE_COST - IMAGE_COST - TTS_COST
+FINAL_BALANCE = DIRECT_BALANCE - GEN_OUTLINE_COST - GEN_IMAGE_COST - GEN_TTS_COST
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = "admin123"
 PNG_MAGIC = b"\x89PNG"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-INITIAL_BALANCE = 1000
 JOB_TIMEOUT = 60.0
 
 
@@ -232,13 +240,20 @@ def main() -> int:
     win_log = temp_root / "win_py.log"
     win_offline_log = temp_root / "win_py-offline.log"
 
+    # 设备码固定为 64 位十六进制；WINPY_DEVICE_ID 让本地端跳过 WMI 探测。
+    device_a = f"it-a-{uuid.uuid4().hex}{uuid.uuid4().hex}"
+    device_b = f"it-b-{uuid.uuid4().hex}{uuid.uuid4().hex}"
+    unknown_device = f"it-x-{uuid.uuid4().hex}{uuid.uuid4().hex}"
+
     server_env = {
         **os.environ,
         "MOCK_PROVIDERS": "1",
         "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
         "ASSET_DIR": str(asset_dir),
         "JWT_SECRET": "test-secret",
-        "MACHINE_SALT": "test-salt",
+        "INITIAL_POINTS": str(INITIAL_POINTS),
+        "ADMIN_USERNAME": ADMIN_USERNAME,
+        "ADMIN_PASSWORD": ADMIN_PASSWORD,
         "PYTHONUNBUFFERED": "1",
     }
     win_env_base = {
@@ -247,6 +262,7 @@ def main() -> int:
         "WINPY_DATA_DIR": str(win_data),
         "WINPY_TEMPLATES": str(PROGRAM_ROOT / "templates"),
         "WINPY_CLOUD_URL": f"http://127.0.0.1:{server_port}/api/v1",
+        "WINPY_DEVICE_ID": device_a,
         "PYTHONUNBUFFERED": "1",
     }
 
@@ -256,109 +272,251 @@ def main() -> int:
     try:
         print(f"[INFO] 临时目录：{temp_root}")
         print(f"[INFO] server 端口 {server_port}，win_py 端口 {win_port}")
+        print(f"[INFO] 设备 A {device_a[:16]}… / 设备 B {device_b[:16]}…")
 
+        # 先启动云端；本地端稍后启动，确保设备 A 的首次注册由测试自己完成。
         try:
             server.start()
             processes.append(server)
             server.wait_ready("/api/v1/health")
-            local.start()
-            processes.append(local)
-            local.wait_ready("/health")
         except Exception as exc:  # noqa: BLE001
-            print(f"[FAIL] 0/{TOTAL_STEPS} 启动两个 uvicorn：{exc}")
+            print(f"[FAIL] 0/{TOTAL_STEPS} 启动 server：{exc}")
             return 1
 
         api = httpx.Client(base_url=f"{server.base_url}/api/v1", timeout=30.0)
         clients.append(api)
-        local_api = httpx.Client(base_url=local.base_url, timeout=30.0)
-        clients.append(local_api)
+        api_b = httpx.Client(base_url=f"{server.base_url}/api/v1", timeout=30.0)
+        clients.append(api_b)
 
         state: dict = {
             "tasks": {},
             "pages": [],
+            "billed": [],
         }
 
+        def userinfo(client: httpx.Client | None = None) -> dict:
+            target = client or api
+            response = target.get("/userinfo")
+            check(
+                response.status_code == 200,
+                f"查询 /userinfo 失败：HTTP {response.status_code} {response.text}",
+            )
+            return response.json()
+
+        def wallet_rows(client: httpx.Client | None = None) -> list[dict]:
+            target = client or api
+            response = target.get("/wallet/ledger", params={"limit": 200})
+            check(
+                response.status_code == 200,
+                f"查询 /wallet/ledger 失败：HTTP {response.status_code} {response.text}",
+            )
+            body = response.json()
+            rows = body.get("ledger") or body.get("items") or []
+            check(isinstance(rows, list), f"/wallet/ledger 返回格式不正确：{body}")
+            return rows
+
+        def usage_rows(client: httpx.Client | None = None) -> list[dict]:
+            target = client or api
+            response = target.get("/usage", params={"limit": 200})
+            check(
+                response.status_code == 200,
+                f"查询 /usage 失败：HTTP {response.status_code} {response.text}",
+            )
+            body = response.json()
+            rows = body.get("usage") or body.get("items") or []
+            check(isinstance(rows, list), f"/usage 返回格式不正确：{body}")
+            return rows
+
+        def wait_consumes(task_id: str, timeout: float = 15.0) -> list[dict]:
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                rows = [
+                    row
+                    for row in wallet_rows()
+                    if row.get("type") == "consume" and row.get("ref_task_id") == task_id
+                ]
+                if rows:
+                    return rows
+                time.sleep(0.05)
+            raise StepError(f"任务 {task_id[:8]}… 在 {timeout:.0f}s 内没有产生 consume 流水")
+
+        def consume_task_ids() -> set[str]:
+            return {
+                str(row["ref_task_id"])
+                for row in wallet_rows()
+                if row.get("type") == "consume" and row.get("ref_task_id")
+            }
+
+        def wait_new_consume(before: set[str], timeout: float = 15.0) -> str:
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                fresh = sorted(consume_task_ids() - before)
+                if fresh:
+                    check(
+                        len(fresh) == 1,
+                        f"一次生成应只新增 1 个扣费任务，实际新增 {len(fresh)} 个：{fresh}",
+                    )
+                    return fresh[0]
+                time.sleep(0.05)
+            raise StepError(f"生成完成后 {timeout:.0f}s 内没有出现新的 consume 流水")
+
+        def record_billing(task_id: str, points: int, modality: str, label: str) -> str:
+            """断言一个任务恰好扣费一次，余额、用量明细与任务对得上。"""
+            consumes = wait_consumes(task_id)
+            check(
+                len(consumes) == 1,
+                f"{label} 任务 {task_id[:8]}… 出现 {len(consumes)} 条 consume（重复扣费）：{consumes}",
+            )
+            consume = consumes[0]
+            check(
+                int(consume["amount_points"]) == -points,
+                f"{label} 扣费应为 {points}，实际 {consume['amount_points']}",
+            )
+            balance = int(userinfo()["points_balance"])
+            check(
+                int(consume["points_after"]) == balance,
+                f"{label} 流水的 points_after={consume['points_after']} 与 /userinfo 余额 {balance} 不一致",
+            )
+
+            usage = [row for row in usage_rows() if row.get("task_id") == task_id]
+            check(usage, f"{label} 任务 {task_id[:8]}… 在 /usage 中没有明细")
+            check(
+                {row.get("modality") for row in usage} == {modality},
+                f"{label} 的 modality 应为 {modality}，实际 {[row.get('modality') for row in usage]}",
+            )
+            for row in usage:
+                check(
+                    "points" in row
+                    and ("tokens" in row or "prompt_tokens" in row or "completion_tokens" in row)
+                    and "request_id" in row,
+                    f"{label} 的用量明细缺少 points/tokens/request_id 字段：{row}",
+                )
+            total_points = sum(int(row.get("points") or 0) for row in usage)
+            check(
+                total_points == points,
+                f"{label} 用量明细合计 {total_points} 积分，与扣费 {points} 不一致",
+            )
+
+            state["billed"].append(
+                {"task_id": task_id, "points": points, "modality": modality, "label": label}
+            )
+            return f"{label} task {task_id[:8]}… 扣 {points} 积分，余额 {balance}，{len(usage)} 条 {modality} 用量"
+
         # ---------------------------------------------------------------- 步骤 1
-        def step_register_login() -> str:
-            email = f"it-{uuid.uuid4().hex[:10]}@example.com"
+        def step_device_register() -> str:
             response = api.post(
-                "/auth/register", json={"email": email, "password": PASSWORD}
-            )
-            check(response.status_code == 201, f"注册失败：HTTP {response.status_code} {response.text}")
-            registered = response.json()
-            user_id = registered["user"]["id"]
-            check(registered["user"]["role"] == "admin", "首个注册用户应自动成为管理员")
-
-            response = api.post(
-                "/auth/login",
-                json={
-                    "email": email,
-                    "password": PASSWORD,
-                    "machine_code": "machine-alpha",
-                },
-            )
-            check(response.status_code == 200, f"登录失败：HTTP {response.status_code} {response.text}")
-            token = response.json()["token"]
-            check(response.json()["user"]["id"] == user_id, "登录返回的 user id 与注册不一致")
-            api.headers["Authorization"] = f"Bearer {token}"
-
-            response = api.get("/me")
-            check(response.status_code == 200, f"/me 失败：HTTP {response.status_code} {response.text}")
-            me = response.json()
-            check(me["email"] == email, "/me 返回的邮箱不正确")
-            check(me["role"] == "admin", "/me 应返回 admin 角色")
-            check(me["balance"] == 0, f"新用户余额应为 0，实际 {me['balance']}")
-
-            response = api.post(
-                f"/admin/users/{user_id}/credits",
-                json={"amount": 1000, "reason": "集成测试充值"},
+                "/device/register",
+                json={"device_id": device_a, "label": "集成测试设备 A"},
             )
             check(
                 response.status_code == 200,
-                f"管理员充值失败：HTTP {response.status_code} {response.text}",
+                f"设备 A 注册失败：HTTP {response.status_code} {response.text}",
             )
-            check(response.json()["balance"] == 1000, "充值后余额不是 1000")
+            first = response.json()
+            check(first["created"] is True, "设备 A 首次注册应返回 created=true")
+            user_a = first["user"]
+            check(user_a["role"] == "user", f"设备账号角色应为 user，实际 {user_a['role']}")
+            check(
+                int(user_a["points_balance"]) == INITIAL_POINTS,
+                f"首次开户应赠送 {INITIAL_POINTS} 积分，实际 {user_a['points_balance']}",
+            )
+            check(user_a.get("device_id_masked"), "注册响应缺少 device_id_masked")
+
+            response = api.post(
+                "/device/register",
+                json={"device_id": device_a, "label": "重复注册"},
+            )
+            check(
+                response.status_code == 200,
+                f"设备 A 幂等注册失败：HTTP {response.status_code} {response.text}",
+            )
+            second = response.json()
+            check(second["created"] is False, "设备 A 重复注册应返回 created=false")
+            check(second["user"]["id"] == user_a["id"], "幂等注册返回了不同的用户 ID")
+            check(
+                int(second["user"]["points_balance"]) == INITIAL_POINTS,
+                "幂等注册不应重复赠送积分",
+            )
+
+            response = api.post("/device/token", json={"device_id": device_a})
+            check(
+                response.status_code == 200,
+                f"设备 A 取令牌失败：HTTP {response.status_code} {response.text}",
+            )
+            token = response.json()["token"]
+            check(bool(token), "设备 A 的 token 为空")
+            api.headers["Authorization"] = f"Bearer {token}"
+
+            info = userinfo()
+            check(info["id"] == user_a["id"], "/userinfo 返回了不同的用户")
+            check(
+                int(info["points_balance"]) == INITIAL_POINTS,
+                f"/userinfo 积分应为 {INITIAL_POINTS}，实际 {info['points_balance']}",
+            )
+            check(info["usage"]["total_calls"] == 0, "新设备账号不应有历史用量")
 
             state.update(
                 {
-                    "user_id": user_id,
-                    "email": email,
-                    "token": token,
-                    "machine": "machine-alpha",
+                    "user_a": user_a["id"],
+                    "user_b": None,
+                    "token_a": token,
+                    "device_a": device_a,
                 }
             )
-            return f"首个用户 user#{user_id} 自动成为 admin，登录后经 /admin 接口充值 0 -> 1000"
+            return (
+                f"设备 A user#{user_a['id']} 首次开户 created=true，重复注册 created=false，"
+                f"token 可用且余额 {INITIAL_POINTS}"
+            )
 
         # ---------------------------------------------------------------- 步骤 2
-        def step_machine_binding() -> str:
-            response = api.post(
-                "/auth/login",
-                json={
-                    "email": state["email"],
-                    "password": PASSWORD,
-                    "machine_code": "machine-beta",
-                },
-            )
-            check(response.status_code == 409, f"换机登录应返回 409，实际 {response.status_code}：{response.text}")
-            lowered = response.text.lower()
+        def step_unknown_device() -> str:
+            response = api.post("/device/token", json={"device_id": unknown_device})
             check(
-                "machine-alpha" not in lowered and "machine-beta" not in lowered,
-                "409 响应泄露了原始机器码",
+                response.status_code == 404,
+                f"未知设备取令牌应返回 404，实际 {response.status_code}：{response.text}",
             )
-            check(re.search(r"[0-9a-f]{64}", lowered) is None, "409 响应泄露了机器码哈希")
-            # 原机器仍可登录。
-            response = api.post(
-                "/auth/login",
-                json={
-                    "email": state["email"],
-                    "password": PASSWORD,
-                    "machine_code": state["machine"],
-                },
-            )
-            check(response.status_code == 200, "绑定后的原机器无法登录")
-            return "同一账号换 machine_code 登录被拒绝（409），原机器仍可登录"
+            check("设备未注册" in response.text, f"404 错误信息不正确：{response.text}")
+            return "未知设备 POST /device/token 返回 404（设备未注册）"
 
         # ---------------------------------------------------------------- 步骤 3
+        def step_second_device() -> str:
+            response = api.post(
+                "/device/register",
+                json={"device_id": device_b, "label": "集成测试设备 B"},
+            )
+            check(
+                response.status_code == 200,
+                f"设备 B 注册失败：HTTP {response.status_code} {response.text}",
+            )
+            body = response.json()
+            check(body["created"] is True, "设备 B 首次注册应返回 created=true")
+            user_b = body["user"]
+            check(
+                user_b["id"] != state["user_a"],
+                f"设备 B 复用了设备 A 的账号：{user_b['id']}",
+            )
+            check(
+                int(user_b["points_balance"]) == INITIAL_POINTS,
+                f"设备 B 应独立获得 {INITIAL_POINTS} 积分，实际 {user_b['points_balance']}",
+            )
+
+            response = api_b.post("/device/token", json={"device_id": device_b})
+            check(response.status_code == 200, f"设备 B 取令牌失败：{response.text}")
+            api_b.headers["Authorization"] = f"Bearer {response.json()['token']}"
+            info_b = userinfo(api_b)
+            check(info_b["id"] == user_b["id"], "设备 B 的 /userinfo 用户不一致")
+            check(
+                int(info_b["points_balance"]) == INITIAL_POINTS,
+                f"设备 B 余额应为 {INITIAL_POINTS}，实际 {info_b['points_balance']}",
+            )
+            check(info_b["usage"]["total_calls"] == 0, "设备 B 不应有设备 A 的用量")
+
+            state["user_b"] = user_b["id"]
+            return (
+                f"设备 B user#{user_b['id']} 独立开户，未继承设备 A 的积分或用量"
+            )
+
+        # ---------------------------------------------------------------- 步骤 4
         def step_outline() -> str:
             response = api.post(
                 "/books/outline",
@@ -405,13 +563,20 @@ def main() -> int:
             animals_en = [page["animal_en"] for page in pages]
             check(len(set(animals_cn)) == 4, f"动物中文名重复：{animals_cn}")
             check(len(set(animals_en)) == 4, f"动物英文名重复：{animals_en}")
-            check(body["balance"] == 980, f"大纲结算后余额应为 980，实际 {body['balance']}")
+            check(
+                body["balance"] == INITIAL_POINTS - OUTLINE_COST,
+                f"大纲结算后余额应为 {INITIAL_POINTS - OUTLINE_COST}，实际 {body['balance']}",
+            )
 
             state["pages"] = pages
             state["tasks"]["outline"] = body["task_id"]
-            return f"4 页大纲（{', '.join(animals_cn)}），预扣/结算 20 积分"
+            detail = record_billing(body["task_id"], OUTLINE_COST, "text", "云端大纲")
+            return (
+                f"4 页大纲（{', '.join(animals_cn)}），"
+                f"预扣/结算 {OUTLINE_COST} 积分；{detail}"
+            )
 
-        # ---------------------------------------------------------------- 步骤 4
+        # ---------------------------------------------------------------- 步骤 5
         def step_image_task() -> str:
             page = state["pages"][0]
             response = api.post(
@@ -430,7 +595,7 @@ def main() -> int:
             )
             check(response.status_code == 200, f"创建 image 任务失败：HTTP {response.status_code} {response.text}")
             created = response.json()
-            check(created["reserved"] == 10, f"image 任务预扣应为 10，实际 {created['reserved']}")
+            check(created["reserved"] == IMAGE_COST, f"image 任务预扣应为 {IMAGE_COST}，实际 {created['reserved']}")
             task_id = created["task_id"]
 
             task = wait_task(api, task_id)
@@ -445,9 +610,10 @@ def main() -> int:
             check(response.headers.get("content-type", "").startswith("image/png"), "图片 Content-Type 不正确")
 
             state["tasks"]["image"] = task_id
-            return f"task {task_id[:8]}… 完成，下载 001.png（{len(response.content)} B，PNG 魔数正确）"
+            detail = record_billing(task_id, IMAGE_COST, "image", "单页生图")
+            return f"下载 001.png（{len(response.content)} B，PNG 魔数正确）；{detail}"
 
-        # ---------------------------------------------------------------- 步骤 5
+        # ---------------------------------------------------------------- 步骤 6
         def step_tts_task() -> str:
             text = state["pages"][1]["transcript_cn"]
             response = api.post(
@@ -462,7 +628,7 @@ def main() -> int:
             )
             check(response.status_code == 200, f"创建 tts 任务失败：HTTP {response.status_code} {response.text}")
             created = response.json()
-            check(created["reserved"] == 8, f"tts 任务预扣应为 8，实际 {created['reserved']}")
+            check(created["reserved"] == TTS_COST, f"tts 任务预扣应为 {TTS_COST}，实际 {created['reserved']}")
             task_id = created["task_id"]
 
             task = wait_task(api, task_id)
@@ -478,102 +644,55 @@ def main() -> int:
             check(audio[8:12] == b"WAVE", f"音频 WAVE 标识不正确：{audio[8:12]!r}")
 
             state["tasks"]["tts"] = task_id
-            return f"task {task_id[:8]}… 完成，下载 001.wav（{len(audio)} B，RIFF/WAVE 头正确）"
-
-        # ---------------------------------------------------------------- 步骤 6
-        def step_ledger() -> str:
-            response = api.get("/credits/ledger")
-            check(response.status_code == 200, f"查询流水失败：HTTP {response.status_code} {response.text}")
-            body = response.json()
-            rows = body["ledger"]
-            check(len(rows) < 50, "流水条数超过接口上限，余额一致性检查不完整")
-            kinds = {row["kind"] for row in rows}
-            check("adjust" in kinds, f"流水缺少管理员充值记录：{kinds}")
-            check("reserve" in kinds, f"流水缺少预扣记录：{kinds}")
-            check("settle" in kinds, f"流水缺少结算记录：{kinds}")
-
-            for name, task_id in state["tasks"].items():
-                task_kinds = {row["kind"] for row in rows if row["task_id"] == task_id}
-                check(
-                    {"reserve", "settle"} <= task_kinds,
-                    f"{name} 任务流水不完整：{task_kinds}",
-                )
-
-            total = sum(int(row["amount"]) for row in rows)
-            check(
-                total == body["balance"],
-                f"余额与流水不一致：流水合计 {total}，接口余额 {body['balance']}",
-            )
-            check(body["balance"] == 962, f"最终余额应为 962，实际 {body['balance']}")
-            check(
-                all(int(row["balance_after"]) >= 0 for row in rows),
-                "存在负余额的流水记录",
-            )
-            return f"{len(rows)} 条流水，3 个任务均有预扣+结算，余额 962 与流水合计一致"
+            detail = record_billing(task_id, TTS_COST, "tts", "单页配音")
+            return f"下载 001.wav（{len(audio)} B，RIFF/WAVE 头正确）；{detail}"
 
         # ---------------------------------------------------------------- 步骤 7
-        def step_insufficient() -> str:
-            email = f"it-zero-{uuid.uuid4().hex[:10]}@example.com"
-            response = api.post("/auth/register", json={"email": email, "password": PASSWORD})
-            check(response.status_code == 201, f"注册第二个用户失败：HTTP {response.status_code} {response.text}")
-            user_id = response.json()["user"]["id"]
-            check(response.json()["user"]["role"] == "user", "第二个注册用户不应是管理员")
-
-            response = api.post(
-                "/auth/login",
-                json={"email": email, "password": PASSWORD, "machine_code": "machine-gamma"},
-            )
-            check(response.status_code == 200, "第二个用户登录失败")
-            token2 = response.json()["token"]
-            check(response.json()["user"]["role"] == "user", "第二个用户登录后角色不是 user")
-
-            forbidden = api.get(
-                "/admin/users",
-                headers={"Authorization": f"Bearer {token2}"},
-            )
+        def step_wallet_usage() -> str:
+            rows = wallet_rows()
+            info = userinfo()
             check(
-                forbidden.status_code == 403,
-                f"普通用户访问 /admin/users 应返回 403，实际 {forbidden.status_code}：{forbidden.text}",
+                int(info["points_balance"]) == DIRECT_BALANCE,
+                f"直接任务后余额应为 {DIRECT_BALANCE}，实际 {info['points_balance']}",
             )
-
-            # 用 admin 接口先加 10 再减 10，显式把余额归零。
-            for amount in (10, -10):
-                response = api.post(
-                    f"/admin/users/{user_id}/credits",
-                    json={"amount": amount, "reason": "集成测试清零"},
-                )
-                check(
-                    response.status_code == 200,
-                    f"管理员调整余额失败：HTTP {response.status_code} {response.text}",
-                )
-            check(response.json()["balance"] == 0, f"清零后余额应为 0，实际 {response.json()['balance']}")
-
-            response = api.get("/me", headers={"Authorization": f"Bearer {token2}"})
-            check(response.status_code == 200, "第二个用户查询 /me 失败")
-            check(response.json()["balance"] == 0, "第二个用户余额不为 0")
-
-            response = api.post(
-                "/tasks",
-                json={
-                    "type": "image",
-                    "payload": {"pages": [{"number": 1, "image_prompt": "一只大象"}]},
-                },
-                headers={"Authorization": f"Bearer {token2}"},
-            )
+            consumes = [row for row in rows if row.get("type") == "consume"]
+            refs = [row.get("ref_task_id") for row in consumes]
+            check(len(refs) == 3, f"应有 3 条 consume，实际 {len(refs)}：{refs}")
+            check(len(set(refs)) == 3, f"同一任务出现重复 consume：{refs}")
+            for task_id in state["tasks"].values():
+                check(task_id in refs, f"任务 {task_id[:8]}… 缺少 consume 流水")
             check(
-                response.status_code == 402,
-                f"余额不足应返回 402，实际 {response.status_code}：{response.text}",
+                sum(int(row["amount_points"]) for row in rows) == int(info["points_balance"]),
+                "钱包流水合计与 /userinfo 余额不一致",
             )
-            check("积分不足" in response.text, f"402 错误信息应为中文余额提示：{response.text}")
+            latest = consumes[0]
+            check(
+                int(latest["points_after"]) == int(info["points_balance"]),
+                "最新 consume 的 points_after 与余额不一致",
+            )
 
-            response = api.get("/me", headers={"Authorization": f"Bearer {token2}"})
-            check(response.json()["balance"] == 0, "402 后余额被改动")
-            return f"普通用户 user#{user_id} 访问 /admin/users 返回 403；余额清零后建任务返回 402，余额仍为 0"
+            usage = usage_rows()
+            check(len(usage) == 3, f"直接任务应有 3 条用量明细，实际 {len(usage)}")
+            check(
+                {row["modality"] for row in usage} == {"text", "image", "tts"},
+                f"用量 modality 不齐全：{[row['modality'] for row in usage]}",
+            )
+            return (
+                f"{len(rows)} 条钱包流水 / {len(usage)} 条用量，余额 {info['points_balance']}，"
+                "三个任务各一条 consume"
+            )
 
         # ---------------------------------------------------------------- 步骤 8
-        def step_win_py_export() -> str:
-            sys.path.insert(0, str(WIN_PY_DIR / "scripts"))
-            from validate_docx import validate as validate_docx  # noqa: PLC0415
+        def step_local_account() -> str:
+            try:
+                local.start()
+                processes.append(local)
+                local.wait_ready("/health")
+            except Exception as exc:  # noqa: BLE001
+                raise StepError(f"win_py 启动失败：{exc}") from exc
+
+            local_api = httpx.Client(base_url=local.base_url, timeout=30.0)
+            clients.append(local_api)
 
             token_path = win_data / "local_token"
             deadline = time.time() + 10
@@ -583,11 +702,60 @@ def main() -> int:
             local_token = token_path.read_text(encoding="utf-8").strip()
             local_api.headers["X-Local-Token"] = local_token
             state["local_token"] = local_token
+            state["local_api"] = local_api
 
-            response = local_api.get("/health")
-            check(response.status_code == 200, f"win_py /health 失败：HTTP {response.status_code}")
+            settings = local_api.get("/settings")
+            check(settings.status_code == 200, f"读取 /settings 失败：{settings.text}")
+            settings_body = settings.json()
+            check(settings_body.get("registered") is True, "/settings registered 应为 true")
+            check(settings_body.get("cloud_logged_in") is True, "/settings cloud_logged_in 应为 true")
+            check(
+                (settings_body.get("session_user") or {}).get("id") == state["user_a"],
+                f"本地 session 绑定了错误的用户：{settings_body.get('session_user')}",
+            )
+            check(
+                settings_body.get("device_id_masked"),
+                "/settings 缺少 device_id_masked",
+            )
 
-            # 角色库 + 参考音色（用 fixtures/voice.wav）。
+            response = local_api.get("/account")
+            check(
+                response.status_code == 200,
+                f"本地 /account 失败：HTTP {response.status_code} {response.text}",
+            )
+            account = response.json()
+            missing = [
+                key
+                for key in ("device_id_masked", "points_balance", "usage")
+                if key not in account
+            ]
+            check(not missing, f"/account 缺少字段：{missing}")
+            check(bool(account["device_id_masked"]), "/account 的 device_id_masked 为空")
+            check(
+                int(account["points_balance"]) == DIRECT_BALANCE,
+                f"/account 余额应为 {DIRECT_BALANCE}，实际 {account['points_balance']}",
+            )
+            usage_view = account.get("usage") or {}
+            check(
+                int(usage_view.get("total_calls") or 0) == 3,
+                f"/account usage.total_calls 应为 3，实际 {usage_view}",
+            )
+            check(
+                int(usage_view.get("total_points") or 0) == OUTLINE_COST + IMAGE_COST + TTS_COST,
+                f"/account usage.total_points 不正确：{usage_view}",
+            )
+            return (
+                f"win_py 自动开户复用设备 A，/account 返回 {account['device_id_masked']}、"
+                f"余额 {account['points_balance']}、用量 {usage_view.get('total_calls')} 次"
+            )
+
+        # ---------------------------------------------------------------- 步骤 9
+        def step_export_and_offline() -> str:
+            sys.path.insert(0, str(WIN_PY_DIR / "scripts"))
+            from validate_docx import validate as validate_docx  # noqa: PLC0415
+
+            local_api = state["local_api"]
+
             response = local_api.post(
                 "/characters",
                 json={"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
@@ -664,7 +832,7 @@ def main() -> int:
             problems = validate_docx(docx_path)
             check(not problems, f"validate_docx 未通过：{problems}")
 
-            # 停掉原进程，用不可达的云地址重启，验证离线导出。
+            # 停掉在线实例，用不可达的云地址重启：账号应报中文错误，但项目与导出可用。
             local.stop()
             offline_port = free_port()
             offline_env = {**win_env_base, "WINPY_PORT": str(offline_port), "WINPY_CLOUD_URL": "http://127.0.0.1:1"}
@@ -675,12 +843,24 @@ def main() -> int:
 
             offline_api = httpx.Client(base_url=offline.base_url, timeout=30.0)
             clients.append(offline_api)
-            offline_api.headers["X-Local-Token"] = local_token
-            settings = offline_api.get("/settings")
-            check(settings.status_code == 200, "离线模式读取 /settings 失败")
+            offline_api.headers["X-Local-Token"] = state["local_token"]
+
+            response = offline_api.get("/account")
             check(
-                settings.json()["cloud_base_url"] == "http://127.0.0.1:1",
-                f"离线云地址未生效：{settings.json()['cloud_base_url']}",
+                response.status_code >= 500,
+                f"云端不可达时 /account 应返回错误，实际 {response.status_code}：{response.text}",
+            )
+            detail = str(response.json().get("detail") or "")
+            check("云端" in detail, f"/account 的错误信息不是中文云端错误：{detail!r}")
+
+            projects = offline_api.get("/projects")
+            check(
+                projects.status_code == 200,
+                f"云端不可达时 /projects 应可用，实际 {projects.status_code}：{projects.text}",
+            )
+            check(
+                any(item.get("id") == project_id for item in projects.json()),
+                "离线 /projects 没有返回已有项目",
             )
 
             response = offline_api.post(f"/projects/{project_id}/export", json={})
@@ -693,14 +873,15 @@ def main() -> int:
             problems = validate_docx(offline_path)
             check(not problems, f"离线导出 validate_docx 未通过：{problems}")
 
+            state["offline_api"] = offline_api
             return (
-                f"项目 {project_id[:8]}… 写入 2 页大纲并导出 {result['pages']} 页 docx，"
-                "validate_docx 通过；云地址改为 127.0.0.1:1 重启后仍可导出"
+                f"项目 {project_id[:8]}… 导出 {result['pages']} 页 docx 且自检通过；"
+                f"云地址改为 127.0.0.1:1 后 /account 返回「{detail}」，/projects 与导出仍可用"
             )
 
         # ------------------------------------------------------------ 生成链路
         def generation_client() -> httpx.Client:
-            """步骤 8 为了验证离线导出停掉了在线实例，这里重新拉起一个。"""
+            """步骤 9 为了验证离线导出停掉了在线实例，这里重新拉起一个。"""
             existing = state.get("gen_api")
             if existing is not None:
                 return existing
@@ -718,45 +899,6 @@ def main() -> int:
             state["gen_api"] = client
             state["gen_local"] = restarted
             return client
-
-        # ---------------------------------------------------------------- 步骤 9
-        def step_cloud_login() -> str:
-            client = generation_client()
-            response = client.post(
-                "/cloud/login",
-                json={
-                    "email": state["email"],
-                    "password": PASSWORD,
-                    "machine_code": state["machine"],
-                },
-            )
-            check(
-                response.status_code == 200,
-                f"win_py 登录云端失败：HTTP {response.status_code} {response.text}",
-            )
-            body = response.json()
-            check(bool(body.get("token")), "云端登录响应缺少 token")
-            check(
-                (body.get("user") or {}).get("email") == state["email"],
-                f"云端登录返回的邮箱不一致：{body.get('user')}",
-            )
-
-            response = client.get("/settings")
-            check(
-                response.status_code == 200,
-                f"读取 /settings 失败：HTTP {response.status_code} {response.text}",
-            )
-            settings = response.json()
-            check(
-                settings.get("cloud_logged_in") is True,
-                f"/settings 的 cloud_logged_in 应为 true，实际 {settings.get('cloud_logged_in')!r}",
-            )
-            session_user = settings.get("session_user") or {}
-            check(
-                session_user.get("email") == state["email"],
-                f"/settings 的 session_user 不正确：{session_user}",
-            )
-            return f"win_py 以 {state['email']} 登录云端，/settings 返回 cloud_logged_in=true"
 
         # ---------------------------------------------------------------- 步骤 10
         def step_generate_outline() -> str:
@@ -785,6 +927,7 @@ def main() -> int:
             state["gen_project_id"] = project_id
             state["gen_project_dir"] = project_dir
 
+            before = consume_task_ids()
             response = client.post(
                 f"/projects/{project_id}/generate/outline",
                 json={
@@ -816,9 +959,11 @@ def main() -> int:
                     f"第 {number} 页 transcript_cn 为空",
                 )
             animals = [page["animal_cn"] for page in pages]
+            task_id = wait_new_consume(before)
+            detail = record_billing(task_id, GEN_OUTLINE_COST, "text", "win_py 整本大纲")
             return (
                 f"项目 {project_id[:8]}… 生成 3 页大纲（{', '.join(animals)}），"
-                "image_prompt / transcript_cn 均已落盘"
+                f"image_prompt / transcript_cn 已落盘；{detail}"
             )
 
         # ---------------------------------------------------------------- 步骤 11
@@ -827,6 +972,7 @@ def main() -> int:
             project_id = state["gen_project_id"]
             project_dir = state["gen_project_dir"]
 
+            before = consume_task_ids()
             response = client.post(f"/projects/{project_id}/generate/images")
             check(
                 response.status_code == 202,
@@ -858,9 +1004,11 @@ def main() -> int:
                     page["image"] == f"pages/{number:03d}.png",
                     f"第 {number} 页 image 路径不正确：{page['image']}",
                 )
+            task_id = wait_new_consume(before)
+            detail = record_billing(task_id, GEN_IMAGE_COST, "image", "win_py 整本生图")
             return (
                 f"job {job_id[:8]}… 完成，pages/001.png–003.png 均为合法 PNG，"
-                "book.json 三页 status.image=done"
+                f"三页 status.image=done；{detail}"
             )
 
         # ---------------------------------------------------------------- 步骤 12
@@ -869,6 +1017,7 @@ def main() -> int:
             project_id = state["gen_project_id"]
             project_dir = state["gen_project_dir"]
 
+            before = consume_task_ids()
             response = client.post(f"/projects/{project_id}/generate/audio")
             check(
                 response.status_code == 202,
@@ -896,9 +1045,11 @@ def main() -> int:
                     page["audio"] == f"audio/{number:03d}.wav",
                     f"第 {number} 页 audio 路径不正确：{page['audio']}",
                 )
+            task_id = wait_new_consume(before)
+            detail = record_billing(task_id, GEN_TTS_COST, "tts", "win_py 整本配音")
             return (
                 f"job {job_id[:8]}… 完成，audio/001.wav–003.wav 的 RIFF/WAVE 头正确"
-                f"（{min(sizes)}–{max(sizes)} B），三页 status.audio=done"
+                f"（{min(sizes)}–{max(sizes)} B），三页 status.audio=done；{detail}"
             )
 
         # ---------------------------------------------------------------- 步骤 13
@@ -919,98 +1070,303 @@ def main() -> int:
             check(result["pages"] == 3, f"导出页数应为 3，实际 {result['pages']}")
             problems = validate_docx(docx_path)
             check(not problems, f"生成后导出的 docx 未通过 validate_docx：{problems}")
+
+            # 生成结束后，本地账号页应同步最终余额与累计用量。
+            response = client.get("/account")
+            check(response.status_code == 200, f"生成后 /account 失败：{response.text}")
+            account = response.json()
+            check(
+                int(account["points_balance"]) == FINAL_BALANCE,
+                f"生成后 /account 余额应为 {FINAL_BALANCE}，实际 {account['points_balance']}",
+            )
+            usage_view = account.get("usage") or {}
+            check(
+                int(usage_view.get("total_calls") or 0) == 10,
+                f"生成后 /account 累计调用应为 10，实际 {usage_view}",
+            )
+            check(
+                int(usage_view.get("total_points") or 0) == INITIAL_POINTS - FINAL_BALANCE,
+                f"生成后 /account 累计积分不正确：{usage_view}",
+            )
+
+            response = client.get("/account/usage", params={"limit": 200})
+            check(response.status_code == 200, f"本地 /account/usage 失败：{response.text}")
+            check(
+                int(response.json()["total"]) == 10,
+                f"本地 /account/usage 应有 10 条明细，实际 {response.json()['total']}",
+            )
+            response = client.get("/account/ledger", params={"limit": 200})
+            check(response.status_code == 200, f"本地 /account/ledger 失败：{response.text}")
+            ledger = response.json()
+            check(int(ledger["balance"]) == FINAL_BALANCE, "本地 /account/ledger 余额不同步")
+            check(
+                any(row.get("type") == "consume" for row in ledger["ledger"]),
+                "本地 /account/ledger 缺少 consume 流水",
+            )
             return (
                 f"导出 {docx_path.name}（{docx_path.stat().st_size} B，{result['pages']} 页），"
-                "validate_docx 通过"
+                f"validate_docx 通过；/account 余额 {FINAL_BALANCE}、累计 10 条用量，"
+                "usage/ledger 代理正常"
             )
 
         # ---------------------------------------------------------------- 步骤 14
-        def step_credit_audit() -> str:
-            response = api.get("/credits/ledger")
+        def step_admin_login() -> str:
+            admin = httpx.Client(base_url=f"{server.base_url}/api/v1", timeout=30.0)
+            clients.append(admin)
+
+            for username, password, label in (
+                (ADMIN_USERNAME, "wrong-password", "错误密码"),
+                ("not-an-admin", ADMIN_PASSWORD, "错误用户名"),
+            ):
+                response = admin.post(
+                    "/admin/login",
+                    json={"username": username, "password": password},
+                )
+                check(
+                    response.status_code == 401,
+                    f"管理员登录（{label}）应返回 401，实际 {response.status_code}：{response.text}",
+                )
+
+            response = admin.post(
+                "/admin/login",
+                json={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD},
+            )
             check(
                 response.status_code == 200,
-                f"查询积分流水失败：HTTP {response.status_code} {response.text}",
+                f"管理员登录失败：HTTP {response.status_code} {response.text}",
             )
             body = response.json()
-            rows = body["ledger"]
-            check(len(rows) < 50, "流水条数达到接口上限，无法完整核对扣费")
+            check(bool(body.get("token")), "管理员登录响应缺少 token")
+            check((body.get("user") or {}).get("role") == "admin", "管理员登录返回的角色不是 admin")
+            admin.headers["Authorization"] = f"Bearer {body['token']}"
+            state["admin"] = admin
 
-            reserve_counts = Counter(
-                row["task_id"] for row in rows if row["kind"] == "reserve"
-            )
-            duplicated = {
-                task_id: count for task_id, count in reserve_counts.items() if count > 1
-            }
-            check(not duplicated, f"同一任务出现多条预扣（重复扣费）：{duplicated}")
-
-            known = set(state["tasks"].values())
-            new_task_ids = {
-                row["task_id"]
-                for row in rows
-                if row["task_id"] and row["task_id"] not in known
-            }
+            forbidden = api.get("/admin/users")
             check(
-                len(new_task_ids) == 3,
-                f"生成链路应新增 3 个云端任务（大纲/生图/配音），实际 {len(new_task_ids)}",
+                forbidden.status_code == 403,
+                f"设备账号访问 /admin/users 应返回 403，实际 {forbidden.status_code}：{forbidden.text}",
+            )
+            return "错误密码 / 错误用户名登录返回 401；admin/admin123 登录成功；设备 token 访问后台返回 403"
+
+        # ---------------------------------------------------------------- 步骤 15
+        def step_admin_views() -> str:
+            admin = state["admin"]
+            response = admin.get("/admin/users", params={"limit": 200})
+            check(
+                response.status_code == 200,
+                f"/admin/users 失败：HTTP {response.status_code} {response.text}",
+            )
+            users = {int(row["id"]): row for row in response.json()["users"]}
+
+            user_a = users.get(int(state["user_a"]))
+            check(user_a is not None, "后台 /admin/users 查不到设备 A 的账号")
+            check(
+                int(user_a["points_balance"]) == FINAL_BALANCE,
+                f"后台设备 A 余额应为 {FINAL_BALANCE}，实际 {user_a['points_balance']}",
+            )
+            check(
+                int(user_a["usage_total_points"]) == INITIAL_POINTS - FINAL_BALANCE,
+                f"后台设备 A 用量积分应为 {INITIAL_POINTS - FINAL_BALANCE}，"
+                f"实际 {user_a['usage_total_points']}",
+            )
+            check(
+                int(user_a["usage_total_calls"]) == 10,
+                f"后台设备 A 用量条数应为 10，实际 {user_a['usage_total_calls']}",
             )
 
-            new_reserves = []
-            for task_id in new_task_ids:
-                task_rows = [row for row in rows if row["task_id"] == task_id]
+            user_b = users.get(int(state["user_b"]))
+            check(user_b is not None, "后台 /admin/users 查不到设备 B 的账号")
+            check(
+                int(user_b["points_balance"]) == INITIAL_POINTS,
+                f"设备 B 初始余额应为 {INITIAL_POINTS}，实际 {user_b['points_balance']}",
+            )
+            check(
+                int(user_b["usage_total_calls"]) == 0,
+                f"设备 B 不应有设备 A 的用量，实际 {user_b['usage_total_calls']}",
+            )
+
+            # 调整设备 B 的积分，用户侧 /userinfo 必须立即同步；再调回原值。
+            for amount, expected in ((50, INITIAL_POINTS + 50), (-50, INITIAL_POINTS)):
+                response = admin.post(
+                    f"/admin/users/{state['user_b']}/points",
+                    json={"amount": amount, "note": "集成测试积分调整"},
+                )
+                check(
+                    response.status_code == 200,
+                    f"管理员调整积分失败：HTTP {response.status_code} {response.text}",
+                )
+                check(
+                    int(response.json()["points_balance"]) == expected,
+                    f"调整 {amount:+d} 后后台余额应为 {expected}，实际 {response.json()}",
+                )
+                info_b = userinfo(api_b)
+                check(
+                    int(info_b["points_balance"]) == expected,
+                    f"调整 {amount:+d} 后用户 /userinfo 余额应为 {expected}，"
+                    f"实际 {info_b['points_balance']}",
+                )
+
+            response = admin.get("/admin/usage", params={"user_id": state["user_a"], "limit": 200})
+            check(
+                response.status_code == 200,
+                f"/admin/usage 失败：HTTP {response.status_code} {response.text}",
+            )
+            usage_body = response.json()
+            check(int(usage_body["total"]) == 10, f"/admin/usage 应有 10 条，实际 {usage_body['total']}")
+            check(
+                {row["modality"] for row in usage_body["usage"]} == {"text", "image", "tts"},
+                "后台用量明细缺少 modality",
+            )
+            response = admin.get(
+                "/admin/usage",
+                params={"user_id": state["user_a"], "modality": "image", "limit": 200},
+            )
+            check(
+                response.status_code == 200 and int(response.json()["total"]) == 4,
+                f"/admin/usage 按 image 过滤应有 4 条，实际 {response.text}",
+            )
+
+            response = admin.get("/admin/usage/stats", params={"days": 7})
+            check(
+                response.status_code == 200,
+                f"/admin/usage/stats 失败：HTTP {response.status_code} {response.text}",
+            )
+            stats = response.json()["items"]
+            check(
+                {row["modality"] for row in stats} == {"text", "image", "tts"},
+                f"用量统计缺少 modality：{stats}",
+            )
+            check(
+                sum(int(row["calls"]) for row in stats) == 10,
+                f"用量统计 calls 合计应为 10，实际 {sum(int(row['calls']) for row in stats)}",
+            )
+            check(
+                sum(int(row["points"]) for row in stats) == INITIAL_POINTS - FINAL_BALANCE,
+                "用量统计 points 合计不正确",
+            )
+
+            response = admin.get("/admin/wallet", params={"user_id": state["user_a"], "limit": 200})
+            check(
+                response.status_code == 200,
+                f"/admin/wallet 失败：HTTP {response.status_code} {response.text}",
+            )
+            wallet = response.json()
+            check(int(wallet["total"]) == 7, f"设备 A 钱包流水应有 7 条，实际 {wallet['total']}")
+            check(
+                any(row.get("type") == "consume" for row in wallet["ledger"]),
+                "后台钱包流水缺少 consume",
+            )
+            check(
+                int(wallet["ledger"][0]["points_after"]) == FINAL_BALANCE,
+                "后台钱包最新 points_after 与最终余额不一致",
+            )
+            return (
+                f"后台查到设备 A 余额 {FINAL_BALANCE} / 10 条用量 / 7 条流水，"
+                f"设备 B 余额 {INITIAL_POINTS}；调整 ±50 后用户侧同步"
+            )
+
+        # ---------------------------------------------------------------- 步骤 16
+        def step_final_audit() -> str:
+            info = userinfo()
+            check(
+                int(info["points_balance"]) == FINAL_BALANCE,
+                f"最终余额应为 {FINAL_BALANCE}，实际 {info['points_balance']}",
+            )
+            info_b = userinfo(api_b)
+            check(
+                int(info_b["points_balance"]) == INITIAL_POINTS,
+                f"设备 B 最终余额应回到 {INITIAL_POINTS}，实际 {info_b['points_balance']}",
+            )
+
+            rows = wallet_rows()
+            consumes = [row for row in rows if row.get("type") == "consume"]
+            counts = Counter(str(row.get("ref_task_id")) for row in consumes)
+            duplicated = {task_id: count for task_id, count in counts.items() if count > 1}
+            check(not duplicated, f"同一任务出现多条 consume（重复扣费）：{duplicated}")
+            check(len(consumes) == 6, f"应有 6 条 consume，实际 {len(consumes)}")
+            check(
+                sum(int(row["amount_points"]) for row in rows) == FINAL_BALANCE,
+                "钱包流水合计与最终余额不一致",
+            )
+
+            ledger_response = api.get("/credits/ledger")
+            check(
+                ledger_response.status_code == 200,
+                f"查询 /credits/ledger 失败：{ledger_response.text}",
+            )
+            ledger = ledger_response.json()["ledger"]
+            billed_ids = {item["task_id"] for item in state["billed"]}
+            check(len(billed_ids) == 6, f"应记录 6 个计费任务，实际 {len(billed_ids)}")
+            for task_id in billed_ids:
+                task_rows = [row for row in ledger if row.get("task_id") == task_id]
                 kinds = [row["kind"] for row in task_rows]
                 check(kinds.count("reserve") == 1, f"任务 {task_id[:8]}… 预扣不唯一：{kinds}")
                 check(kinds.count("settle") == 1, f"任务 {task_id[:8]}… 结算不唯一：{kinds}")
                 check("refund" not in kinds, f"任务 {task_id[:8]}… 出现退款记录：{kinds}")
                 settle = next(row for row in task_rows if row["kind"] == "settle")
                 check(
-                    settle["amount"] == 0,
+                    int(settle["amount"]) == 0,
                     f"任务 {task_id[:8]}… 结算差额为 {settle['amount']}，存在多扣",
                 )
-                reserve = next(row for row in task_rows if row["kind"] == "reserve")
-                new_reserves.append(-reserve["amount"])
+
+            usage = usage_rows()
+            check(len(usage) == 10, f"最终应有 10 条用量明细，实际 {len(usage)}")
             check(
-                sorted(new_reserves) == [15, 24, 30],
-                f"大纲/生图/配音预扣应为 15/24/30，实际 {sorted(new_reserves)}",
+                {row["task_id"] for row in usage} == billed_ids,
+                "用量明细的任务 ID 与计费任务不一致",
+            )
+            modality_counts = Counter(row["modality"] for row in usage)
+            check(
+                dict(modality_counts) == {"text": 2, "image": 4, "tts": 4},
+                f"用量 modality 分布不正确：{dict(modality_counts)}",
+            )
+            check(
+                sum(int(row["points"]) for row in usage) == INITIAL_POINTS - FINAL_BALANCE,
+                "用量明细积分合计与总扣费不一致",
+            )
+            return (
+                f"6 个任务各 1 条 consume、无重复扣费；10 条用量明细（text/image/tts），"
+                f"余额 {INITIAL_POINTS} - {INITIAL_POINTS - FINAL_BALANCE} = {FINAL_BALANCE}"
             )
 
-            spent = sum(
-                -row["amount"] for row in rows if row["kind"] == "reserve"
+        # ---------------------------------------------------------------- 步骤 17
+        def step_cleanup_check() -> str:
+            # 进程与临时目录由 finally 统一清理；这里只做最后的账号隔离确认。
+            info_a = userinfo()
+            info_b = userinfo(api_b)
+            check(info_a["id"] != info_b["id"], "设备 A / B 最终解析到同一账号")
+            check(
+                info_a["device_id_masked"] != info_b["device_id_masked"],
+                "设备 A / B 的掩码设备码相同",
             )
             check(
-                body["balance"] == INITIAL_BALANCE - spent,
-                f"余额应为 {INITIAL_BALANCE} - {spent} = {INITIAL_BALANCE - spent}，"
-                f"实际 {body['balance']}",
+                int(info_a["points_balance"]) == FINAL_BALANCE
+                and int(info_b["points_balance"]) == INITIAL_POINTS,
+                "两个设备账号的最终余额不独立",
             )
-            check(
-                sum(int(row["amount"]) for row in rows) == body["balance"],
-                "流水合计与余额不一致",
-            )
-            check(
-                body["balance"] == 893,
-                f"全部任务结算后余额应为 893，实际 {body['balance']}",
-            )
-            all_tasks = {row["task_id"] for row in rows if row["kind"] == "reserve"}
-            check(len(all_tasks) == 6, f"应有 6 个计费任务，实际 {len(all_tasks)}")
             return (
-                f"6 个任务各 1 条预扣、无重复扣费；花费 {spent}，余额 "
-                f"{INITIAL_BALANCE} - {spent} = {body['balance']}，与流水合计一致"
+                f"设备 A user#{info_a['id']} 余额 {info_a['points_balance']}，"
+                f"设备 B user#{info_b['id']} 余额 {info_b['points_balance']}，互不影响"
             )
 
         steps = [
-            ("注册（首个用户即管理员）/ 登录 / 余额", step_register_login),
-            ("换机登录 409", step_machine_binding),
-            ("4 页大纲", step_outline),
-            ("image 任务与 PNG 资产", step_image_task),
-            ("tts 任务与 WAV 资产", step_tts_task),
-            ("积分流水与余额一致", step_ledger),
-            ("普通用户 403 / 余额不足 402", step_insufficient),
-            ("win_py 项目与 docx 导出（含离线）", step_win_py_export),
-            ("win_py 登录云端", step_cloud_login),
-            ("建项目 + 3 页大纲落盘", step_generate_outline),
-            ("整本生图（3 页 PNG）", step_generate_images),
-            ("整本配音（3 页 WAV）", step_generate_audio),
-            ("生成后导出 docx 并自检", step_export_generated),
-            ("积分流水核对（无重复扣费）", step_credit_audit),
+            ("设备 A 注册 / 幂等 / 取令牌 / userinfo", step_device_register),
+            ("未知设备 device/token 404", step_unknown_device),
+            ("设备 B 独立开户与独立积分", step_second_device),
+            ("4 页大纲与 text 账本", step_outline),
+            ("image 任务、PNG 资产与 image 账本", step_image_task),
+            ("tts 任务、WAV 资产与 tts 账本", step_tts_task),
+            ("钱包流水与用量明细汇总", step_wallet_usage),
+            ("win_py 自动开户与 /account", step_local_account),
+            ("win_py 导出 docx 与云端不可达离线导出", step_export_and_offline),
+            ("建项目 + 3 页大纲落盘与账本", step_generate_outline),
+            ("整本生图（3 页 PNG）与账本", step_generate_images),
+            ("整本配音（3 页 WAV）与账本", step_generate_audio),
+            ("生成后导出 docx、本地账号同步", step_export_generated),
+            ("后台登录与权限", step_admin_login),
+            ("后台用户 / 积分 / 用量 / 钱包", step_admin_views),
+            ("最终账本核对（无重复扣费）", step_final_audit),
+            ("双设备账号隔离", step_cleanup_check),
         ]
 
         for index, (label, func) in enumerate(steps, start=1):
