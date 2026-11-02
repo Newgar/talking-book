@@ -20,7 +20,6 @@ import os
 import re
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -241,7 +240,9 @@ def main() -> int:
                 "/auth/register", json={"email": email, "password": PASSWORD}
             )
             check(response.status_code == 201, f"注册失败：HTTP {response.status_code} {response.text}")
-            user_id = response.json()["user"]["id"]
+            registered = response.json()
+            user_id = registered["user"]["id"]
+            check(registered["user"]["role"] == "admin", "首个注册用户应自动成为管理员")
 
             response = api.post(
                 "/auth/login",
@@ -260,15 +261,9 @@ def main() -> int:
             check(response.status_code == 200, f"/me 失败：HTTP {response.status_code} {response.text}")
             me = response.json()
             check(me["email"] == email, "/me 返回的邮箱不正确")
+            check(me["role"] == "admin", "/me 应返回 admin 角色")
             check(me["balance"] == 0, f"新用户余额应为 0，实际 {me['balance']}")
 
-            # 系统没有“首个管理员”引导接口：测试侧直接改角色，再用真实 /admin 接口充值。
-            conn = sqlite3.connect(db_path, timeout=30)
-            try:
-                conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (user_id,))
-                conn.commit()
-            finally:
-                conn.close()
             response = api.post(
                 f"/admin/users/{user_id}/credits",
                 json={"amount": 1000, "reason": "集成测试充值"},
@@ -287,7 +282,7 @@ def main() -> int:
                     "machine": "machine-alpha",
                 }
             )
-            return f"user#{user_id} 注册并登录，余额 0 -> 1000（经 /admin 接口）"
+            return f"首个用户 user#{user_id} 自动成为 admin，登录后经 /admin 接口充值 0 -> 1000"
 
         # ---------------------------------------------------------------- 步骤 2
         def step_machine_binding() -> str:
@@ -477,6 +472,7 @@ def main() -> int:
             response = api.post("/auth/register", json={"email": email, "password": PASSWORD})
             check(response.status_code == 201, f"注册第二个用户失败：HTTP {response.status_code} {response.text}")
             user_id = response.json()["user"]["id"]
+            check(response.json()["user"]["role"] == "user", "第二个注册用户不应是管理员")
 
             response = api.post(
                 "/auth/login",
@@ -484,6 +480,16 @@ def main() -> int:
             )
             check(response.status_code == 200, "第二个用户登录失败")
             token2 = response.json()["token"]
+            check(response.json()["user"]["role"] == "user", "第二个用户登录后角色不是 user")
+
+            forbidden = api.get(
+                "/admin/users",
+                headers={"Authorization": f"Bearer {token2}"},
+            )
+            check(
+                forbidden.status_code == 403,
+                f"普通用户访问 /admin/users 应返回 403，实际 {forbidden.status_code}：{forbidden.text}",
+            )
 
             # 用 admin 接口先加 10 再减 10，显式把余额归零。
             for amount in (10, -10):
@@ -517,7 +523,7 @@ def main() -> int:
 
             response = api.get("/me", headers={"Authorization": f"Bearer {token2}"})
             check(response.json()["balance"] == 0, "402 后余额被改动")
-            return f"user#{user_id} 余额清零后建任务返回 402，余额仍为 0"
+            return f"普通用户 user#{user_id} 访问 /admin/users 返回 403；余额清零后建任务返回 402，余额仍为 0"
 
         # ---------------------------------------------------------------- 步骤 8
         def step_win_py_export() -> str:
@@ -647,13 +653,13 @@ def main() -> int:
             )
 
         steps = [
-            ("注册 / 登录 / 余额", step_register_login),
+            ("注册（首个用户即管理员）/ 登录 / 余额", step_register_login),
             ("换机登录 409", step_machine_binding),
             ("4 页大纲", step_outline),
             ("image 任务与 PNG 资产", step_image_task),
             ("tts 任务与 WAV 资产", step_tts_task),
             ("积分流水与余额一致", step_ledger),
-            ("余额不足 402", step_insufficient),
+            ("普通用户 403 / 余额不足 402", step_insufficient),
             ("win_py 项目与 docx 导出（含离线）", step_win_py_export),
         ]
 
