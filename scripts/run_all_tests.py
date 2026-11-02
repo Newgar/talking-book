@@ -75,7 +75,7 @@ def main() -> int:
 
     print("\n=== 汇总 ===")
     for name, ok in results:
-        print(f"  {'✅' if ok else '❌'} {name}")
+        print(f"  [{'OK' if ok else 'FAIL'}] {name}")
     failed = [name for name, ok in results if not ok]
     if failed:
         print(f"\n失败：{', '.join(failed)}")

@@ -87,7 +87,7 @@ python scripts/run_all_tests.py     # 5 个模块分开跑（同名 app 包不�
 python scripts/integration_test.py  # 端到端 8 项
 ```
 
-### Phase 2 关键决策（Ruling）
+## Phase 2 关键决策（Ruling）
 
 - **首个注册用户自动成为管理员**（`765740b`）：否则 `admin_web` 无账号可用。代价：若部署时先被陌生人注册，需手动清库。
 - **`server/app` 与 `win_py/app` 同名包**：同一 pytest 进程会互相覆盖，改为分进程运行（`scripts/run_all_tests.py`）。代价：失去单次全量收集。
@@ -99,3 +99,22 @@ python scripts/integration_test.py  # 端到端 8 项
 - `program` 建议 `git init`（`output/`、`*.docx`、`*.mp3` 已忽略）
 - 模板升级时用 `template_version` 锁住老书
 - 生图接口基本不支持 seed，一致性靠「参考图 + 角色卡 + 固定风格串」
+
+## Phase 3 生成链路（已完成）
+
+目标：**除接入 new-api 与配置模型名外，全流程可用**。
+
+| 步骤 | 契约 | 状态 |
+|---|---|---|
+| 大纲 | `POST /projects/{id}/generate/outline` → 写 `book.json` | ✅ |
+| 生图 | `POST /projects/{id}/generate/images` → 云端 image 任务 → 落 `pages/NNN.png` | ✅ |
+| 配音 | `POST /projects/{id}/generate/audio` → 云端 tts 任务 → 落 `audio/NNN.wav` | ✅ |
+| 进度 | `GET /jobs/{id}` → status/progress/pages_done | ✅ |
+| 角色参考图 | `POST /characters/{id}/ref` | ✅ |
+| 界面 | 向导生成大纲、编辑器单页/整本生成、角色参考图上传 | ✅ |
+| 云端 | tts `items:[{number,text,voice}]`、image `size` | ✅ |
+| 真实模式 | `server\.env` + `MOCK_PROVIDERS=0`，见 `docs/newapi.md` | ✅ |
+
+验收：集成测试 14 步全绿（建项目→大纲→生图→配音→导出），mock 模式下约 10 秒。
+接真模型只需改 `server\.env` 里的 `NEWAPI_*`。
+

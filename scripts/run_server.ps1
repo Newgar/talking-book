@@ -6,10 +6,25 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Host.UI.RawUI.WindowTitle = "[server] 点读书 云端 API  :$Port"
 
-$env:MOCK_PROVIDERS = '1'
-$env:DATABASE_URL = 'sqlite:///' + ((Join-Path $Root 'server\data\app.db') -replace '\\', '/')
-$env:JWT_SECRET = 'dev-jwt-secret-change-me'
-$env:MACHINE_SALT = 'dev-machine-salt'
+# 读取 server\.env（存在则覆盖同名环境变量）；没有配置时保持离线 mock 模式
+$envFile = Join-Path $Root 'server\.env'
+if (Test-Path $envFile) {
+    Get-Content $envFile -Encoding UTF8 | ForEach-Object {
+        $line = $_.Trim()
+        if (-not $line -or $line.StartsWith('#')) { return }
+        $index = $line.IndexOf('=')
+        if ($index -lt 1) { return }
+        $name = $line.Substring(0, $index).Trim()
+        $value = $line.Substring($index + 1).Trim().Trim('"')
+        if ($name) { Set-Item -Path "env:$name" -Value $value }
+    }
+    Write-Host "[server] 已加载 server\.env" -ForegroundColor DarkGray
+}
+
+$env:MOCK_PROVIDERS = if ($env:MOCK_PROVIDERS) { $env:MOCK_PROVIDERS } else { '1' }
+$env:DATABASE_URL = if ($env:DATABASE_URL) { $env:DATABASE_URL } else { 'sqlite:///' + ((Join-Path $Root 'server\data\app.db') -replace '\\', '/') }
+$env:JWT_SECRET = if ($env:JWT_SECRET) { $env:JWT_SECRET } else { 'dev-jwt-secret-change-me' }
+$env:MACHINE_SALT = if ($env:MACHINE_SALT) { $env:MACHINE_SALT } else { 'dev-machine-salt' }
 $env:PYTHONUNBUFFERED = '1'
 
 $venvPython = Join-Path $Root '.venv\Scripts\python.exe'

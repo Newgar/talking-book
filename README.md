@@ -65,6 +65,8 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 - 运营后台 / 桌面端的日志在 `.run\logs\*.out.log`
 - 跑测试也走 venv：`.\.venv\Scripts\python scripts\run_all_tests.py`
 
+**接入真实模型**：默认走 mock（不联网）。复制 `server\.env.example` 为 `server\.env`，填 `NEWAPI_*` 并设 `MOCK_PROVIDERS=0`，重启即可。详见 `docs\newapi.md`。
+
 - 云端 `http://127.0.0.1:18080/docs`（默认 SQLite + mock 模型，不联网）
 - 本地后端 `http://127.0.0.1:8765`（token 在 `win_py\data\local_token`）
 - 运营后台 `http://127.0.0.1:5173`（首个注册账号自动成为管理员）

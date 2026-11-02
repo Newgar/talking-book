@@ -40,3 +40,5 @@ win_py/data/
 admin_web/dist/
 win_app/out/
 
+server/.env
+

@@ -11,7 +11,6 @@ import httpx
 
 from ..config import settings
 from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider
-from .mock import white_png
 
 
 def _headers() -> dict[str, str]:
@@ -61,35 +60,51 @@ class NewApiChatProvider(ChatProvider):
 
 class NewApiImageProvider(ImageProvider):
     def edit(self, image: bytes, prompt: str, size: str = "1024x1024") -> bytes:
-        response = _post(
-            "/v1/images/edits",
-            data={
-                "model": settings.newapi_image_model,
-                "prompt": prompt,
-                "size": size,
-            },
-            files={"image": ("input.png", image or white_png(64, 64), "image/png")},
-        )
+        if image:
+            response = _post(
+                "/v1/images/edits",
+                data={
+                    "model": settings.newapi_image_model,
+                    "prompt": prompt,
+                    "size": size,
+                },
+                files={"image": ("input.png", image, "image/png")},
+            )
+        else:
+            # 没有参考图时走文生图：部分渠道不接受 edits 的空白画布
+            response = _post(
+                "/v1/images/generations",
+                json={
+                    "model": settings.newapi_image_model,
+                    "prompt": prompt,
+                    "size": size,
+                    "n": 1,
+                },
+            )
+        return _decode_image(response)
+
+
+def _decode_image(response: httpx.Response) -> bytes:
+    try:
+        item = response.json()["data"][0]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ProviderError("图片服务返回内容无法解析") from exc
+    encoded = item.get("b64_json")
+    if encoded:
         try:
-            item = response.json()["data"][0]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ProviderError("图片服务返回内容无法解析") from exc
-        encoded = item.get("b64_json")
-        if encoded:
-            try:
-                return base64.b64decode(encoded)
-            except (ValueError, TypeError) as exc:
-                raise ProviderError("图片服务返回的图片数据无效") from exc
-        url = item.get("url")
-        if url:
-            try:
-                with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
-                    downloaded = client.get(url)
-                downloaded.raise_for_status()
-                return downloaded.content
-            except httpx.HTTPError as exc:
-                raise ProviderError("下载生成图片失败") from exc
-        raise ProviderError("图片服务未返回图片数据")
+            return base64.b64decode(encoded)
+        except (ValueError, TypeError) as exc:
+            raise ProviderError("图片服务返回的图片数据无效") from exc
+    url = item.get("url")
+    if url:
+        try:
+            with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
+                downloaded = client.get(url)
+            downloaded.raise_for_status()
+            return downloaded.content
+        except httpx.HTTPError as exc:
+            raise ProviderError("下载生成图片失败") from exc
+    raise ProviderError("图片服务未返回图片数据")
 
 
 class NewApiTtsProvider(TtsProvider):
