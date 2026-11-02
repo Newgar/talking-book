@@ -35,6 +35,15 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
+class SystemFlag(Base):
+    """系统级单值标记（如首个管理员引导状态）。"""
+
+    __tablename__ = "system_flags"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+
+
 class CreditLedger(Base):
     __tablename__ = "credit_ledger"
     __table_args__ = (

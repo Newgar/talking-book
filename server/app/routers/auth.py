@@ -9,14 +9,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..accounts import EmailAlreadyExists, create_user
 from ..db import get_db
 from ..models import User, user_public
-from ..security import (
-    create_token,
-    hash_password,
-    machine_hash,
-    verify_password,
-)
+from ..security import create_token, machine_hash, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -39,17 +35,14 @@ def _normalize_email(email: str) -> str:
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-def register(body: RegisterIn, db: Session = Depends(get_db)) -> dict:
+def register(body: RegisterIn) -> dict:
     email = _normalize_email(body.email)
     if not _EMAIL_RE.match(email):
         raise HTTPException(status_code=400, detail="邮箱格式不正确")
-    exists = db.scalar(select(User).where(User.email == email))
-    if exists is not None:
-        raise HTTPException(status_code=409, detail="该邮箱已注册")
-    user = User(email=email, password_hash=hash_password(body.password), role="user")
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        user = create_user(email, body.password)
+    except EmailAlreadyExists as exc:
+        raise HTTPException(status_code=409, detail="该邮箱已注册") from exc
     return {"token": create_token(user), "token_type": "bearer", "user": user_public(user)}
 
 

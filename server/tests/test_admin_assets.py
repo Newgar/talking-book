@@ -24,7 +24,11 @@ from helpers import (
 
 
 def test_admin_requires_role(client):
+    bootstrap = register(client)
+    assert bootstrap["user"]["role"] == "admin"
+
     normal = register(client)
+    assert normal["user"]["role"] == "user"
     denied = client.get("/api/v1/admin/users", headers=headers(normal["token"]))
     assert denied.status_code == 403
     assert "管理员" in denied.json()["detail"]

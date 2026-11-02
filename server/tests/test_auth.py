@@ -2,8 +2,46 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
+from sqlalchemy import func, select
+
+from app.accounts import create_user
+from app.db import SessionLocal
+from app.models import User
 from app.security import machine_hash
-from helpers import login, register, unique_email
+from helpers import headers, login, register, unique_email
+
+
+def test_first_user_is_admin(client):
+    first = register(client)
+    assert first["user"]["role"] == "admin"
+    second = register(client)
+    assert second["user"]["role"] == "user"
+
+    me = client.get("/api/v1/me", headers=headers(first["token"]))
+    assert me.status_code == 200
+    assert me.json()["role"] == "admin"
+
+    admin_page = client.get("/api/v1/admin/users", headers=headers(first["token"]))
+    assert admin_page.status_code == 200
+    assert admin_page.json()["total"] == 2
+
+
+def test_concurrent_registration_only_one_admin(client):
+    emails = [unique_email("race") for _ in range(8)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        users = list(pool.map(lambda email: create_user(email, "secret123"), emails))
+
+    roles = [user.role for user in users]
+    assert roles.count("admin") == 1
+    assert roles.count("user") == 7
+
+    with SessionLocal() as db:
+        admin_count = db.scalar(
+            select(func.count()).select_from(User).where(User.role == "admin")
+        )
+    assert admin_count == 1
 
 
 def test_register_login(client):

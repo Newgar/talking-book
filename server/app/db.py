@@ -67,7 +67,7 @@ def init_db() -> None:
 
 
 def seed_defaults() -> None:
-    from .models import Price, TemplateMeta
+    from .models import Price, SystemFlag, TemplateMeta
 
     default_prices = {
         "outline": ("page", 5),
@@ -91,6 +91,8 @@ def seed_defaults() -> None:
                     active=True,
                 )
             )
+        if db.get(SystemFlag, "bootstrap_admin") is None:
+            db.add(SystemFlag(name="bootstrap_admin", value=""))
         db.commit()
 
 
