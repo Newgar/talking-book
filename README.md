@@ -65,7 +65,15 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 - 运营后台 / 桌面端的日志在 `.run\logs\*.out.log`
 - 跑测试也走 venv：`.\.venv\Scripts\python scripts\run_all_tests.py`
 
-**接入真实模型**：默认走 mock（不联网）。复制 `server\.env.example` 为 `server\.env`，填 `NEWAPI_*` 并设 `MOCK_PROVIDERS=0`，重启即可。详见 `docs\newapi.md`。
+**账户与计费**
+
+- 无需注册登录：首次启动读取主板 + 系统盘序列号，生成设备码并自动开户（服务端赠 `INITIAL_POINTS`，默认 1000）
+- 之后每次启动重读真实硬件码，换取 JWT；本地 `win_py\data\session.json` 备份设备码
+- 后端为每个用户创建并绑定独立的 new-api 令牌（`pb-{user_id}`），模型调用走该令牌，用量可归集
+- 双账本：钱包流水（`/wallet/ledger`）+ AI 用量明细（`/usage`）；桌面端"账户"页可查看
+- 运营后台：`http://127.0.0.1:5173`，默认账号 `admin` / `admin123`（环境变量 `ADMIN_USERNAME`/`ADMIN_PASSWORD`）
+
+**接入真实模型**：默认走 mock（不联网）。复制 `server\.env.example` 为 `server\.env`，填 `NEWAPI_*`（含 `NEWAPI_ADMIN_TOKEN`）并设 `MOCK_PROVIDERS=0`，重启即可。详见 `docs\newapi.md`。
 
 - 云端 `http://127.0.0.1:18080/docs`（默认 SQLite + mock 模型，不联网）
 - 本地后端 `http://127.0.0.1:8765`（token 在 `win_py\data\local_token`）

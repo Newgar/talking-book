@@ -1,7 +1,14 @@
 # 接入 new-api（唯一需要你做的事）
 
-整个平台已经跑通：建项目 → 生成大纲 → 生图 → 配音 → 导出 docx。
+整个平台已经跑通：设备码自动开户 → 建项目 → 生成大纲 → 生图 → 配音 → 导出 docx。
 现在只差把 mock 换成真实模型。
+
+## 0. 账户与令牌（自动）
+
+- 首次启动按主板 + 系统盘序列号开户，无需注册登录；
+- 服务端会为每个用户自动创建一个 new-api 令牌 `pb-{user_id}`，取明文 key 后**只存服务端**，桌面端永远拿不到；
+- 模型调用使用该用户的令牌，用量天然按用户归集；
+- 结算优先读 new-api 的真实用量（`/api/log/`、`/api/log/stat`、`/api/status` 的 `quota_per_unit`），拿不到才按预扣额。
 
 ## 1. 在 new-api 里准备三类渠道
 
@@ -10,6 +17,12 @@
 | 大纲 / 提示词 | `POST /v1/chat/completions` | 任意能稳定输出 JSON 的对话模型 |
 | 生图 | `POST /v1/images/generations` 和 `POST /v1/images/edits` | 有参考图走 edits，没有走 generations |
 | 配音 | `POST /v1/audio/speech` | 返回音频字节；`voice` 由角色库的 `voice_preset` 决定 |
+
+此外还需要一个**管理令牌**（admin 角色）用于建用户令牌、查日志：
+
+```ini
+NEWAPI_ADMIN_TOKEN=你的-new-api-管理令牌
+```
 
 ## 2. 配置
 
@@ -23,9 +36,16 @@ notepad server\.env
 MOCK_PROVIDERS=0
 NEWAPI_BASE_URL=http://127.0.0.1:3000
 NEWAPI_KEY=sk-你的-token
+NEWAPI_ADMIN_TOKEN=你的管理令牌
 NEWAPI_CHAT_MODEL=gpt-4o-mini
 NEWAPI_IMAGE_MODEL=gpt-image-1
 NEWAPI_TTS_MODEL=tts-1
+
+# 计费换算（可选）
+POINTS_PER_YUAN=100
+NEWAPI_QUOTA_PER_UNIT=500000
+NEWAPI_PRICE_PER_UNIT=1.0
+INITIAL_POINTS=1000
 ```
 
 - `NEWAPI_BASE_URL` **不要**带 `/v1`，代码会自己拼；
@@ -43,11 +63,11 @@ NEWAPI_TTS_MODEL=tts-1
 
 ## 4. 验证一张真图 + 一段真音
 
-1. 打开 `http://127.0.0.1:5173`，注册的第一个账号就是管理员；
-2. 给账号充值（后台"用户"页）；
-3. 桌面端登录云端，新建 3 页绘本；
-4. 向导里点"生成故事大纲"，进入编辑器后点"整本生图""整本配音"；
-5. 生成完成后导出 docx。
+1. 打开 `http://127.0.0.1:5173`，用 `admin / admin123` 登录后台（环境变量可改）；
+2. 桌面端首次启动已按硬件码自动开户，后台"用户"页可看到该设备账号；
+3. 给账号充值积分（后台"用户"页 → 调整积分）；
+4. 新建 3 页绘本，向导里点"生成故事大纲"，编辑器里点"整本生图""整本配音"；
+5. 生成完成后导出 docx；"账户"页可看到积分变化、用量明细与钱包流水。
 
 ## 常见问题
 
