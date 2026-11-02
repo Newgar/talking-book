@@ -242,6 +242,27 @@
   margin-bottom: 12px;
   border-bottom: 1px solid var(--el-border-color-lighter);
 
+  // 统一控制宽度，避免单个筛选项撑满整行（本项目的 UnoCSS w-* 不生效）
+  > * {
+    flex: 0 0 auto;
+  }
+
+  .el-input {
+    width: 220px;
+  }
+
+  .el-select {
+    width: 160px;
+  }
+
+  .el-date-editor {
+    width: 260px;
+  }
+
+  .el-input-number {
+    width: 140px;
+  }
+
   .el-form-item {
     margin-bottom: 0;
   }
@@ -249,6 +270,7 @@
   &__label {
     font-size: 13px;
     color: var(--el-text-color-regular);
+    white-space: nowrap;
   }
 
   &__actions {
