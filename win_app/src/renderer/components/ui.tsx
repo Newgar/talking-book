@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 
 export function PageHeader({
   title,
@@ -17,6 +17,64 @@ export function PageHeader({
       </div>
       {actions ? <div className="page-actions">{actions}</div> : null}
     </header>
+  )
+}
+
+export function Modal({
+  open,
+  title,
+  description,
+  onClose,
+  footer,
+  className,
+  children
+}: {
+  open: boolean
+  title: string
+  description?: string
+  onClose: () => void
+  footer?: ReactNode
+  className?: string
+  children: ReactNode
+}) {
+  useEffect(() => {
+    if (!open) return
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [open, onClose])
+
+  if (!open) return null
+
+  return (
+    <div
+      className="modal-overlay"
+      role="presentation"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <div
+        className={`modal${className ? ` ${className}` : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div className="modal-header">
+          <div>
+            <h2>{title}</h2>
+            {description ? <p className="muted small">{description}</p> : null}
+          </div>
+          <button type="button" className="button button-small" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+        <div className="modal-body">{children}</div>
+        {footer ? <div className="modal-footer">{footer}</div> : null}
+      </div>
+    </div>
   )
 }
 

@@ -651,6 +651,227 @@ button {
   background: #fdf3ea;
 }
 
+.character-selection-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.character-selected-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 120px;
+  height: 140px;
+  padding: 14px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  text-align: center;
+  box-shadow: 0 4px 14px rgba(45, 42, 36, 0.06);
+}
+
+.character-selected-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.character-selected-avatar img,
+.character-library-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.character-selected-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.character-selected-traits {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.character-remove-button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(45, 42, 36, 0.08);
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.character-remove-button:hover,
+.character-remove-button:focus-visible {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.character-add-wrap {
+  position: relative;
+}
+
+.character-add-tile {
+  display: grid;
+  place-items: center;
+  width: 120px;
+  height: 140px;
+  padding: 0;
+  border: 2px dashed #cbc2b1;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 34px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.character-add-tile:hover,
+.character-add-tile:focus-visible {
+  border-color: var(--accent);
+  background: #fdf3ea;
+  color: var(--accent-dark);
+}
+
+.character-add-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 148px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.character-add-popover .button {
+  justify-content: center;
+  width: 100%;
+}
+
+.character-selection-count {
+  margin-top: -2px;
+}
+
+.character-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.character-library-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.character-library-option input {
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.character-library-option.selected {
+  border-color: var(--accent);
+  background: #fdf3ea;
+  box-shadow: 0 0 0 3px rgba(201, 106, 47, 0.1);
+}
+
+.character-library-option.locked {
+  cursor: default;
+}
+
+.character-library-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.character-library-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.character-library-info strong {
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.character-library-info small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.library-modal-actions {
+  margin-left: auto;
+}
+
 .form-actions {
   display: flex;
   justify-content: flex-end;

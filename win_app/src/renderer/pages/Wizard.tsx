@@ -1,10 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import type { Book, Character, TemplateInfo } from '../../shared/types'
 import {
   ACCOUNT_UNBOUND_MESSAGE,
+  characterRefUrl,
   charactersApi,
   generationApi,
+  primaryRefImage,
   projectsApi,
   settingsApi,
   templatesApi,
@@ -12,9 +14,10 @@ import {
   toGenerationError
 } from '../api/local'
 import { CharacterDialog } from '../components/CharacterDialog'
-import { ErrorBanner, Loading, PageHeader } from '../components/ui'
+import { ErrorBanner, Loading, Modal, PageHeader } from '../components/ui'
 import {
   MAX_SELECTED_CHARACTERS,
+  addCharacters,
   toggleCharacterSelection,
   validateSelectedCharacters
 } from '../lib/characterSelection'
@@ -47,6 +50,12 @@ export function Wizard() {
   const [selectedCharacters, setSelectedCharacters] = useState<string[]>([])
   const [characterNotice, setCharacterNotice] = useState('')
   const [characterDialogOpen, setCharacterDialogOpen] = useState(false)
+  /** 角色卡片旁的「+」浮层。 */
+  const [characterPickerOpen, setCharacterPickerOpen] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [librarySelection, setLibrarySelection] = useState<string[]>([])
+  const [libraryNotice, setLibraryNotice] = useState('')
+  const addTileRef = useRef<HTMLDivElement>(null)
   const [templateId, setTemplateId] = useState('')
   const [titleCn, setTitleCn] = useState('')
   const [titleEn, setTitleEn] = useState('')
@@ -113,6 +122,24 @@ export function Wizard() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!characterPickerOpen) return
+    function handlePointerDown(event: PointerEvent) {
+      if (!addTileRef.current?.contains(event.target as Node)) {
+        setCharacterPickerOpen(false)
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setCharacterPickerOpen(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [characterPickerOpen])
+
   function toggleCharacter(id: string) {
     const result = toggleCharacterSelection(selectedCharacters, id)
     setSelectedCharacters(result.selected)
@@ -129,6 +156,44 @@ export function Wizard() {
         (result.added ? `已选择新角色「${saved.name_cn}」` : `已创建角色「${saved.name_cn}」`)
     )
     setCharacterDialogOpen(false)
+    setCharacterPickerOpen(false)
+  }
+
+  function openLibraryPicker() {
+    setCharacterPickerOpen(false)
+    if (characters.length === 0) return
+    setLibrarySelection(selectedCharacters)
+    setLibraryNotice('')
+    setLibraryOpen(true)
+  }
+
+  function toggleLibraryCharacter(id: string) {
+    // 已在绘本中选中的角色固定打勾，只能通过卡片上的「×」移除。
+    if (selectedCharacters.includes(id)) return
+    const result = toggleCharacterSelection(librarySelection, id)
+    setLibrarySelection(result.selected)
+    setLibraryNotice(result.message)
+  }
+
+  function confirmLibrarySelection() {
+    if (characters.length === 0) {
+      setLibraryNotice('角色库为空，请先新建角色。')
+      return
+    }
+    const result = addCharacters(selectedCharacters, librarySelection, MAX_SELECTED_CHARACTERS)
+    setSelectedCharacters(result.selected)
+    if (result.rejected.length > 0) {
+      const message =
+        result.added.length > 0
+          ? `已添加 ${result.added.length} 个角色；最多只能选择 ${MAX_SELECTED_CHARACTERS} 个角色，另有 ${result.rejected.length} 个未加入`
+          : `最多只能选择 ${MAX_SELECTED_CHARACTERS} 个角色`
+      setLibraryNotice(message)
+      setCharacterNotice(message)
+      return
+    }
+    setCharacterNotice(result.added.length > 0 ? `已添加 ${result.added.length} 个角色` : '')
+    setLibraryNotice('')
+    setLibraryOpen(false)
   }
 
   function goNext() {
@@ -256,44 +321,99 @@ export function Wizard() {
     .filter(Boolean)
 
   function renderCharacterPicker() {
+    const selectedItems = selectedCharacters
+      .map((id) => characters.find((character) => character.id === id))
+      .filter((character): character is Character => Boolean(character))
+
     return (
       <div className="stack">
-        {characters.length === 0 ? (
-          <p className="muted">角色库为空，请先新建一个角色。</p>
-        ) : (
-          <div className="chip-grid">
-            {characters.map((character) => (
-              <label
-                key={character.id}
-                className={`chip${
-                  selectedCharacters.includes(character.id) ? ' selected' : ''
-                }`}
+        <div className="character-selection-grid">
+          {selectedItems.map((character) => {
+            const avatar = characterRefUrl(
+              character.id,
+              character.avatar || primaryRefImage(character)
+            )
+            return (
+              <article className="character-selected-card" key={character.id}>
+                <button
+                  type="button"
+                  className="character-remove-button"
+                  aria-label="移除角色"
+                  title="移除角色"
+                  onClick={() => toggleCharacter(character.id)}
+                >
+                  ×
+                </button>
+                <div className="character-selected-avatar" aria-hidden="true">
+                  <span>{character.name_cn.slice(0, 1) || '角'}</span>
+                  {avatar ? (
+                    <img
+                      src={avatar}
+                      alt=""
+                      onError={(event) => {
+                        event.currentTarget.style.display = 'none'
+                      }}
+                    />
+                  ) : null}
+                </div>
+                <strong className="character-selected-name" title={character.name_cn}>
+                  {character.name_cn || '未命名角色'}
+                </strong>
+                <small
+                  className="character-selected-traits"
+                  title={character.traits?.trim() || '未填写性格'}
+                >
+                  {character.traits?.trim() || '未填写性格'}
+                </small>
+              </article>
+            )
+          })}
+
+          {selectedCharacters.length < MAX_SELECTED_CHARACTERS ? (
+            <div className="character-add-wrap" ref={addTileRef}>
+              <button
+                type="button"
+                className="character-add-tile"
+                aria-label="添加角色"
+                aria-haspopup="menu"
+                aria-expanded={characterPickerOpen}
+                onClick={() => setCharacterPickerOpen((current) => !current)}
               >
-                <input
-                  type="checkbox"
-                  checked={selectedCharacters.includes(character.id)}
-                  onChange={() => toggleCharacter(character.id)}
-                />
-                <span>
-                  <strong>{character.name_cn}</strong>
-                  <small>{character.traits?.trim() || '未填写性格'}</small>
-                </span>
-              </label>
-            ))}
-          </div>
-        )}
-        <div className="inline-actions">
-          <button
-            type="button"
-            className="button button-small"
-            onClick={() => setCharacterDialogOpen(true)}
-          >
-            新建角色
-          </button>
-          <span className="muted small">
-            已选择 {selectedCharacters.length} / {MAX_SELECTED_CHARACTERS} 个角色
-          </span>
+                <span aria-hidden="true">+</span>
+              </button>
+              {characterPickerOpen ? (
+                <div className="character-add-popover" role="menu" aria-label="添加角色">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="button button-small"
+                    disabled={characters.length === 0}
+                    title={characters.length === 0 ? '角色库为空，请先新建角色' : undefined}
+                    onClick={openLibraryPicker}
+                  >
+                    从库中选
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="button button-small"
+                    onClick={() => {
+                      setCharacterPickerOpen(false)
+                      setCharacterDialogOpen(true)
+                    }}
+                  >
+                    新建角色
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
+
+        <p className="muted small character-selection-count">
+          已选择 {selectedCharacters.length} / {MAX_SELECTED_CHARACTERS} 个角色
+        </p>
+
         {selectedCharacters.length === 0 ? (
           <p className="muted small">请至少选择一个角色</p>
         ) : null}
@@ -576,6 +696,79 @@ export function Wizard() {
           ) : null}
         </form>
       )}
+
+      <Modal
+        open={libraryOpen}
+        title="从角色库中选择"
+        description="勾选要加入绘本的角色，最多 5 个；已选角色可在卡片上点「×」移除。"
+        onClose={() => setLibraryOpen(false)}
+        footer={
+          <div className="inline-actions library-modal-actions">
+            <button type="button" className="button" onClick={() => setLibraryOpen(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={characters.length === 0}
+              onClick={confirmLibrarySelection}
+            >
+              确认选择
+            </button>
+          </div>
+        }
+      >
+        {libraryNotice ? (
+          <p className="banner banner-notice" role="status">
+            {libraryNotice}
+          </p>
+        ) : null}
+        {characters.length === 0 ? (
+          <p className="muted">角色库为空，请先新建角色。</p>
+        ) : (
+          <div className="character-library-grid">
+            {characters.map((character) => {
+              const checked = librarySelection.includes(character.id)
+              const locked = selectedCharacters.includes(character.id)
+              const avatar = characterRefUrl(
+                character.id,
+                character.avatar || primaryRefImage(character)
+              )
+              return (
+                <label
+                  key={character.id}
+                  className={`character-library-option${checked ? ' selected' : ''}${
+                    locked ? ' locked' : ''
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={locked}
+                    onChange={() => toggleLibraryCharacter(character.id)}
+                  />
+                  <span className="character-library-avatar" aria-hidden="true">
+                    <span>{character.name_cn.slice(0, 1) || '角'}</span>
+                    {avatar ? (
+                      <img
+                        src={avatar}
+                        alt=""
+                        onError={(event) => {
+                          event.currentTarget.style.display = 'none'
+                        }}
+                      />
+                    ) : null}
+                  </span>
+                  <span className="character-library-info">
+                    <strong>{character.name_cn || '未命名角色'}</strong>
+                    <small>{character.traits?.trim() || '未填写性格'}</small>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+        )}
+      </Modal>
 
       <CharacterDialog
         open={characterDialogOpen}

@@ -9,6 +9,41 @@ export interface ToggleCharacterResult {
   added: boolean
 }
 
+export interface AddCharactersResult {
+  selected: string[]
+  /** 本次真正加入的角色 id（按传入顺序，已去重）。 */
+  added: string[]
+  /** 因超过上限而未加入的角色 id。 */
+  rejected: string[]
+}
+
+/**
+ * 批量加入角色：自动跳过已选与重复 id，超过上限的部分放进 rejected。
+ * 用于「从库中选」弹窗的确认操作。
+ */
+export function addCharacters(
+  current: string[],
+  characterIds: string[],
+  max = MAX_SELECTED_CHARACTERS
+): AddCharactersResult {
+  const selected = [...current]
+  const added: string[] = []
+  const rejected: string[] = []
+
+  for (const characterId of characterIds) {
+    if (!characterId) continue
+    if (selected.includes(characterId)) continue
+    if (selected.length >= max) {
+      rejected.push(characterId)
+      continue
+    }
+    selected.push(characterId)
+    added.push(characterId)
+  }
+
+  return { selected, added, rejected }
+}
+
 /** 勾选 / 取消角色；超过上限时不加入并返回提示。 */
 export function toggleCharacterSelection(
   current: string[],
