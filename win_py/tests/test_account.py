@@ -46,6 +46,7 @@ class FakeAccountCloud:
 
 def _write_session(local_app, device_id: str = DEVICE, token: str = "tok-old") -> None:
     path = local_app.state.data_dir / "session.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
             {

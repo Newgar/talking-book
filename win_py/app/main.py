@@ -101,6 +101,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        data_path.mkdir(parents=True, exist_ok=True)
         if not getattr(app.state, "local_token", None):
             app.state.local_token = load_or_create_token(data_path / "local_token")
         # 首次启动自动开户；后续启动复用 session token。失败只记日志，

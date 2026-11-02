@@ -15,6 +15,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CLOUD_BASE = "http://127.0.0.1:8000/api/v1"
 
+# 同一进程内，真实网络失败后不重复等待连接超时；手动刷新（force=True）仍会重试。
+_FAILED: dict[tuple[str, str], str] = {}
+
+
+def reset_failure_cache() -> None:
+    """清空开户失败缓存（测试或网络恢复后主动重试用）。"""
+    _FAILED.clear()
+
 
 def _label() -> str:
     return (platform.node() or "Windows").strip()[:100]
@@ -71,6 +79,17 @@ def ensure_device_session(
         return _session_view(device, session, cached=True)
 
     base = _base(cloud_base)
+    failure_key = (base, device)
+    if not force and client_factory is None and failure_key in _FAILED:
+        message = _FAILED[failure_key]
+        return {
+            "ok": False,
+            "registered": bool(token) and same_device,
+            "device_id": device,
+            "device_id_masked": hardware.device_summary(device),
+            "error": message,
+        }
+
     client: Any | None = None
     owns_client = client_factory is None
     try:
@@ -91,17 +110,21 @@ def ensure_device_session(
             "registered_at": models.now_iso(),
         }
         write_session(data_path, record)
+        _FAILED.pop(failure_key, None)
         logger.info("云端设备开户成功：%s", hardware.device_summary(device))
         return _session_view(device, record)
     except Exception as exc:  # noqa: BLE001 - 网络失败不能阻塞启动
         message = str(exc).strip() or "未知错误"
         logger.warning("云端设备开户失败：%s", message)
+        error = f"云端开户失败：{message}"
+        if client_factory is None:
+            _FAILED[failure_key] = error
         return {
             "ok": False,
             "registered": bool(token) and same_device,
             "device_id": device,
             "device_id_masked": hardware.device_summary(device),
-            "error": f"云端开户失败：{message}",
+            "error": error,
         }
     finally:
         if owns_client and client is not None:
