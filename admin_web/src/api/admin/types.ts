@@ -81,6 +81,22 @@ export interface PriceInput {
   active: boolean;
 }
 
+export interface ArtStyle {
+  id: string;
+  name: string;
+  prompt: string;
+  active: boolean;
+  sort: number;
+}
+
+export interface ArtStyleInput {
+  id?: string;
+  name: string;
+  prompt: string;
+  active: boolean;
+  sort?: number;
+}
+
 export interface Paged<T> {
   items: T[];
   total: number;

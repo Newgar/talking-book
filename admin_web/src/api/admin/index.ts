@@ -1,6 +1,8 @@
 import request from "@/utils/request";
 import type {
   AdminUser,
+  ArtStyle,
+  ArtStyleInput,
   Paged,
   PriceConfig,
   PriceInput,
@@ -182,5 +184,29 @@ export function savePrice(payload: PriceInput): Promise<PriceConfig> {
     url: "/admin/prices",
     method: "post",
     data: payload,
+  });
+}
+
+/** 画风列表：GET /admin/styles */
+export function fetchStyles(): Promise<ArtStyle[]> {
+  return request<unknown>({ url: "/admin/styles", method: "get" }).then((data) =>
+    asList<ArtStyle>(data, "styles"),
+  );
+}
+
+/** 新增或更新画风（按 id upsert，id 缺省由服务端按名称生成）：POST /admin/styles */
+export function createStyle(payload: ArtStyleInput): Promise<ArtStyle> {
+  return request<ArtStyle>({
+    url: "/admin/styles",
+    method: "post",
+    data: payload,
+  });
+}
+
+/** 删除画风：DELETE /admin/styles/{id} */
+export function deleteStyle(id: string): Promise<unknown> {
+  return request({
+    url: `/admin/styles/${encodeURIComponent(id)}`,
+    method: "delete",
   });
 }

@@ -10,7 +10,9 @@ import {
   buildUsagePath,
   buildUsersPath,
   buildWalletPath,
+  createStyle,
   fetchPrices,
+  fetchStyles,
   fetchUsage,
   fetchUsers,
   login,
@@ -115,6 +117,51 @@ describe("admin api", () => {
       url: "/admin/prices",
       method: "post",
       data: { kind: "outline", unit: "page", unit_price: 3, active: false },
+    });
+  });
+
+  it("画风列表走 GET /admin/styles 并解包 styles", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      styles: [{ id: "guofeng", name: "国风", prompt: "水墨画", active: true, sort: 0 }],
+    });
+
+    const result = await fetchStyles();
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/styles",
+      method: "get",
+    });
+    expect(result[0]?.name).toBe("国风");
+    expect(result[0]?.active).toBe(true);
+  });
+
+  it("保存画风走 POST /admin/styles 并携带完整载荷", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      id: "guofeng",
+      name: "国风",
+      prompt: "水墨画",
+      active: false,
+      sort: 2,
+    });
+
+    await createStyle({
+      id: "guofeng",
+      name: "国风",
+      prompt: "水墨画",
+      active: false,
+      sort: 2,
+    });
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/styles",
+      method: "post",
+      data: {
+        id: "guofeng",
+        name: "国风",
+        prompt: "水墨画",
+        active: false,
+        sort: 2,
+      },
     });
   });
 
