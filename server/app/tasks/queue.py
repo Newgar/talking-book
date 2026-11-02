@@ -10,15 +10,18 @@ from typing import Any
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from ..billing import credits
+from ..billing import credits, usage
+from ..config import settings
 from ..db import SessionLocal, get_price
-from ..models import Task, TaskStatus, TaskType, utcnow
+from ..models import Task, TaskStatus, TaskType, User, utcnow
 from ..providers import (
     ProviderError,
     build_chat_provider,
     build_image_provider,
     build_tts_provider,
+    newapi_admin,
 )
+from ..providers.newapi import current_usage_collection, start_usage_collection
 from ..orchestrator.outline import generate_outline
 from . import store
 
@@ -104,21 +107,29 @@ def _asset_public(name: str, size: int, content_type: str) -> dict:
     return {"name": name, "size": size, "content_type": content_type}
 
 
-def _run_outline(db: Session, task: Task, payload: dict) -> dict:
+def _run_outline(db: Session, task: Task, payload: dict, api_key: str | None = None) -> dict:
     page_count = estimate_units(TaskType.OUTLINE, payload)
     outline = generate_outline(
         theme=str(payload.get("theme") or "动物园的一天"),
         page_count=page_count,
         characters=payload.get("characters") or [],
         style=payload.get("style") if isinstance(payload.get("style"), dict) else None,
-        chat=build_chat_provider(),
+        chat=(
+            build_chat_provider(api_key=api_key)
+            if api_key
+            else build_chat_provider()
+        ),
     )
     _set_progress(db, task, 90)
     return outline
 
 
-def _run_images(db: Session, task: Task, payload: dict) -> dict:
-    provider = build_image_provider()
+def _run_images(
+    db: Session, task: Task, payload: dict, api_key: str | None = None
+) -> dict:
+    provider = (
+        build_image_provider(api_key=api_key) if api_key else build_image_provider()
+    )
     pages = payload.get("pages")
     if not isinstance(pages, list) or not pages:
         pages = [{"number": 1, "prompt": payload.get("prompt") or ""}]
@@ -175,8 +186,10 @@ def _tts_jobs(payload: dict) -> list[tuple[int, str, str | None]]:
     return [(index + 1, str(text), default_voice) for index, text in enumerate(texts)]
 
 
-def _run_tts(db: Session, task: Task, payload: dict) -> dict:
-    provider = build_tts_provider()
+def _run_tts(
+    db: Session, task: Task, payload: dict, api_key: str | None = None
+) -> dict:
+    provider = build_tts_provider(api_key=api_key) if api_key else build_tts_provider()
     jobs = _tts_jobs(payload)
     if not any(text.strip() for _number, text, _voice in jobs):
         raise ProviderError("缺少需要合成的文本")
@@ -232,12 +245,25 @@ def execute_task(task_id: str) -> None:
         db.commit()
         try:
             payload: dict[str, Any] = json.loads(task.payload_json or "{}")
+            api_key: str | None = None
+            if not settings.mock_providers:
+                user = db.get(User, task.user_id)
+                if user is None:
+                    raise ProviderError("用户不存在")
+                try:
+                    newapi_admin.ensure_user_token(user, db)
+                except newapi_admin.NewAPIError as exc:
+                    logger.warning("任务 %s 初始化用户模型令牌失败：%s", task_id, exc)
+                    raise ProviderError("用户模型令牌初始化失败，请稍后重试") from exc
+                api_key = user.newapi_token_key
+
+            sink = start_usage_collection()
             if task.type == TaskType.OUTLINE:
-                result = _run_outline(db, task, payload)
+                result = _run_outline(db, task, payload, api_key)
             elif task.type == TaskType.IMAGE:
-                result = _run_images(db, task, payload)
+                result = _run_images(db, task, payload, api_key)
             elif task.type == TaskType.TTS:
-                result = _run_tts(db, task, payload)
+                result = _run_tts(db, task, payload, api_key)
             elif task.type == TaskType.PROMPT:
                 result = _run_prompt(db, task, payload)
             else:
@@ -248,7 +274,14 @@ def execute_task(task_id: str) -> None:
 
             units = _actual_units(task.type, payload, result)
             _unit, unit_price = get_price(db, task.type)
-            actual = units * unit_price
+            reserved = int(task.reserved or 0)
+            actual, usage_entries = usage.resolve_usage(
+                sink,
+                task_type=task.type,
+                units=units,
+                unit_price=unit_price,
+                reserved=reserved,
+            )
             user_id = task.user_id
             outcome = db.execute(
                 update(Task)
@@ -266,7 +299,7 @@ def execute_task(task_id: str) -> None:
                 # 任务已被取消，不能再结算。
                 return
             try:
-                credits.settle(user_id, task_id, actual)
+                credits.settle(user_id, task_id, actual, usage=usage_entries)
             except credits.CreditError as exc:
                 logger.warning("任务 %s 结算失败：%s", task_id, exc)
         except Exception as exc:  # noqa: BLE001 - 失败必须落库并退款

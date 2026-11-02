@@ -1,16 +1,19 @@
-"""积分账本：reserve → settle / refund。
+"""积分账本：reserve → settle / refund，并同步用户钱包流水与 AI 用量明细。
 
 设计要点：
 - 所有写操作都在数据库事务内完成；SQLite 使用 ``BEGIN IMMEDIATE`` 拿到写锁，
   其他数据库使用行锁（``SELECT ... FOR UPDATE``）。
-- 余额不允许为负。
-- 流水只追加，``(task_id, kind)`` 唯一索引保证同一任务同一操作只记一次。
-- 函数接收 user_id，方便后台任务在独立会话/线程中调用。
+- 余额（``users.points_balance``）不允许为负。
+- ``credit_ledger`` 只追加，``(task_id, kind)`` 唯一索引保证同一任务同一操作只记一次；
+  它负责预扣/结算幂等，用户侧展示读 ``wallet_txns``。
+- 结算写 1 条 ``wallet_txns(consume)`` 与每个模型调用 1 条 ``ai_usage_ledger``；
+  退款写 1 条 ``wallet_txns(adjust)``。
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any, Iterable
 
 from sqlalchemy import text
 
@@ -39,18 +42,22 @@ def _begin(conn) -> None:
 
 
 def _balance(conn, user_id: int, for_update: bool = False) -> int:
-    statement = "SELECT balance FROM users WHERE id = :uid"
+    statement = "SELECT points_balance FROM users WHERE id = :uid"
     if for_update and engine.dialect.name != "sqlite":
         statement += " FOR UPDATE"
     row = conn.execute(text(statement), {"uid": user_id}).first()
     if row is None:
         raise CreditError("用户不存在")
-    return int(row[0])
+    return int(row[0] or 0)
 
 
 def _set_balance(conn, user_id: int, balance: int) -> None:
+    # balance 是旧版列，保持同步，避免存量客户端读到旧值。
     conn.execute(
-        text("UPDATE users SET balance = :balance WHERE id = :uid"),
+        text(
+            "UPDATE users SET points_balance = :balance, balance = :balance "
+            "WHERE id = :uid"
+        ),
         {"balance": balance, "uid": user_id},
     )
 
@@ -92,6 +99,76 @@ def _append_ledger(
     )
 
 
+def _append_wallet(
+    conn,
+    user_id: int,
+    txn_type: str,
+    amount: int,
+    points_after: int,
+    note: str,
+    ref_task_id: str | None = None,
+) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO wallet_txns "
+            "(user_id, type, amount_points, points_after, note, ref_task_id, created_at) "
+            "VALUES (:uid, :type, :amount, :points_after, :note, :ref_task_id, :created_at)"
+        ),
+        {
+            "uid": user_id,
+            "type": txn_type,
+            "amount": amount,
+            "points_after": points_after,
+            "note": note,
+            "ref_task_id": ref_task_id,
+            "created_at": _now_text(),
+        },
+    )
+
+
+def _append_usage(
+    conn,
+    user_id: int,
+    task_id: str | None,
+    points_after: int,
+    usage: dict[str, Any],
+) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO ai_usage_ledger "
+            "(user_id, task_id, modality, model, qty, points, points_after, "
+            " price_snapshot, upstream_quota, prompt_tokens, completion_tokens, "
+            " request_id, created_at) "
+            "VALUES (:uid, :tid, :modality, :model, :qty, :points, :points_after, "
+            " :price_snapshot, :upstream_quota, :prompt_tokens, :completion_tokens, "
+            " :request_id, :created_at)"
+        ),
+        {
+            "uid": user_id,
+            "tid": task_id,
+            "modality": str(usage.get("modality") or "text")[:8],
+            "model": str(usage.get("model") or "")[:100],
+            "qty": float(usage.get("qty") or 0),
+            "points": int(usage.get("points") or 0),
+            "points_after": points_after,
+            "price_snapshot": float(usage.get("price_snapshot") or 0),
+            "upstream_quota": (
+                float(usage["upstream_quota"])
+                if usage.get("upstream_quota") is not None
+                else None
+            ),
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "request_id": (
+                str(usage["request_id"])[:200]
+                if usage.get("request_id") is not None
+                else None
+            ),
+            "created_at": _now_text(),
+        },
+    )
+
+
 def reserve(user_id: int, amount: int, task_id: str, reason: str = "任务预扣") -> dict:
     """预扣积分。同一 task_id 重复调用只生效一次。"""
     if amount < 0:
@@ -124,8 +201,14 @@ def reserve(user_id: int, amount: int, task_id: str, reason: str = "任务预扣
         }
 
 
-def settle(user_id: int, task_id: str, actual: int, reason: str = "任务结算") -> dict:
-    """按实际用量结算，退回预扣与实际之间的差额。"""
+def settle(
+    user_id: int,
+    task_id: str,
+    actual: int,
+    reason: str = "任务结算",
+    usage: Iterable[dict[str, Any]] | None = None,
+) -> dict:
+    """按实际用量结算，退回预扣与实际之间的差额，并写钱包/用量账本。"""
     if actual < 0:
         raise CreditError("结算金额不能为负")
     with engine.connect() as conn:
@@ -157,6 +240,10 @@ def settle(user_id: int, task_id: str, actual: int, reason: str = "任务结算"
         _append_ledger(
             conn, user_id, task_id, "settle", refund_amount, balance_after, reason
         )
+        _append_wallet(conn, user_id, "consume", -actual, balance_after, reason, task_id)
+        for item in usage or []:
+            if isinstance(item, dict):
+                _append_usage(conn, user_id, task_id, balance_after, item)
         conn.commit()
         return {
             "task_id": task_id,
@@ -192,6 +279,7 @@ def refund(user_id: int, task_id: str, reason: str = "任务失败退款") -> di
         _append_ledger(
             conn, user_id, task_id, "refund", reserved, balance_after, reason
         )
+        _append_wallet(conn, user_id, "adjust", reserved, balance_after, reason, task_id)
         conn.commit()
         return {
             "task_id": task_id,
@@ -201,8 +289,15 @@ def refund(user_id: int, task_id: str, reason: str = "任务失败退款") -> di
         }
 
 
-def adjust(user_id: int, amount: int, reason: str = "管理员调整") -> dict:
-    """管理员调整余额，支持正负；不产生负余额。"""
+def adjust(
+    user_id: int,
+    amount: int,
+    reason: str = "管理员调整",
+    txn_type: str | None = None,
+) -> dict:
+    """管理员调整余额，支持正负；正数记为 recharge，负数记为 adjust。"""
+    if amount == 0:
+        raise CreditError("调整金额不能为 0")
     with engine.connect() as conn:
         _begin(conn)
         balance = _balance(conn, user_id, for_update=True)
@@ -211,8 +306,23 @@ def adjust(user_id: int, amount: int, reason: str = "管理员调整") -> dict:
             raise InsufficientCredits("调整后余额不能为负")
         _set_balance(conn, user_id, balance_after)
         _append_ledger(conn, user_id, None, "adjust", amount, balance_after, reason)
+        _append_wallet(
+            conn,
+            user_id,
+            txn_type or ("recharge" if amount > 0 else "adjust"),
+            amount,
+            balance_after,
+            reason,
+            None,
+        )
         conn.commit()
         return {"amount": amount, "balance_after": balance_after}
+
+
+def recharge(user_id: int, amount: int, reason: str = "充值") -> dict:
+    if amount <= 0:
+        raise CreditError("充值金额必须大于 0")
+    return adjust(user_id, amount, reason, txn_type="recharge")
 
 
 def balance_of(user_id: int) -> int:

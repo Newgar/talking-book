@@ -33,4 +33,8 @@ def ledger(
         .order_by(CreditLedger.id.desc())
         .limit(50)
     ).all()
-    return {"balance": user.balance, "ledger": [ledger_public(row) for row in rows]}
+    return {
+        "balance": user.points_balance,
+        "points_balance": user.points_balance,
+        "ledger": [ledger_public(row) for row in rows],
+    }

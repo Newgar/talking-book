@@ -27,14 +27,15 @@ class RecordingImageProvider:
 
 def _auth(client) -> tuple[str, dict[str, str]]:
     created = register(client)
-    assert grant(created["user"]["id"], 100) == 100
+    assert grant(created["user"]["id"], 100) == 1100
     return created["token"], headers(created["token"])
 
 
 def test_tts_items_named_by_page(client, monkeypatch):
     token, auth = _auth(client)
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda: RecordingTtsProvider()
+        "app.tasks.queue.build_tts_provider",
+        lambda api_key=None: RecordingTtsProvider(),
     )
 
     response = client.post(
@@ -71,7 +72,9 @@ def test_tts_items_named_by_page(client, monkeypatch):
 def test_tts_items_with_voice(client, monkeypatch):
     token, auth = _auth(client)
     provider = RecordingTtsProvider()
-    monkeypatch.setattr("app.tasks.queue.build_tts_provider", lambda: provider)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+    )
 
     response = client.post(
         "/api/v1/tasks",
@@ -106,7 +109,9 @@ def test_tts_items_with_voice(client, monkeypatch):
 def test_tts_legacy_texts_still_works(client, monkeypatch):
     token, auth = _auth(client)
     provider = RecordingTtsProvider()
-    monkeypatch.setattr("app.tasks.queue.build_tts_provider", lambda: provider)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+    )
 
     response = client.post(
         "/api/v1/tasks",
@@ -129,7 +134,9 @@ def test_tts_legacy_texts_still_works(client, monkeypatch):
 def test_image_size_passthrough(client, monkeypatch):
     token, auth = _auth(client)
     provider = RecordingImageProvider()
-    monkeypatch.setattr("app.tasks.queue.build_image_provider", lambda: provider)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_image_provider", lambda api_key=None: provider
+    )
 
     response = client.post(
         "/api/v1/tasks",

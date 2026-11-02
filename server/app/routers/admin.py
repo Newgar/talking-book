@@ -1,32 +1,48 @@
-"""运营后台：用户、积分、价目表、模板与流水。"""
+"""运营后台：管理员登录、用户、积分、用量与价目表。"""
 
 from __future__ import annotations
 
+import hmac
 import re
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..accounts import find_admin, seed_admin
 from ..billing import credits
+from ..config import settings
 from ..db import get_db
 from ..models import (
+    AiUsageLedger,
     CreditLedger,
     Price,
     TemplateMeta,
     User,
+    WalletTxn,
     ledger_public,
     price_public,
+    usage_public,
     user_public,
+    utcnow,
+    wallet_txn_public,
 )
-from ..security import hash_password, require_admin
+from ..security import create_token, hash_password, require_admin
 
-router = APIRouter(
+# 登录接口不挂管理员依赖；其余管理接口统一走 protected。
+router = APIRouter(prefix="/admin", tags=["admin"])
+protected = APIRouter(
     prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)]
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class AdminLoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class AdminUserIn(BaseModel):
@@ -34,6 +50,11 @@ class AdminUserIn(BaseModel):
     password: str = Field(min_length=6, max_length=128)
     role: str = Field(default="user", pattern="^(user|admin)$")
     initial_credits: int = Field(default=0, ge=0, le=1_000_000)
+
+
+class PointsIn(BaseModel):
+    amount: int = Field(ge=-1_000_000, le=1_000_000)
+    note: str = Field(default="管理员调整", max_length=200)
 
 
 class CreditAdjustIn(BaseModel):
@@ -57,7 +78,47 @@ class TemplateIn(BaseModel):
     active: bool = True
 
 
-@router.get("/users")
+def _parse_dt(raw: str | None, *, end: bool = False) -> datetime | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    try:
+        if len(text) == 10:
+            parsed = datetime.fromisoformat(text)
+            if end:
+                parsed = parsed + timedelta(days=1, microseconds=-1)
+            return parsed
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="时间格式不正确") from exc
+
+
+@router.post("/login")
+def admin_login(body: AdminLoginIn, db: Session = Depends(get_db)) -> dict:
+    username_ok = hmac.compare_digest(
+        body.username.strip().encode("utf-8"),
+        settings.admin_username.strip().encode("utf-8"),
+    )
+    password_ok = hmac.compare_digest(
+        body.password.encode("utf-8"), settings.admin_password.encode("utf-8")
+    )
+    if not (username_ok and password_ok):
+        raise HTTPException(status_code=401, detail="管理员用户名或密码不正确")
+    user = find_admin(db)
+    if user is None:
+        user = seed_admin(db)
+        db.commit()
+        db.refresh(user)
+    if user.is_disabled:
+        raise HTTPException(status_code=403, detail="账号已被禁用")
+    return {
+        "token": create_token(user),
+        "token_type": "bearer",
+        "user": user_public(user),
+    }
+
+
+@protected.get("/users")
 def list_users(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -67,10 +128,28 @@ def list_users(
     rows = db.scalars(
         select(User).order_by(User.id).offset(offset).limit(limit)
     ).all()
-    return {"total": total, "users": [user_public(row) for row in rows]}
+    usage_rows = db.execute(
+        select(
+            AiUsageLedger.user_id,
+            func.coalesce(func.sum(AiUsageLedger.points), 0),
+            func.count(AiUsageLedger.id),
+        ).group_by(AiUsageLedger.user_id)
+    ).all()
+    usage = {
+        int(user_id): (int(points or 0), int(calls or 0))
+        for user_id, points, calls in usage_rows
+    }
+    users = []
+    for row in rows:
+        item = user_public(row)
+        points, calls = usage.get(row.id, (0, 0))
+        item["usage_total_points"] = points
+        item["usage_total_calls"] = calls
+        users.append(item)
+    return {"total": total, "users": users}
 
 
-@router.post("/users", status_code=201)
+@protected.post("/users", status_code=201)
 def create_user(body: AdminUserIn, db: Session = Depends(get_db)) -> dict:
     email = body.email.strip().lower()
     if not _EMAIL_RE.match(email):
@@ -81,18 +160,19 @@ def create_user(body: AdminUserIn, db: Session = Depends(get_db)) -> dict:
         email=email,
         password_hash=hash_password(body.password),
         role=body.role,
+        points_balance=0,
         balance=0,
     )
     db.add(user)
     db.commit()
     db.refresh(user)
     if body.initial_credits:
-        credits.adjust(user.id, body.initial_credits, "管理员开通赠送")
+        credits.recharge(user.id, body.initial_credits, "管理员开通赠送")
         db.refresh(user)
     return user_public(user)
 
 
-@router.get("/users/{user_id}/credits")
+@protected.get("/users/{user_id}/credits")
 def user_credits(
     user_id: int,
     db: Session = Depends(get_db),
@@ -108,12 +188,32 @@ def user_credits(
     ).all()
     return {
         "user": user_public(user),
-        "balance": user.balance,
+        "balance": user.points_balance,
         "ledger": [ledger_public(row) for row in rows],
     }
 
 
-@router.post("/users/{user_id}/credits")
+@protected.post("/users/{user_id}/points")
+def adjust_user_points(
+    user_id: int,
+    body: PointsIn,
+    db: Session = Depends(get_db),
+) -> dict:
+    if db.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    try:
+        result = credits.adjust(user_id, body.amount, body.note)
+    except credits.CreditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "user_id": user_id,
+        "amount": result["amount"],
+        "points_balance": result["balance_after"],
+        "balance": result["balance_after"],
+    }
+
+
+@protected.post("/users/{user_id}/credits")
 def adjust_user_credits(
     user_id: int,
     body: CreditAdjustIn,
@@ -129,16 +229,108 @@ def adjust_user_credits(
         "user_id": user_id,
         "amount": result["amount"],
         "balance": result["balance_after"],
+        "points_balance": result["balance_after"],
     }
 
 
-@router.get("/prices")
+@protected.get("/usage")
+def list_usage(
+    user_id: int | None = Query(default=None),
+    modality: str | None = Query(default=None, max_length=8),
+    from_: str | None = Query(default=None, alias="from"),
+    to_: str | None = Query(default=None, alias="to"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = select(AiUsageLedger)
+    count_query = select(func.count()).select_from(AiUsageLedger)
+    conditions = []
+    if user_id is not None:
+        conditions.append(AiUsageLedger.user_id == user_id)
+    if modality:
+        conditions.append(AiUsageLedger.modality == modality)
+    start = _parse_dt(from_)
+    end = _parse_dt(to_, end=True)
+    if start is not None:
+        conditions.append(AiUsageLedger.created_at >= start)
+    if end is not None:
+        conditions.append(AiUsageLedger.created_at <= end)
+    for condition in conditions:
+        query = query.where(condition)
+        count_query = count_query.where(condition)
+    total = db.scalar(count_query)
+    rows = db.scalars(
+        query.order_by(AiUsageLedger.id.desc()).offset(offset).limit(limit)
+    ).all()
+    items = [usage_public(row) for row in rows]
+    return {"total": int(total or 0), "usage": items, "items": items}
+
+
+@protected.get("/wallet")
+def list_wallet(
+    user_id: int | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = select(WalletTxn)
+    count_query = select(func.count()).select_from(WalletTxn)
+    if user_id is not None:
+        query = query.where(WalletTxn.user_id == user_id)
+        count_query = count_query.where(WalletTxn.user_id == user_id)
+    total = db.scalar(count_query)
+    rows = db.scalars(
+        query.order_by(WalletTxn.id.desc()).offset(offset).limit(limit)
+    ).all()
+    items = [wallet_txn_public(row) for row in rows]
+    return {
+        "total": int(total or 0),
+        "ledger": items,
+        "items": items,
+    }
+
+
+@protected.get("/usage/stats")
+def usage_stats(
+    days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+) -> dict:
+    start = utcnow() - timedelta(days=days)
+    rows = db.scalars(
+        select(AiUsageLedger).where(AiUsageLedger.created_at >= start)
+    ).all()
+    grouped: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        key = (row.created_at.date().isoformat(), row.modality)
+        item = grouped.setdefault(
+            key,
+            {
+                "date": key[0],
+                "modality": key[1],
+                "calls": 0,
+                "points": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "upstream_quota": 0.0,
+            },
+        )
+        item["calls"] += 1
+        item["points"] += int(row.points or 0)
+        item["prompt_tokens"] += int(row.prompt_tokens or 0)
+        item["completion_tokens"] += int(row.completion_tokens or 0)
+        item["upstream_quota"] += float(row.upstream_quota or 0)
+    items = [grouped[key] for key in sorted(grouped)]
+    return {"days": days, "items": items, "stats": items}
+
+
+@protected.get("/prices")
 def list_prices(db: Session = Depends(get_db)) -> dict:
     rows = db.scalars(select(Price).order_by(Price.id)).all()
     return {"prices": [price_public(row) for row in rows]}
 
 
-@router.post("/prices")
+@protected.post("/prices")
 def upsert_price(body: PriceIn, db: Session = Depends(get_db)) -> dict:
     price = db.scalar(select(Price).where(Price.kind == body.kind))
     if price is None:
@@ -158,7 +350,7 @@ def upsert_price(body: PriceIn, db: Session = Depends(get_db)) -> dict:
     return price_public(price)
 
 
-@router.get("/templates")
+@protected.get("/templates")
 def list_templates(db: Session = Depends(get_db)) -> dict:
     rows = db.scalars(select(TemplateMeta).order_by(TemplateMeta.id)).all()
     return {
@@ -176,7 +368,7 @@ def list_templates(db: Session = Depends(get_db)) -> dict:
     }
 
 
-@router.post("/templates")
+@protected.post("/templates")
 def upsert_template(body: TemplateIn, db: Session = Depends(get_db)) -> dict:
     template = db.get(TemplateMeta, body.id)
     if template is None:
@@ -206,7 +398,7 @@ def upsert_template(body: TemplateIn, db: Session = Depends(get_db)) -> dict:
     }
 
 
-@router.get("/ledger")
+@protected.get("/ledger")
 def list_ledger(
     user_id: int | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -224,7 +416,7 @@ def list_ledger(
     return {"ledger": [ledger_public(row) for row in rows]}
 
 
-@router.post("/ledger")
+@protected.post("/ledger")
 def create_ledger_entry(
     user_id: int,
     body: CreditAdjustIn,
@@ -236,4 +428,9 @@ def create_ledger_entry(
         result = credits.adjust(user_id, body.amount, body.reason)
     except credits.CreditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"user_id": user_id, "amount": body.amount, "balance": result["balance_after"]}
+    return {
+        "user_id": user_id,
+        "amount": body.amount,
+        "balance": result["balance_after"],
+        "points_balance": result["balance_after"],
+    }

@@ -7,28 +7,28 @@ from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider
 from .mock import MockChatProvider, MockImageProvider, MockTtsProvider
 
 
-def build_chat_provider() -> ChatProvider:
+def build_chat_provider(api_key: str | None = None) -> ChatProvider:
     if settings.mock_providers:
         return MockChatProvider()
     from .newapi import NewApiChatProvider
 
-    return NewApiChatProvider()
+    return NewApiChatProvider(api_key=api_key)
 
 
-def build_image_provider() -> ImageProvider:
+def build_image_provider(api_key: str | None = None) -> ImageProvider:
     if settings.mock_providers:
         return MockImageProvider()
     from .newapi import NewApiImageProvider
 
-    return NewApiImageProvider()
+    return NewApiImageProvider(api_key=api_key)
 
 
-def build_tts_provider() -> TtsProvider:
+def build_tts_provider(api_key: str | None = None) -> TtsProvider:
     if settings.mock_providers:
         return MockTtsProvider()
     from .newapi import NewApiTtsProvider
 
-    return NewApiTtsProvider()
+    return NewApiTtsProvider(api_key=api_key)
 
 
 __all__ = [

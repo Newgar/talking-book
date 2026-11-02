@@ -63,10 +63,55 @@ def init_db() -> None:
 
     ensure_storage()
     Base.metadata.create_all(bind=engine)
+    migrate_sqlite()
     seed_defaults()
 
 
+def _sqlite_columns(conn, table: str) -> set[str]:
+    try:
+        rows = conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+    except Exception:  # noqa: BLE001 - 表不存在时由 create_all 负责
+        return set()
+    return {str(row[1]) for row in rows}
+
+
+def migrate_sqlite() -> None:
+    """SQLite 轻量迁移：缺列则 ALTER TABLE，不引入 Alembic。
+
+    老库的 users 表只有 balance，没有设备码 / newapi 令牌 / points_balance；
+    新库由 create_all 直接建全列，这里只补齐存量库。
+    """
+    if not settings.database_url.startswith("sqlite"):
+        return
+    additions = {
+        "device_id": "VARCHAR(128)",
+        "label": "VARCHAR(100) NOT NULL DEFAULT ''",
+        "newapi_token_id": "INTEGER",
+        "newapi_token_key": "VARCHAR(255)",
+        "points_balance": "INTEGER NOT NULL DEFAULT 0",
+        "pending_points": "NUMERIC(18, 6) NOT NULL DEFAULT 0",
+        "is_disabled": "BOOLEAN NOT NULL DEFAULT 0",
+    }
+    with engine.begin() as conn:
+        columns = _sqlite_columns(conn, "users")
+        if not columns:
+            return
+        added_points = "points_balance" not in columns
+        for name, ddl in additions.items():
+            if name not in columns:
+                conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
+        conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_device_id "
+            "ON users (device_id)"
+        )
+        if added_points and "balance" in columns:
+            conn.exec_driver_sql(
+                "UPDATE users SET points_balance = balance WHERE points_balance = 0"
+            )
+
+
 def seed_defaults() -> None:
+    from .accounts import seed_admin
     from .models import Price, SystemFlag, TemplateMeta
 
     default_prices = {
@@ -93,6 +138,7 @@ def seed_defaults() -> None:
             )
         if db.get(SystemFlag, "bootstrap_admin") is None:
             db.add(SystemFlag(name="bootstrap_admin", value=""))
+        seed_admin(db)
         db.commit()
 
 

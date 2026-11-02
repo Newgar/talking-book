@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -27,11 +28,68 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    email: Mapped[str] = mapped_column(String(200), unique=True, index=True, nullable=False)
-    password_hash: Mapped[str] = mapped_column(String(300), nullable=False)
+    # 旧字段保留为可空：设备码开户后不再使用邮箱密码登录。
+    email: Mapped[str | None] = mapped_column(
+        String(200), unique=True, index=True, nullable=True
+    )
+    password_hash: Mapped[str | None] = mapped_column(String(300), nullable=True)
     role: Mapped[str] = mapped_column(String(20), default="user", nullable=False)
+    # balance 为旧版积分列，继续与 points_balance 同步写，避免存量数据割裂。
     balance: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    device_id: Mapped[str | None] = mapped_column(
+        String(128), unique=True, index=True, nullable=True
+    )
+    label: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    newapi_token_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    newapi_token_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    points_balance: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pending_points: Mapped[float] = mapped_column(
+        Numeric(18, 6), default=0, nullable=False
+    )
+    is_disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     machine_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class WalletTxn(Base):
+    """用户钱包流水：recharge|consume|adjust，金额单位为积分（带符号）。"""
+
+    __tablename__ = "wallet_txns"
+    __table_args__ = (Index("ix_wallet_txns_user_created", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    type: Mapped[str] = mapped_column(String(16), nullable=False)
+    amount_points: Mapped[int] = mapped_column(Integer, nullable=False)
+    points_after: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    ref_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class AiUsageLedger(Base):
+    """AI 用量明细：每次模型调用一行，保留上游计费快照。"""
+
+    __tablename__ = "ai_usage_ledger"
+    __table_args__ = (Index("ix_ai_usage_user_created", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    modality: Mapped[str] = mapped_column(String(8), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    qty: Mapped[float] = mapped_column(Numeric(18, 4), default=0, nullable=False)
+    points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    points_after: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    price_snapshot: Mapped[float] = mapped_column(
+        Numeric(18, 6), default=0, nullable=False
+    )
+    upstream_quota: Mapped[float | None] = mapped_column(
+        Numeric(18, 6), nullable=True
+    )
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
@@ -121,12 +179,30 @@ class TaskStatus:
     ALL = (PENDING, RUNNING, DONE, FAILED, CANCELLED)
 
 
+def mask_device_id(device_id: str | None) -> str | None:
+    """设备码脱敏：只保留首尾各 4 位，不回显完整设备码。"""
+    if not device_id:
+        return None
+    if len(device_id) <= 8:
+        return "*" * len(device_id)
+    return f"{device_id[:4]}{'*' * (len(device_id) - 8)}{device_id[-4:]}"
+
+
+def user_nickname(user: User) -> str:
+    return (user.label or "").strip() or f"点读书用户{user.id}"
+
+
 def user_public(user: User) -> dict:
     return {
         "id": user.id,
-        "email": user.email,
+        "nickname": user_nickname(user),
+        "label": user.label,
         "role": user.role,
-        "balance": user.balance,
+        "device_id_masked": mask_device_id(user.device_id),
+        "points_balance": user.points_balance,
+        "balance": user.points_balance,
+        "newapi_token_id": user.newapi_token_id,
+        "is_disabled": user.is_disabled,
         "created_at": user.created_at.isoformat(timespec="seconds") + "Z",
     }
 
@@ -140,6 +216,40 @@ def ledger_public(entry: CreditLedger) -> dict:
         "amount": entry.amount,
         "balance_after": entry.balance_after,
         "reason": entry.reason,
+        "created_at": entry.created_at.isoformat(timespec="seconds") + "Z",
+    }
+
+
+def wallet_txn_public(txn: WalletTxn) -> dict:
+    return {
+        "id": txn.id,
+        "user_id": txn.user_id,
+        "type": txn.type,
+        "amount_points": txn.amount_points,
+        "points_after": txn.points_after,
+        "note": txn.note,
+        "ref_task_id": txn.ref_task_id,
+        "created_at": txn.created_at.isoformat(timespec="seconds") + "Z",
+    }
+
+
+def usage_public(entry: AiUsageLedger) -> dict:
+    return {
+        "id": entry.id,
+        "user_id": entry.user_id,
+        "task_id": entry.task_id,
+        "modality": entry.modality,
+        "model": entry.model,
+        "qty": float(entry.qty or 0),
+        "points": entry.points,
+        "points_after": entry.points_after,
+        "price_snapshot": float(entry.price_snapshot or 0),
+        "upstream_quota": (
+            float(entry.upstream_quota) if entry.upstream_quota is not None else None
+        ),
+        "prompt_tokens": entry.prompt_tokens,
+        "completion_tokens": entry.completion_tokens,
+        "request_id": entry.request_id,
         "created_at": entry.created_at.isoformat(timespec="seconds") + "Z",
     }
 

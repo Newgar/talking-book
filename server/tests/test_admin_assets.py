@@ -13,6 +13,8 @@ from app.db import SessionLocal
 from app.models import Task
 from app.tasks import store
 from helpers import (
+    INITIAL_POINTS,
+    admin_login,
     asset_dir,
     balance_of,
     grant,
@@ -24,8 +26,8 @@ from helpers import (
 
 
 def test_admin_requires_role(client):
-    bootstrap = register(client)
-    assert bootstrap["user"]["role"] == "admin"
+    admin = admin_login(client)
+    assert admin["user"]["role"] == "admin"
 
     normal = register(client)
     assert normal["user"]["role"] == "user"
@@ -49,23 +51,32 @@ def test_admin_requires_role(client):
         },
     )
     assert created.status_code == 201, created.text
-    assert created.json()["balance"] == 66
+    assert created.json()["points_balance"] == 66
 
     target = register(client)
     adjusted = client.post(
-        f"/api/v1/admin/users/{target['user']['id']}/credits",
+        f"/api/v1/admin/users/{target['user']['id']}/points",
         headers=headers(normal["token"]),
-        json={"amount": 50, "reason": "活动赠送"},
+        json={"amount": 50, "note": "活动赠送"},
     )
-    assert adjusted.status_code == 200
-    assert adjusted.json()["balance"] == 50
+    assert adjusted.status_code == 200, adjusted.text
+    assert adjusted.json()["points_balance"] == INITIAL_POINTS + 50
 
     detail = client.get(
         f"/api/v1/admin/users/{target['user']['id']}/credits",
         headers=headers(normal["token"]),
     )
     assert detail.status_code == 200
-    assert detail.json()["balance"] == 50
+    assert detail.json()["balance"] == INITIAL_POINTS + 50
+
+    wallet = client.get(
+        "/api/v1/admin/wallet",
+        headers=headers(normal["token"]),
+        params={"user_id": target["user"]["id"]},
+    )
+    assert wallet.status_code == 200
+    assert wallet.json()["ledger"][0]["amount_points"] == 50
+    assert wallet.json()["ledger"][0]["type"] == "recharge"
 
     ledger = client.get(
         "/api/v1/admin/ledger",
@@ -74,6 +85,15 @@ def test_admin_requires_role(client):
     )
     assert ledger.status_code == 200
     assert ledger.json()["ledger"][0]["amount"] == 50
+
+    listed = client.get("/api/v1/admin/users", headers=headers(normal["token"]))
+    assert listed.status_code == 200
+    target_row = next(
+        row for row in listed.json()["users"] if row["id"] == target["user"]["id"]
+    )
+    assert target_row["points_balance"] == INITIAL_POINTS + 50
+    assert target_row["usage_total_points"] == 0
+    assert target_row["usage_total_calls"] == 0
 
     custom_price = client.post(
         "/api/v1/admin/prices",
@@ -110,7 +130,7 @@ def test_prices_visible_to_user(client):
 def test_cancel_refunds_reserved(client):
     created = register(client)
     user_id = created["user"]["id"]
-    assert grant(user_id, 100) == 100
+    assert grant(user_id, 100) == INITIAL_POINTS + 100
 
     task_id = str(uuid.uuid4())
     with SessionLocal() as db:
@@ -126,7 +146,7 @@ def test_cancel_refunds_reserved(client):
         )
         db.commit()
     credits.reserve(user_id, 30, task_id)
-    assert balance_of(client, created["token"]) == 70
+    assert balance_of(client, created["token"]) == INITIAL_POINTS + 70
 
     cancelled = client.post(
         f"/api/v1/tasks/{task_id}/cancel", headers=headers(created["token"])
@@ -134,7 +154,7 @@ def test_cancel_refunds_reserved(client):
     assert cancelled.status_code == 200, cancelled.text
     assert cancelled.json()["status"] == "cancelled"
     assert cancelled.json()["refunded"] == 30
-    assert balance_of(client, created["token"]) == 100
+    assert balance_of(client, created["token"]) == INITIAL_POINTS + 100
 
     again = client.post(
         f"/api/v1/tasks/{task_id}/cancel", headers=headers(created["token"])

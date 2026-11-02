@@ -6,12 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..billing import credits
-from ..db import get_db
+from ..billing import credits, usage
+from ..config import settings
+from ..db import get_db, get_price
 from ..models import Task, TaskStatus, TaskType, User
 from ..orchestrator.outline import generate_outline
 from ..orchestrator.prompt import rebuild_prompt
-from ..providers import ProviderError, build_chat_provider
+from ..providers import ProviderError, build_chat_provider, newapi_admin
+from ..providers.newapi import start_usage_collection
 from ..security import get_current_user
 from ..tasks.queue import prepare_task
 
@@ -41,18 +43,41 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
     except credits.CreditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    actual = cost
     try:
+        api_key: str | None = None
+        if not settings.mock_providers:
+            newapi_admin.ensure_user_token(user, db)
+            api_key = user.newapi_token_key
+        sink = start_usage_collection()
         result = generate_outline(
             theme=body.theme,
             page_count=body.page_count,
             characters=body.characters,
             style=body.style,
-            chat=build_chat_provider(),
+            chat=(
+                build_chat_provider(api_key=api_key)
+                if api_key
+                else build_chat_provider()
+            ),
         )
-        credits.settle(user.id, task.id, cost)
+        _unit, unit_price = get_price(db, TaskType.OUTLINE)
+        actual, usage_entries = usage.resolve_usage(
+            sink,
+            task_type=TaskType.OUTLINE,
+            units=body.page_count,
+            unit_price=unit_price,
+            reserved=cost,
+        )
+        credits.settle(user.id, task.id, actual, usage=usage_entries)
     except (ProviderError, ValueError) as exc:
         _mark_failed(db, task, str(exc))
         raise HTTPException(status_code=502, detail=f"大纲生成失败：{exc}") from exc
+    except newapi_admin.NewAPIError as exc:
+        _mark_failed(db, task, "用户模型令牌初始化失败")
+        raise HTTPException(
+            status_code=502, detail=f"大纲生成失败：用户模型令牌初始化失败（{exc}）"
+        ) from exc
     except credits.CreditError as exc:
         _mark_failed(db, task, str(exc))
         raise HTTPException(status_code=402, detail=str(exc)) from exc
@@ -63,7 +88,7 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
     import json
 
     task.result_json = json.dumps(result, ensure_ascii=False)
-    task.settled = cost
+    task.settled = actual
     db.commit()
     return {
         "task_id": task.id,
@@ -72,7 +97,7 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
         "characters": result["characters"],
         "pages": result["pages"],
         "reserved": cost,
-        "settled": cost,
+        "settled": actual,
         "balance": credits.balance_of(user.id),
     }
 

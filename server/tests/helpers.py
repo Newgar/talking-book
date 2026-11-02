@@ -10,30 +10,42 @@ from sqlalchemy import select
 
 from app.billing import credits
 from app.db import SessionLocal
-from app.models import User
+from app.models import AiUsageLedger, User, WalletTxn
+
+INITIAL_POINTS = 1000
 
 
-def unique_email(prefix: str = "user") -> str:
-    return f"{prefix}-{uuid.uuid4().hex[:12]}@example.com"
+def unique_device_id(prefix: str = "test-device") -> str:
+    return f"{prefix}-{uuid.uuid4().hex}"
 
 
-def register(client, email: str | None = None, password: str = "secret123") -> dict:
-    email = email or unique_email()
+def register(
+    client,
+    device_id: str | None = None,
+    label: str | None = None,
+) -> dict:
+    device_id = device_id or unique_device_id()
     response = client.post(
-        "/api/v1/auth/register", json={"email": email, "password": password}
+        "/api/v1/device/register",
+        json={"device_id": device_id, "label": label},
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     data = response.json()
-    data["email"] = email
-    data["password"] = password
+    data["device_id"] = device_id
     return data
 
 
-def login(client, email: str, password: str, machine: str = "machine-a") -> dict:
-    return client.post(
-        "/api/v1/auth/login",
-        json={"email": email, "password": password, "machine_code": machine},
+def device_token(client, device_id: str):
+    return client.post("/api/v1/device/token", json={"device_id": device_id})
+
+
+def admin_login(client, username: str = "admin", password: str = "admin123") -> dict:
+    response = client.post(
+        "/api/v1/admin/login",
+        json={"username": username, "password": password},
     )
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def headers(token: str) -> dict[str, str]:
@@ -53,9 +65,9 @@ def grant(user_id: int, amount: int, reason: str = "测试充值") -> int:
 
 
 def balance_of(client, token: str) -> int:
-    response = client.get("/api/v1/me", headers=headers(token))
+    response = client.get("/api/v1/userinfo", headers=headers(token))
     assert response.status_code == 200, response.text
-    return response.json()["balance"]
+    return response.json()["points_balance"]
 
 
 def wait_task(client, token: str, task_id: str, timeout: float = 8.0) -> dict:
@@ -79,6 +91,24 @@ def ledger_rows(user_id: int):
             select(CreditLedger)
             .where(CreditLedger.user_id == user_id)
             .order_by(CreditLedger.id)
+        ).all()
+
+
+def wallet_rows(user_id: int):
+    with SessionLocal() as db:
+        return db.scalars(
+            select(WalletTxn)
+            .where(WalletTxn.user_id == user_id)
+            .order_by(WalletTxn.id)
+        ).all()
+
+
+def usage_rows(user_id: int):
+    with SessionLocal() as db:
+        return db.scalars(
+            select(AiUsageLedger)
+            .where(AiUsageLedger.user_id == user_id)
+            .order_by(AiUsageLedger.id)
         ).all()
 
 

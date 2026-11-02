@@ -1,69 +1,94 @@
-"""账号创建：空库首个注册用户自动成为管理员。"""
+"""账号：设备码自动开户与后台管理员种子。"""
 
 from __future__ import annotations
 
-from sqlalchemy import text
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from .db import SessionLocal, engine
-from .models import User, utcnow
+from .config import settings
+from .models import User, WalletTxn, utcnow
 from .security import hash_password
 
-BOOTSTRAP_FLAG = "bootstrap_admin"
+
+def admin_email() -> str:
+    return f"{settings.admin_username.strip() or 'admin'}@admin.local"
 
 
-class EmailAlreadyExists(Exception):
-    """邮箱已被注册。"""
-
-
-def create_user(email: str, password: str) -> User:
-    """在单个事务里判定角色并插入用户。
-
-    SQLite 使用 ``BEGIN IMMEDIATE`` 串行化写入；其他数据库锁定 ``system_flags``
-    中的引导标记行。并发注册时最多只有一个请求能观察到空用户表，
-    因此最多产生一个自动管理员。
-    """
-    password_hash = hash_password(password)
-    created_at = utcnow().isoformat(sep=" ")
-    with engine.connect() as conn:
-        if engine.dialect.name == "sqlite":
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
-        else:
-            conn.execute(
-                text("SELECT value FROM system_flags WHERE name = :name FOR UPDATE"),
-                {"name": BOOTSTRAP_FLAG},
-            )
-        user_count = int(
-            conn.execute(text("SELECT COUNT(*) FROM users")).scalar_one()
+def seed_admin(db: Session) -> User:
+    """首次启动种子管理员；账号密码以环境变量为准，库里只留占位账号。"""
+    email = admin_email()
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None:
+        user = User(
+            email=email,
+            password_hash=hash_password(settings.admin_password or "admin123"),
+            role="admin",
+            label="管理员",
+            points_balance=0,
+            balance=0,
+            is_disabled=False,
         )
-        role = "admin" if user_count == 0 else "user"
-        try:
-            inserted = conn.execute(
-                text(
-                    "INSERT INTO users "
-                    "(email, password_hash, role, balance, machine_hash, created_at) "
-                    "VALUES (:email, :password_hash, :role, 0, NULL, :created_at)"
-                ),
-                {
-                    "email": email,
-                    "password_hash": password_hash,
-                    "role": role,
-                    "created_at": created_at,
-                },
-            )
-        except IntegrityError as exc:
-            conn.rollback()
-            raise EmailAlreadyExists("该邮箱已注册") from exc
-        user_id = int(inserted.lastrowid)
-        if role == "admin":
-            conn.execute(
-                text("UPDATE system_flags SET value = :value WHERE name = :name"),
-                {"value": str(user_id), "name": BOOTSTRAP_FLAG},
-            )
-        conn.commit()
+        db.add(user)
+        db.flush()
+    elif user.role != "admin":
+        user.role = "admin"
+    return user
 
-    with SessionLocal() as db:
-        user = db.get(User, user_id)
-        if user is None:  # pragma: no cover - 插入成功后不应发生
-            raise RuntimeError("用户创建后读取失败")
-        return user
+
+def find_admin(db: Session) -> User | None:
+    return db.scalar(select(User).where(User.email == admin_email()))
+
+
+def _device_email(device_id: str) -> str:
+    # 老库 email/password_hash 可能仍是 NOT NULL，写入占位值保证兼容；不再用于登录。
+    return f"device-{device_id}@device.local"
+
+
+def get_or_create_device_user(
+    db: Session, device_id: str, label: str | None = None
+) -> tuple[User, bool]:
+    """按 device_id 幂等开户；首次创建赠送 INITIAL_POINTS。"""
+    existing = db.scalar(select(User).where(User.device_id == device_id))
+    if existing is not None:
+        if label and not existing.label:
+            existing.label = label[:100]
+            db.commit()
+            db.refresh(existing)
+        return existing, False
+
+    user = User(
+        email=_device_email(device_id),
+        password_hash="",
+        role="user",
+        device_id=device_id,
+        label=(label or "")[:100],
+        points_balance=max(0, settings.initial_points),
+        balance=max(0, settings.initial_points),
+        is_disabled=False,
+    )
+    db.add(user)
+    try:
+        db.flush()
+        if user.points_balance:
+            db.add(
+                WalletTxn(
+                    user_id=user.id,
+                    type="recharge",
+                    amount_points=user.points_balance,
+                    points_after=user.points_balance,
+                    note="设备首次注册赠送",
+                    ref_task_id=None,
+                    created_at=utcnow(),
+                )
+            )
+        db.commit()
+        db.refresh(user)
+        return user, True
+    except IntegrityError:
+        # 并发开户：另一个请求已插入同一 device_id，回退为幂等读取。
+        db.rollback()
+        user = db.scalar(select(User).where(User.device_id == device_id))
+        if user is None:
+            raise
+        return user, False

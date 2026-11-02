@@ -1,95 +1,153 @@
-"""注册、登录与机器绑定。"""
+"""设备码开户、管理员登录与 mock 模式不联网。"""
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+import json
 
-from sqlalchemy import func, select
-
-from app.accounts import create_user
-from app.db import SessionLocal
-from app.models import User
-from app.security import machine_hash
-from helpers import headers, login, register, unique_email
-
-
-def test_first_user_is_admin(client):
-    first = register(client)
-    assert first["user"]["role"] == "admin"
-    second = register(client)
-    assert second["user"]["role"] == "user"
-
-    me = client.get("/api/v1/me", headers=headers(first["token"]))
-    assert me.status_code == 200
-    assert me.json()["role"] == "admin"
-
-    admin_page = client.get("/api/v1/admin/users", headers=headers(first["token"]))
-    assert admin_page.status_code == 200
-    assert admin_page.json()["total"] == 2
+from app.providers import newapi_admin
+from helpers import (
+    INITIAL_POINTS,
+    admin_login,
+    device_token,
+    headers,
+    register,
+    unique_device_id,
+    wait_task,
+    wallet_rows,
+)
 
 
-def test_concurrent_registration_only_one_admin(client):
-    emails = [unique_email("race") for _ in range(8)]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        users = list(pool.map(lambda email: create_user(email, "secret123"), emails))
-
-    roles = [user.role for user in users]
-    assert roles.count("admin") == 1
-    assert roles.count("user") == 7
-
-    with SessionLocal() as db:
-        admin_count = db.scalar(
-            select(func.count()).select_from(User).where(User.role == "admin")
-        )
-    assert admin_count == 1
-
-
-def test_register_login(client):
-    created = register(client)
-    assert created["token"]
-    assert created["user"]["email"] == created["email"]
-
-    response = login(client, created["email"], created["password"], "machine-a")
+def test_device_register_creates_account_and_grants_points(client):
+    device_id = unique_device_id()
+    response = client.post(
+        "/api/v1/device/register",
+        json={"device_id": device_id, "label": "客厅平板"},
+    )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["user"]["id"] == created["user"]["id"]
+    assert body["created"] is True
     assert body["token"]
+    user = body["user"]
+    assert user["role"] == "user"
+    assert user["points_balance"] == INITIAL_POINTS
+    assert user["label"] == "客厅平板"
+    assert user["device_id_masked"] != device_id
+    assert device_id not in json.dumps(body, ensure_ascii=False)
 
-    me = client.get(
-        "/api/v1/me", headers={"Authorization": f"Bearer {body['token']}"}
+    rows = wallet_rows(user["id"])
+    assert len(rows) == 1
+    assert rows[0].type == "recharge"
+    assert rows[0].amount_points == INITIAL_POINTS
+
+    info = client.get("/api/v1/userinfo", headers=headers(body["token"]))
+    assert info.status_code == 200, info.text
+    assert info.json()["points_balance"] == INITIAL_POINTS
+    assert info.json()["usage"] == {
+        "today_points": 0,
+        "total_points": 0,
+        "today_calls": 0,
+        "total_calls": 0,
+    }
+
+
+def test_device_register_is_idempotent(client):
+    device_id = unique_device_id()
+    first = client.post("/api/v1/device/register", json={"device_id": device_id})
+    second = client.post(
+        "/api/v1/device/register",
+        json={"device_id": device_id, "label": "重复注册"},
     )
-    assert me.status_code == 200
-    assert me.json()["balance"] == 0
-
-
-def test_duplicate_email_rejected(client):
-    created = register(client)
-    response = client.post(
-        "/api/v1/auth/register",
-        json={"email": created["email"], "password": "secret123"},
-    )
-    assert response.status_code == 409
-    assert "已注册" in response.json()["detail"]
-
-
-def test_machine_binding(client):
-    created = register(client)
-    first = login(client, created["email"], created["password"], "machine-a")
     assert first.status_code == 200
-
-    second = login(client, created["email"], created["password"], "machine-b")
-    assert second.status_code == 409
-    detail = second.json()["detail"]
-    assert "设备" in detail or "机器" in detail
-    # 不得泄露机器哈希或原始机器码
-    assert machine_hash("machine-a") not in second.text
-    assert "machine-a" not in second.text
-
-    again = login(client, created["email"], created["password"], "machine-a")
-    assert again.status_code == 200
+    assert second.status_code == 200, second.text
+    assert second.json()["created"] is False
+    assert second.json()["user"]["id"] == first.json()["user"]["id"]
+    assert second.json()["user"]["points_balance"] == INITIAL_POINTS
+    assert len(wallet_rows(first.json()["user"]["id"])) == 1
 
 
-def test_wrong_password(client):
+def test_device_token_unknown_device_404(client):
+    response = device_token(client, unique_device_id("unknown"))
+    assert response.status_code == 404
+    assert "未注册" in response.json()["detail"]
+
+
+def test_device_token_returns_same_account(client):
     created = register(client)
-    response = login(client, created["email"], "wrong-password", "machine-a")
-    assert response.status_code == 401
+    response = device_token(client, created["device_id"])
+    assert response.status_code == 200, response.text
+    assert response.json()["user"]["id"] == created["user"]["id"]
+    assert response.json()["token"]
+
+
+def test_userinfo_fields(client):
+    created = register(client, label="测试设备")
+    token = created["token"]
+    info = client.get("/api/v1/userinfo", headers=headers(token)).json()
+
+    required = {
+        "id",
+        "nickname",
+        "role",
+        "device_id_masked",
+        "points_balance",
+        "newapi_token_id",
+        "created_at",
+        "usage",
+        "recent_usage",
+    }
+    assert required <= set(info)
+    assert info["id"] == created["user"]["id"]
+    assert info["nickname"] == "测试设备"
+    assert info["newapi_token_id"] is None
+    assert info["created_at"].endswith("Z")
+    assert info["recent_usage"] == []
+    assert info["device_id_masked"] not in (None, created["device_id"])
+
+
+def test_old_auth_endpoints_removed(client):
+    assert client.post("/api/v1/auth/register", json={}).status_code == 404
+    assert client.post("/api/v1/auth/login", json={}).status_code == 404
+
+
+def test_admin_login_and_permissions(client):
+    wrong = client.post(
+        "/api/v1/admin/login",
+        json={"username": "admin", "password": "wrong"},
+    )
+    assert wrong.status_code == 401
+    assert "密码" in wrong.json()["detail"]
+
+    admin = admin_login(client)
+    assert admin["user"]["role"] == "admin"
+    users = client.get("/api/v1/admin/users", headers=headers(admin["token"]))
+    assert users.status_code == 200
+    assert users.json()["total"] >= 1
+
+    normal = register(client)
+    denied = client.get("/api/v1/admin/users", headers=headers(normal["token"]))
+    assert denied.status_code == 403
+    assert "管理员" in denied.json()["detail"]
+
+    anonymous = client.get("/api/v1/admin/users")
+    assert anonymous.status_code == 401
+
+
+def test_mock_mode_never_calls_newapi(client, monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("mock 模式不应调用 new-api")
+
+    monkeypatch.setattr(newapi_admin.httpx, "Client", boom)
+
+    created = register(client)
+    auth = headers(created["token"])
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "image",
+            "payload": {"pages": [{"number": 1, "prompt": "一只小猫"}]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    finished = wait_task(client, created["token"], response.json()["task_id"])
+    assert finished["status"] == "done", finished

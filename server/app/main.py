@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import init_db
-from .routers import admin, auth, books, credits, me, tasks
+from .routers import admin, books, credits, device, me, tasks
 from .tasks import store
 from .tasks.queue import task_queue
 
@@ -63,12 +63,13 @@ app.add_middleware(
 )
 
 API_PREFIX = "/api/v1"
-app.include_router(auth.router, prefix=API_PREFIX)
+app.include_router(device.router, prefix=API_PREFIX)
 app.include_router(me.router, prefix=API_PREFIX)
 app.include_router(credits.router, prefix=API_PREFIX)
 app.include_router(books.router, prefix=API_PREFIX)
 app.include_router(tasks.router, prefix=API_PREFIX)
 app.include_router(admin.router, prefix=API_PREFIX)
+app.include_router(admin.protected, prefix=API_PREFIX)
 
 
 @app.get(f"{API_PREFIX}/health", tags=["health"])

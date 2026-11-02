@@ -8,7 +8,7 @@ from helpers import grant, headers, ledger_rows, register, wait_task
 def test_outline_mock(client):
     created = register(client)
     user_id = created["user"]["id"]
-    assert grant(user_id, 100) == 100
+    assert grant(user_id, 100) == 1100
 
     response = client.post(
         "/api/v1/books/outline",
@@ -26,7 +26,7 @@ def test_outline_mock(client):
     body = response.json()
     assert body["page_count"] == 5
     assert len(body["pages"]) == 5
-    assert body["balance"] == 75
+    assert body["balance"] == 1075
 
     required = {
         "number",
@@ -65,7 +65,7 @@ def test_outline_mock(client):
 def test_image_and_tts_tasks(client):
     created = register(client)
     user_id = created["user"]["id"]
-    assert grant(user_id, 100) == 100
+    assert grant(user_id, 100) == 1100
     auth = headers(created["token"])
 
     image_task = client.post(
@@ -118,13 +118,13 @@ def test_image_and_tts_tasks(client):
     kinds = [row["kind"] for row in ledger["ledger"]]
     assert kinds.count("reserve") == 2
     assert kinds.count("settle") == 2
-    assert ledger["balance"] == 100 - 20 - 16
+    assert ledger["balance"] == 1100 - 20 - 16
 
 
 def test_failed_task_refunds_in_full(client):
     created = register(client)
     user_id = created["user"]["id"]
-    assert grant(user_id, 100) == 100
+    assert grant(user_id, 100) == 1100
     auth = headers(created["token"])
 
     response = client.post(
@@ -140,7 +140,7 @@ def test_failed_task_refunds_in_full(client):
     assert finished["status"] == "failed", finished
     assert finished["error"]
     assert finished["settled"] == 0
-    assert client.get("/api/v1/me", headers=auth).json()["balance"] == 100
+    assert client.get("/api/v1/me", headers=auth).json()["balance"] == 1100
 
     kinds = [row.kind for row in ledger_rows(user_id)]
     assert kinds == ["adjust", "reserve", "refund"]
@@ -148,7 +148,7 @@ def test_failed_task_refunds_in_full(client):
 
 def test_asset_size_and_ownership(client):
     created = register(client)
-    assert grant(created["user"]["id"], 100) == 100
+    assert grant(created["user"]["id"], 100) == 1100
     auth = headers(created["token"])
     response = client.post(
         "/api/v1/tasks",
@@ -160,7 +160,7 @@ def test_asset_size_and_ownership(client):
     wait_task(client, created["token"], task_id)
 
     other = register(client)
-    assert grant(other["user"]["id"], 100) == 100
+    assert grant(other["user"]["id"], 100) == 1100
     stolen = client.get(
         f"/api/v1/tasks/{task_id}/assets/001.png", headers=headers(other["token"])
     )

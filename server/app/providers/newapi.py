@@ -1,20 +1,85 @@
 """new-api 兼容出口（OpenAI 风格）。
 
-模型密钥只从环境变量读取，代码和日志中不出现密钥。
+每个用户优先使用自己的 new-api 令牌（``api_key``），未传时回退服务端密钥。
+模型密钥只从数据库/环境变量读取，代码和日志中不出现密钥。
 """
 
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
+from typing import Any
 
 import httpx
 
 from ..config import settings
 from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider
 
+#: 当前任务收集到的上游调用快照，供结算阶段按 request_id 查真实用量。
+_usage_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "newapi_usage_sink", default=None
+)
 
-def _headers() -> dict[str, str]:
-    key = settings.newapi_key.strip()
+
+def start_usage_collection() -> list[dict[str, Any]]:
+    sink: list[dict[str, Any]] = []
+    _usage_sink.set(sink)
+    return sink
+
+
+def current_usage_collection() -> list[dict[str, Any]]:
+    return list(_usage_sink.get() or [])
+
+
+def _record_call(
+    response: httpx.Response,
+    *,
+    modality: str,
+    model: str,
+    qty: float,
+    payload: dict | None = None,
+) -> None:
+    sink = _usage_sink.get()
+    if sink is None:
+        return
+    headers = getattr(response, "headers", None) or {}
+    request_id = None
+    for name in (
+        "x-oneapi-request-id",
+        "x-request-id",
+        "request-id",
+    ):
+        value = headers.get(name) if hasattr(headers, "get") else None
+        if value:
+            request_id = str(value)
+            break
+    if request_id is None and isinstance(payload, dict):
+        value = payload.get("id")
+        if isinstance(value, str) and value:
+            request_id = value
+    prompt_tokens = 0
+    completion_tokens = 0
+    if isinstance(payload, dict) and isinstance(payload.get("usage"), dict):
+        usage = payload["usage"]
+        try:
+            prompt_tokens = int(usage.get("prompt_tokens") or 0)
+            completion_tokens = int(usage.get("completion_tokens") or 0)
+        except (TypeError, ValueError):
+            prompt_tokens = completion_tokens = 0
+    sink.append(
+        {
+            "modality": modality,
+            "model": model,
+            "qty": float(qty),
+            "request_id": request_id,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+        }
+    )
+
+
+def _headers(api_key: str | None = None) -> dict[str, str]:
+    key = (api_key or "").strip() or settings.newapi_key.strip()
     if not key:
         raise ProviderError("云端模型服务未配置访问密钥")
     return {"Authorization": f"Bearer {key}"}
@@ -24,11 +89,12 @@ def _base_url() -> str:
     return settings.newapi_base_url.rstrip("/")
 
 
-def _post(path: str, **kwargs) -> httpx.Response:
+def _post(path: str, *, api_key: str | None = None, **kwargs) -> httpx.Response:
     url = f"{_base_url()}{path}"
+    headers = _headers(api_key)
     try:
         with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
-            response = client.post(url, headers=_headers(), **kwargs)
+            response = client.post(url, headers=headers, **kwargs)
     except httpx.TimeoutException as exc:
         raise ProviderError("云端模型服务超时，请稍后重试") from exc
     except httpx.HTTPError as exc:
@@ -39,9 +105,13 @@ def _post(path: str, **kwargs) -> httpx.Response:
 
 
 class NewApiChatProvider(ChatProvider):
+    def __init__(self, api_key: str | None = None) -> None:
+        self.api_key = api_key
+
     def complete(self, messages: list[dict]) -> str:
         response = _post(
             "/v1/chat/completions",
+            api_key=self.api_key,
             json={
                 "model": settings.newapi_chat_model,
                 "messages": messages,
@@ -55,14 +125,33 @@ class NewApiChatProvider(ChatProvider):
             raise ProviderError("云端模型返回内容无法解析") from exc
         if not isinstance(content, str) or not content.strip():
             raise ProviderError("云端模型返回了空内容")
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        qty = 1.0
+        if isinstance(usage, dict):
+            qty = max(
+                1.0,
+                float(usage.get("prompt_tokens") or 0)
+                + float(usage.get("completion_tokens") or 0),
+            )
+        _record_call(
+            response,
+            modality="text",
+            model=settings.newapi_chat_model,
+            qty=qty,
+            payload=payload,
+        )
         return content
 
 
 class NewApiImageProvider(ImageProvider):
+    def __init__(self, api_key: str | None = None) -> None:
+        self.api_key = api_key
+
     def edit(self, image: bytes, prompt: str, size: str = "1024x1024") -> bytes:
         if image:
             response = _post(
                 "/v1/images/edits",
+                api_key=self.api_key,
                 data={
                     "model": settings.newapi_image_model,
                     "prompt": prompt,
@@ -74,6 +163,7 @@ class NewApiImageProvider(ImageProvider):
             # 没有参考图时走文生图：部分渠道不接受 edits 的空白画布
             response = _post(
                 "/v1/images/generations",
+                api_key=self.api_key,
                 json={
                     "model": settings.newapi_image_model,
                     "prompt": prompt,
@@ -81,7 +171,14 @@ class NewApiImageProvider(ImageProvider):
                     "n": 1,
                 },
             )
-        return _decode_image(response)
+        data = _decode_image(response)
+        _record_call(
+            response,
+            modality="image",
+            model=settings.newapi_image_model,
+            qty=1.0,
+        )
+        return data
 
 
 def _decode_image(response: httpx.Response) -> bytes:
@@ -108,9 +205,13 @@ def _decode_image(response: httpx.Response) -> bytes:
 
 
 class NewApiTtsProvider(TtsProvider):
+    def __init__(self, api_key: str | None = None) -> None:
+        self.api_key = api_key
+
     def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
         response = _post(
             "/v1/audio/speech",
+            api_key=self.api_key,
             json={
                 "model": settings.newapi_tts_model,
                 "input": text,
@@ -120,4 +221,10 @@ class NewApiTtsProvider(TtsProvider):
         )
         if not response.content:
             raise ProviderError("语音服务返回了空音频")
+        _record_call(
+            response,
+            modality="tts",
+            model=settings.newapi_tts_model,
+            qty=float(len(text)),
+        )
         return response.content

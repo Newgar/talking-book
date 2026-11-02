@@ -17,6 +17,16 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -32,10 +42,17 @@ class Settings:
     mock_providers: bool = True
     newapi_base_url: str = "https://newapi.local"
     newapi_key: str = ""
+    newapi_admin_token: str = ""
     newapi_chat_model: str = "gpt-4o-mini"
     newapi_image_model: str = "gpt-image-1"
     newapi_tts_model: str = "tts-1"
     newapi_timeout_seconds: float = 120.0
+    newapi_quota_per_unit: float = 500000.0
+    newapi_price_per_unit: float = 1.0
+    points_per_yuan: int = 100
+    initial_points: int = 1000
+    admin_username: str = "admin"
+    admin_password: str = "admin123"
     asset_ttl_hours: int = 24
     asset_dir: Path = Path("data/tmp")
     machine_salt: str = "dev-machine-salt-change-me"
@@ -50,10 +67,17 @@ def load_settings() -> Settings:
         mock_providers=_env_bool("MOCK_PROVIDERS", True),
         newapi_base_url=os.getenv("NEWAPI_BASE_URL", "https://newapi.local"),
         newapi_key=os.getenv("NEWAPI_KEY", ""),
+        newapi_admin_token=os.getenv("NEWAPI_ADMIN_TOKEN", ""),
         newapi_chat_model=os.getenv("NEWAPI_CHAT_MODEL", "gpt-4o-mini"),
         newapi_image_model=os.getenv("NEWAPI_IMAGE_MODEL", "gpt-image-1"),
         newapi_tts_model=os.getenv("NEWAPI_TTS_MODEL", "tts-1"),
         newapi_timeout_seconds=float(_env_int("NEWAPI_TIMEOUT_SECONDS", 120)),
+        newapi_quota_per_unit=_env_float("NEWAPI_QUOTA_PER_UNIT", 500000.0),
+        newapi_price_per_unit=_env_float("NEWAPI_PRICE_PER_UNIT", 1.0),
+        points_per_yuan=_env_int("POINTS_PER_YUAN", 100),
+        initial_points=_env_int("INITIAL_POINTS", 1000),
+        admin_username=os.getenv("ADMIN_USERNAME", "admin"),
+        admin_password=os.getenv("ADMIN_PASSWORD", "admin123"),
         asset_ttl_hours=_env_int("ASSET_TTL_HOURS", 24),
         asset_dir=Path(os.getenv("ASSET_DIR", "data/tmp")),
         machine_salt=os.getenv("MACHINE_SALT", "dev-machine-salt-change-me"),

@@ -22,6 +22,12 @@ os.environ["MOCK_PROVIDERS"] = "1"
 os.environ["ASSET_TTL_HOURS"] = "24"
 os.environ["CLEANUP_INTERVAL_SECONDS"] = "3600"
 os.environ["NEWAPI_KEY"] = ""
+os.environ["NEWAPI_ADMIN_TOKEN"] = ""
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "admin123"
+os.environ["INITIAL_POINTS"] = "1000"
+os.environ["POINTS_PER_YUAN"] = "100"
+os.environ["NEWAPI_QUOTA_PER_UNIT"] = "500000"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -32,7 +38,7 @@ from app.main import app  # noqa: E402
 
 @pytest.fixture()
 def client():
-    """每个用例使用全新空库，保证“首个注册用户”语义可独立验证。"""
+    """每个用例使用全新空库，保证设备开户与管理员种子可独立验证。"""
     engine.dispose()
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{_DB_PATH}{suffix}").unlink(missing_ok=True)
