@@ -42,6 +42,9 @@ def estimate_units(task_type: str, payload: dict) -> int:
         except (TypeError, ValueError):
             return 1
     if task_type == TaskType.TTS:
+        items = payload.get("items")
+        if isinstance(items, list) and items:
+            return len(items)
         texts = payload.get("texts")
         if isinstance(texts, list) and texts:
             return len(texts)
@@ -119,6 +122,7 @@ def _run_images(db: Session, task: Task, payload: dict) -> dict:
     pages = payload.get("pages")
     if not isinstance(pages, list) or not pages:
         pages = [{"number": 1, "prompt": payload.get("prompt") or ""}]
+    default_size = str(payload.get("size") or "1024x1024")
     assets: list[dict] = []
     total = len(pages)
     for index, page in enumerate(pages):
@@ -129,7 +133,7 @@ def _run_images(db: Session, task: Task, payload: dict) -> dict:
         if not prompt.strip():
             raise ProviderError(f"第 {index + 1} 页缺少图片提示词")
         number = int(page.get("number") or index + 1)
-        data = provider.edit(b"", prompt, str(page.get("size") or "1024x1024"))
+        data = provider.edit(b"", prompt, str(page.get("size") or default_size))
         name = f"{number:03d}.png"
         store.write_asset(task.id, name, data)
         assets.append(_asset_public(name, len(data), "image/png"))
@@ -137,23 +141,54 @@ def _run_images(db: Session, task: Task, payload: dict) -> dict:
     return {"assets": assets, "pages": total}
 
 
-def _run_tts(db: Session, task: Task, payload: dict) -> dict:
-    provider = build_tts_provider()
+def _tts_jobs(payload: dict) -> list[tuple[int, str, str | None]]:
+    """把 tts 载荷归一化为 [(页码, 文本, 音色)]。
+
+    新格式 ``items`` 支持逐页页码与角色音色；旧格式 ``texts`` 按顺序从 1 编号。
+    """
+    voice_ref = payload.get("voice_ref")
+    default_voice = str(voice_ref) if voice_ref else None
+    items = payload.get("items")
+    if isinstance(items, list) and items:
+        jobs: list[tuple[int, str, str | None]] = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise ProviderError(f"第 {index + 1} 项语音参数格式错误")
+            text = str(item.get("text") or "")
+            raw_number = item.get("number")
+            if raw_number in (None, ""):
+                number = index + 1
+            else:
+                try:
+                    number = int(raw_number)
+                except (TypeError, ValueError) as exc:
+                    raise ProviderError(f"第 {index + 1} 项的页码无效") from exc
+                if number < 1:
+                    raise ProviderError(f"第 {index + 1} 项的页码必须从 1 开始")
+            voice = item.get("voice")
+            jobs.append((number, text, str(voice) if voice else default_voice))
+        return jobs
+
     texts = payload.get("texts")
     if not isinstance(texts, list) or not texts:
         texts = [str(payload.get("text") or "")]
-    if not any(str(text).strip() for text in texts):
+    return [(index + 1, str(text), default_voice) for index, text in enumerate(texts)]
+
+
+def _run_tts(db: Session, task: Task, payload: dict) -> dict:
+    provider = build_tts_provider()
+    jobs = _tts_jobs(payload)
+    if not any(text.strip() for _number, text, _voice in jobs):
         raise ProviderError("缺少需要合成的文本")
     assets: list[dict] = []
-    total = len(texts)
-    voice_ref = payload.get("voice_ref")
-    for index, text in enumerate(texts):
+    total = len(jobs)
+    for index, (number, text, voice) in enumerate(jobs):
         if _cancelled(db, task.id):
             return {"assets": assets, "cancelled": True}
-        if not str(text).strip():
+        if not text.strip():
             raise ProviderError(f"第 {index + 1} 段文本为空")
-        data = provider.synthesize(str(text), voice_ref)
-        name = f"{index + 1:03d}.wav"
+        data = provider.synthesize(text, voice)
+        name = f"{number:03d}.wav"
         store.write_asset(task.id, name, data)
         assets.append(_asset_public(name, len(data), "audio/wav"))
         _set_progress(db, task, 10 + int(80 * (index + 1) / total))
