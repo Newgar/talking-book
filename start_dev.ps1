@@ -93,8 +93,10 @@ $services = @{}
 $services.server = Start-PyWindow 'server' (Join-Path $Root 'scripts\run_server.ps1') @('-Port', "$ServerPort")
 $services.winpy = Start-PyWindow 'winpy' (Join-Path $Root 'scripts\run_winpy.ps1') @('-Port', "$WinPyPort", '-ServerPort', "$ServerPort")
 
+# VITE_API_BASE 由 admin_web\.env.development 提供（/api/v1），这里不要覆盖，
+# 否则 Vite 代理的键会变成整条 URL，导致代理失效。
 $services.admin = Start-Service 'admin' (Join-Path $Root 'admin_web') @(
-    "VITE_API_BASE=http://127.0.0.1:$ServerPort/api/v1"
+    "API_PROXY_TARGET=http://127.0.0.1:$ServerPort"
 ) "npm run dev -- --host 127.0.0.1 --port $AdminPort --strictPort"
 
 $electron = Join-Path $Root 'win_app\node_modules\electron\dist\electron.exe'
