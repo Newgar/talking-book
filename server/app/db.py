@@ -112,8 +112,18 @@ def migrate_sqlite() -> None:
 
 def seed_defaults() -> None:
     from .accounts import seed_admin
-    from .models import Price, SystemFlag, TemplateMeta
+    from .models import ArtStyle, Price, SystemFlag, TemplateMeta
 
+    default_styles = [
+        ("3d", "3D", "3D cartoon character, soft shading, clean render", 0),
+        (
+            "modern",
+            "现代",
+            "modern flat illustration, clean shapes, subtle gradients",
+            1,
+        ),
+        ("flat", "平面", "flat 2D vector illustration, bold outlines, solid colors", 2),
+    ]
     default_prices = {
         "outline": ("page", 5),
         "image": ("page", 10),
@@ -121,6 +131,17 @@ def seed_defaults() -> None:
         "prompt": ("call", 2),
     }
     with SessionLocal() as db:
+        for style_id, name, prompt, sort in default_styles:
+            if db.get(ArtStyle, style_id) is None:
+                db.add(
+                    ArtStyle(
+                        id=style_id,
+                        name=name,
+                        prompt=prompt,
+                        active=True,
+                        sort=sort,
+                    )
+                )
         existing = {p.kind for p in db.scalars(select(Price)).all()}
         for kind, (unit, unit_price) in default_prices.items():
             if kind not in existing:

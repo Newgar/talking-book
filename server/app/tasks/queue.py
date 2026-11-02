@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 from typing import Any
@@ -28,6 +30,47 @@ from . import store
 logger = logging.getLogger("diandushu.tasks")
 
 DEFAULT_PAGE_COUNT = 4
+MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+def _decode_ref_image(raw: object, index: int) -> bytes:
+    """解析可选的参考图 Base64；返回 b"" 表示走文生图。
+
+    兼容 ``data:image/png;base64,...`` 前缀，解码后限制 10MB。
+    """
+    if raw is None:
+        return b""
+    if not isinstance(raw, str):
+        raise ProviderError(f"第 {index + 1} 页参考图必须为 Base64 字符串")
+    text = raw.strip()
+    if not text:
+        return b""
+
+    if text[:5].lower() == "data:":
+        header, separator, payload = text.partition(",")
+        if not separator or "base64" not in header.lower():
+            raise ProviderError(
+                f"第 {index + 1} 页参考图 data URL 格式错误，仅支持 Base64 编码"
+            )
+        text = payload.strip()
+
+    compact = "".join(text.split())
+    if not compact:
+        raise ProviderError(f"第 {index + 1} 页参考图 Base64 内容为空")
+    # 先按长度粗筛，避免超限数据被完整解码占用内存。
+    if len(compact) > MAX_REF_IMAGE_BYTES * 4 // 3 + 8:
+        raise ProviderError(f"第 {index + 1} 页参考图超过 10MB 限制")
+    try:
+        data = base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ProviderError(
+            f"第 {index + 1} 页参考图 Base64 解码失败，请检查图片数据"
+        ) from exc
+    if len(data) > MAX_REF_IMAGE_BYTES:
+        raise ProviderError(f"第 {index + 1} 页参考图超过 10MB 限制")
+    if not data:
+        raise ProviderError(f"第 {index + 1} 页参考图解码后为空")
+    return data
 
 
 def estimate_units(task_type: str, payload: dict) -> int:
@@ -144,7 +187,10 @@ def _run_images(
         if not prompt.strip():
             raise ProviderError(f"第 {index + 1} 页缺少图片提示词")
         number = int(page.get("number") or index + 1)
-        data = provider.edit(b"", prompt, str(page.get("size") or default_size))
+        ref_image = _decode_ref_image(page.get("ref_image_b64"), index)
+        data = provider.edit(
+            ref_image, prompt, str(page.get("size") or default_size)
+        )
         name = f"{number:03d}.png"
         store.write_asset(task.id, name, data)
         assets.append(_asset_public(name, len(data), "image/png"))

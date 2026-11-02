@@ -160,6 +160,18 @@ class TemplateMeta(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
+class ArtStyle(Base):
+    """绘本书画风字典：公共接口只暴露 active 项。"""
+
+    __tablename__ = "art_styles"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    sort: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
 class TaskType:
     OUTLINE = "outline"
     IMAGE = "image"

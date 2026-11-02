@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import re
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from ..config import settings
 from ..db import get_db
 from ..models import (
     AiUsageLedger,
+    ArtStyle,
     CreditLedger,
     Price,
     TemplateMeta,
@@ -78,6 +80,94 @@ class TemplateIn(BaseModel):
     sha256: str = Field(default="", max_length=64)
     kind: str = Field(default="book", max_length=20)
     active: bool = True
+
+
+_STYLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class StyleIn(BaseModel):
+    """画风 upsert 参数；所有校验错误统一为中文 422 提示。"""
+
+    id: str | None = None
+    name: str = ""
+    prompt: str = ""
+    active: bool = True
+    sort: int = 0
+
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_fields(cls, values):
+        if not isinstance(values, dict):
+            raise ValueError("参数格式错误")
+
+        raw_name = values.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("画风名称不能为空")
+        name = raw_name.strip()
+        if len(name) > 100:
+            raise ValueError("画风名称不能超过 100 个字符")
+
+        raw_prompt = values.get("prompt")
+        if not isinstance(raw_prompt, str) or not raw_prompt.strip():
+            raise ValueError("画风提示词不能为空")
+        prompt = raw_prompt.strip()
+        if len(prompt) > 4000:
+            raise ValueError("画风提示词不能超过 4000 个字符")
+
+        raw_id = values.get("id")
+        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+            style_id = None
+        elif not isinstance(raw_id, str):
+            raise ValueError("画风编号必须为字符串")
+        else:
+            style_id = raw_id.strip().lower()
+            if not _STYLE_ID_RE.match(style_id):
+                raise ValueError(
+                    "画风编号只能包含小写字母、数字、下划线和连字符，且以字母或数字开头"
+                )
+
+        raw_active = values.get("active", True)
+        if not isinstance(raw_active, bool):
+            raise ValueError("active 必须为布尔值")
+
+        raw_sort = values.get("sort", 0)
+        if isinstance(raw_sort, bool):
+            raise ValueError("排序值必须为整数")
+        if isinstance(raw_sort, float) and not raw_sort.is_integer():
+            raise ValueError("排序值必须为整数")
+        try:
+            sort_value = int(raw_sort)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("排序值必须为整数") from exc
+        if sort_value < 0:
+            raise ValueError("排序值不能小于 0")
+
+        return {
+            **values,
+            "id": style_id,
+            "name": name,
+            "prompt": prompt,
+            "active": raw_active,
+            "sort": sort_value,
+        }
+
+
+def _style_slug(name: str) -> str:
+    """由名称生成稳定 slug；中文名没有 ASCII 时回退为哈希后缀。"""
+    text = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    if not text:
+        text = f"style-{hashlib.sha1(name.strip().encode('utf-8')).hexdigest()[:8]}"
+    return text[:64].strip("-")
+
+
+def _style_public(style: ArtStyle) -> dict:
+    return {
+        "id": style.id,
+        "name": style.name,
+        "prompt": style.prompt,
+        "active": style.active,
+        "sort": style.sort,
+    }
 
 
 def _parse_dt(raw: str | None, *, end: bool = False) -> datetime | None:
@@ -456,6 +546,58 @@ def upsert_template(body: TemplateIn, db: Session = Depends(get_db)) -> dict:
         "sha256": body.sha256,
         "kind": body.kind,
         "active": body.active,
+    }
+
+
+@protected.get("/styles")
+def list_styles(db: Session = Depends(get_db)) -> dict:
+    rows = db.scalars(
+        select(ArtStyle).order_by(ArtStyle.sort, ArtStyle.id)
+    ).all()
+    return {"styles": [_style_public(row) for row in rows]}
+
+
+@protected.post("/styles")
+def upsert_style(body: StyleIn, db: Session = Depends(get_db)) -> dict:
+    style_id = body.id or _style_slug(body.name)
+    style = db.get(ArtStyle, style_id)
+    if style is None:
+        style = ArtStyle(
+            id=style_id,
+            name=body.name,
+            prompt=body.prompt,
+            active=body.active,
+            sort=body.sort,
+        )
+        db.add(style)
+    else:
+        style.name = body.name
+        style.prompt = body.prompt
+        style.active = body.active
+        style.sort = body.sort
+    db.commit()
+    db.refresh(style)
+    return _style_public(style)
+
+
+@protected.delete("/styles/{style_id}")
+def delete_style(style_id: str, db: Session = Depends(get_db)) -> dict:
+    """软删除：置为停用，保留历史任务引用。
+
+    已在任务载荷或历史大纲中使用的画风不会被物理删除，避免旧数据失去名称。
+    """
+    if not _STYLE_ID_RE.match(style_id or ""):
+        raise HTTPException(status_code=400, detail="画风编号不合法")
+    style = db.get(ArtStyle, style_id)
+    if style is None:
+        raise HTTPException(status_code=404, detail="画风不存在")
+    style.active = False
+    db.commit()
+    return {
+        "id": style.id,
+        "active": style.active,
+        "deleted": False,
+        "message": "已停用该画风（保留历史引用），公共列表不再展示",
     }
 
 

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import init_db
-from .routers import admin, books, credits, device, me, tasks
+from .routers import admin, books, credits, device, me, styles, tasks
 from .tasks import store
 from .tasks.queue import task_queue
 
@@ -67,6 +67,7 @@ app.include_router(device.router, prefix=API_PREFIX)
 app.include_router(me.router, prefix=API_PREFIX)
 app.include_router(credits.router, prefix=API_PREFIX)
 app.include_router(books.router, prefix=API_PREFIX)
+app.include_router(styles.router, prefix=API_PREFIX)
 app.include_router(tasks.router, prefix=API_PREFIX)
 app.include_router(admin.router, prefix=API_PREFIX)
 app.include_router(admin.protected, prefix=API_PREFIX)
