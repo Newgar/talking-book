@@ -21,6 +21,11 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(__dirname, 'src/renderer'),
+    server: {
+      host: '127.0.0.1',
+      port: 5175,
+      strictPort: true
+    },
     build: {
       rollupOptions: {
         input: resolve(__dirname, 'src/renderer/index.html')
