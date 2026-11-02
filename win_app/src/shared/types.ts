@@ -120,8 +120,74 @@ export interface AppSettings {
   concurrency: number
   default_template: string
   data_dir: string
-  cloud_logged_in: boolean
-  session_user: Record<string, unknown> | null
+  /** 脱敏后的硬件码，本地账户按它自动开户。 */
+  device_id_masked?: string
+  /** 本机是否已绑定云端账户。 */
+  registered?: boolean
+  /** 云端返回的积分余额；云端不可达时可能缺失。 */
+  points_balance?: number | null
+}
+
+/** 云端用量统计，对应 win_py `GET /account` 的 `usage` 字段。 */
+export interface AccountUsageSummary {
+  today_points?: number
+  total_points?: number
+  today_calls?: number
+  total_calls?: number
+}
+
+/** 单条 AI 用量记录（`recent_usage` / `GET /account/usage`）。 */
+export interface AccountUsageItem {
+  id?: number
+  modality?: string
+  model?: string
+  qty?: number
+  points?: number
+  points_after?: number | null
+  created_at?: string
+}
+
+/** 本机账户信息，对应 win_py `GET /account`。 */
+export interface AccountInfo {
+  id: number | string | null
+  nickname: string
+  points_balance: number | null
+  device_id_masked: string
+  usage: AccountUsageSummary
+  recent_usage: AccountUsageItem[]
+}
+
+/** `GET /account/usage` 的分页结果。 */
+export interface AccountUsagePage {
+  total: number
+  items: AccountUsageItem[]
+}
+
+/** 钱包流水条目（`GET /account/ledger`）。 */
+export interface WalletLedgerItem {
+  id?: number
+  type?: string
+  amount_points?: number
+  points_after?: number | null
+  note?: string | null
+  ref_task_id?: string | null
+  created_at?: string
+}
+
+/** `GET /account/ledger` 的分页结果。 */
+export interface AccountLedgerPage {
+  total: number
+  points_balance: number | null
+  items: WalletLedgerItem[]
+}
+
+/** `POST /account/refresh` 的返回。 */
+export interface AccountRefreshResult {
+  ok?: boolean
+  registered: boolean
+  device_id_masked?: string
+  points_balance?: number | null
+  error?: string
 }
 
 export interface ExportResult {

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import type { Book, BookCharacter, BookPage } from '../../shared/types'
-import { generationApi, localAssetUrl, projectsApi, toChineseError } from '../api/local'
+import {
+  ACCOUNT_UNBOUND_MESSAGE,
+  generationApi,
+  localAssetUrl,
+  projectsApi,
+  settingsApi,
+  toChineseError,
+  toGenerationError
+} from '../api/local'
 import { Badge, ErrorBanner, Loading, NoticeBanner, PageHeader } from '../components/ui'
 import { stateLabel, stateTone, summarizePages } from '../lib/project'
 import { jobPageCount, jobProgressPercent, pollJob } from '../lib/pollJob'
@@ -38,7 +46,8 @@ function PageCard({
   characters,
   onSaved,
   onRefresh,
-  batchBusy = false
+  batchBusy = false,
+  registered = null
 }: {
   projectId: string
   page: BookPage
@@ -46,6 +55,7 @@ function PageCard({
   onSaved: (page: BookPage) => void
   onRefresh: () => Promise<void>
   batchBusy?: boolean
+  registered?: boolean | null
 }) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(page))
   const [saving, setSaving] = useState(false)
@@ -109,6 +119,12 @@ function PageCard({
 
   async function regenerate() {
     if (jobProgress !== null) return
+    if (registered === false) {
+      setSaved(false)
+      setNotice('')
+      setError(ACCOUNT_UNBOUND_MESSAGE)
+      return
+    }
     const controller = new AbortController()
     jobAbort.current = controller
     setSaved(false)
@@ -140,7 +156,7 @@ function PageCard({
       if (controller.signal.aborted) return
       setJobProgress(null)
       setJobMessage('')
-      setError(toChineseError(jobError))
+      setError(toGenerationError(jobError))
     } finally {
       if (jobAbort.current === controller) {
         jobAbort.current = null
@@ -288,6 +304,7 @@ export function Editor() {
   const [exportMessage, setExportMessage] = useState('')
   const [batchJob, setBatchJob] = useState<BatchJobState | null>(null)
   const [jobNotice, setJobNotice] = useState('')
+  const [registered, setRegistered] = useState<boolean | null>(null)
   const batchAbort = useRef<AbortController | null>(null)
 
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
@@ -298,14 +315,24 @@ export function Editor() {
     }
     if (!options.silent) setLoading(true)
     setError('')
-    try {
-      setBook(await projectsApi.get(id))
-    } catch (loadError) {
-      setBook(null)
-      setError(toChineseError(loadError))
-    } finally {
-      if (!options.silent) setLoading(false)
+    const [bookResult, settingsResult] = await Promise.allSettled([
+      projectsApi.get(id),
+      settingsApi.get()
+    ])
+
+    if (settingsResult.status === 'fulfilled') {
+      setRegistered(settingsResult.value.registered !== false)
+    } else {
+      setRegistered(null)
     }
+
+    if (bookResult.status === 'fulfilled') {
+      setBook(bookResult.value)
+    } else {
+      setBook(null)
+      setError(toChineseError(bookResult.reason))
+    }
+    if (!options.silent) setLoading(false)
   }, [id])
 
   useEffect(() => {
@@ -345,6 +372,11 @@ export function Editor() {
 
   async function runBatch(kind: BatchKind) {
     if (!book || batchJob) return
+    if (registered === false) {
+      setActionError(ACCOUNT_UNBOUND_MESSAGE)
+      setJobNotice('')
+      return
+    }
     const controller = new AbortController()
     batchAbort.current = controller
     const label = kind === 'images' ? '整本生图' : '整本配音'
@@ -381,7 +413,7 @@ export function Editor() {
     } catch (jobError) {
       if (controller.signal.aborted) return
       setBatchJob(null)
-      setActionError(toChineseError(jobError))
+      setActionError(toGenerationError(jobError))
     } finally {
       if (batchAbort.current === controller) {
         batchAbort.current = null
@@ -458,6 +490,15 @@ export function Editor() {
         }
       />
 
+      {registered === false ? (
+        <div className="banner banner-notice" role="status">
+          <span>{ACCOUNT_UNBOUND_MESSAGE}</span>
+          <Link to="/account" className="button button-small">
+            前往账户页
+          </Link>
+        </div>
+      ) : null}
+
       <div className="stats-row">
         <div className="stat">
           <strong>{stats.pages}</strong>
@@ -504,6 +545,7 @@ export function Editor() {
             onSaved={handleSaved}
             onRefresh={() => load({ silent: true })}
             batchBusy={batchJob !== null}
+            registered={registered}
           />
         ))}
       </div>

@@ -1,4 +1,9 @@
 import type {
+  AccountInfo,
+  AccountLedgerPage,
+  AccountRefreshResult,
+  AccountUsageItem,
+  AccountUsagePage,
   ApiBridge,
   AppSettings,
   Book,
@@ -13,7 +18,8 @@ import type {
   ProjectCreatePayload,
   ProjectSummary,
   TaskProgress,
-  TemplateInfo
+  TemplateInfo,
+  WalletLedgerItem
 } from '../../shared/types'
 
 const DEFAULT_LOCAL_BASE_URL = 'http://127.0.0.1:8765'
@@ -243,13 +249,116 @@ export const templatesApi = {
 export const settingsApi = {
   get: () => local.get<AppSettings>('/settings'),
   update: (patch: Partial<Pick<AppSettings, 'cloud_base_url' | 'concurrency' | 'default_template'>>) =>
-    local.put<AppSettings>('/settings', patch),
-  cloudLogin: (email: string, password: string, machineCode?: string) =>
-    local.post<{ token: string; user: Record<string, unknown> }>('/cloud/login', {
-      email,
-      password,
-      machine_code: machineCode ?? null
-    })
+    local.put<AppSettings>('/settings', patch)
+}
+
+function toNumber(value: unknown, fallback = 0): number {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : fallback
+}
+
+function normalizeUsageItem(raw: unknown): AccountUsageItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  return {
+    id: typeof item.id === 'number' ? item.id : undefined,
+    modality: typeof item.modality === 'string' ? item.modality : '',
+    model: typeof item.model === 'string' ? item.model : '',
+    qty: item.qty === undefined ? undefined : toNumber(item.qty),
+    points: toNumber(item.points),
+    points_after: typeof item.points_after === 'number' ? item.points_after : null,
+    created_at: typeof item.created_at === 'string' ? item.created_at : ''
+  }
+}
+
+function normalizeUsageList(raw: unknown): AccountUsageItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map(normalizeUsageItem)
+    .filter((item): item is AccountUsageItem => item !== null)
+}
+
+function normalizeLedgerItem(raw: unknown): WalletLedgerItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  return {
+    id: typeof item.id === 'number' ? item.id : undefined,
+    type: typeof item.type === 'string' ? item.type : '',
+    amount_points: toNumber(item.amount_points),
+    points_after: typeof item.points_after === 'number' ? item.points_after : null,
+    note: typeof item.note === 'string' ? item.note : null,
+    ref_task_id: typeof item.ref_task_id === 'string' ? item.ref_task_id : null,
+    created_at: typeof item.created_at === 'string' ? item.created_at : ''
+  }
+}
+
+type RawPage = Record<string, unknown> | null
+
+function usageItems(raw: RawPage): unknown {
+  return raw?.items ?? raw?.usage
+}
+
+function ledgerItems(raw: RawPage): unknown {
+  return raw?.items ?? raw?.ledger
+}
+
+/** 本机账户：硬件码自动开户后由 win_py 代理云端信息。 */
+export const accountApi = {
+  get: async (): Promise<AccountInfo> => {
+    const raw = await local.get<Record<string, unknown>>('/account')
+    const usage = (raw?.usage && typeof raw.usage === 'object' ? raw.usage : {}) as Record<
+      string,
+      unknown
+    >
+    const balance = raw?.points_balance
+    return {
+      id: typeof raw?.id === 'number' || typeof raw?.id === 'string' ? raw.id : null,
+      nickname: typeof raw?.nickname === 'string' ? raw.nickname : '',
+      points_balance: balance === null || balance === undefined ? null : toNumber(balance),
+      device_id_masked: typeof raw?.device_id_masked === 'string' ? raw.device_id_masked : '',
+      usage: {
+        today_points: toNumber(usage.today_points),
+        total_points: toNumber(usage.total_points),
+        today_calls: toNumber(usage.today_calls),
+        total_calls: toNumber(usage.total_calls)
+      },
+      recent_usage: normalizeUsageList(raw?.recent_usage)
+    }
+  },
+  usage: async (limit = 50, offset = 0): Promise<AccountUsagePage> => {
+    const raw = await local.get<RawPage>(
+      `/account/usage?limit=${Math.max(1, limit)}&offset=${Math.max(0, offset)}`
+    )
+    return { total: toNumber(raw?.total), items: normalizeUsageList(usageItems(raw)) }
+  },
+  ledger: async (limit = 50): Promise<AccountLedgerPage> => {
+    const raw = await local.get<RawPage>(`/account/ledger?limit=${Math.max(1, limit)}`)
+    const balance = raw?.points_balance ?? raw?.balance
+    const rows = ledgerItems(raw)
+    return {
+      total: toNumber(raw?.total),
+      points_balance: balance === null || balance === undefined ? null : toNumber(balance),
+      items: (Array.isArray(rows) ? rows : [])
+        .map(normalizeLedgerItem)
+        .filter((item): item is WalletLedgerItem => item !== null)
+    }
+  },
+  refresh: async (): Promise<AccountRefreshResult> => {
+    const raw = await local.post<Record<string, unknown>>('/account/refresh')
+    const error = typeof raw?.error === 'string' ? raw.error.trim() : ''
+    if (raw?.ok === false && error) {
+      throw new LocalApiError(error, 502)
+    }
+    return {
+      ok: raw?.ok !== false,
+      registered: Boolean(raw?.registered),
+      device_id_masked: typeof raw?.device_id_masked === 'string' ? raw.device_id_masked : '',
+      points_balance:
+        raw?.points_balance === null || raw?.points_balance === undefined
+          ? null
+          : toNumber(raw.points_balance)
+    }
+  }
 }
 
 export const tasksApi = {
@@ -328,4 +437,21 @@ export function toChineseError(error: unknown): string {
     return error.message
   }
   return '操作失败，请稍后重试'
+}
+
+/** 本机尚未绑定账户时的统一提示。 */
+export const ACCOUNT_UNBOUND_MESSAGE = '本机尚未绑定账户，请到账户页重试'
+
+const ACCOUNT_UNBOUND_PATTERN = /(尚未注册|未绑定|绑定账户|需要登录|登录云端|刷新账号|设备.*开户)/
+
+/** 判断异常是否由"本机未绑定账户/账号需刷新"引起。 */
+export function isAccountUnboundError(error: unknown): boolean {
+  const message =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return ACCOUNT_UNBOUND_PATTERN.test(message)
+}
+
+/** 生成类操作的错误提示：未绑定账户时引导用户去账户页重试。 */
+export function toGenerationError(error: unknown): string {
+  return isAccountUnboundError(error) ? ACCOUNT_UNBOUND_MESSAGE : toChineseError(error)
 }

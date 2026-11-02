@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import type { AppSettings, TemplateInfo } from '../../shared/types'
 import { checkCloudConnection } from '../api/cloud'
 import {
+  accountApi,
   local,
   resolveLocalBaseUrl,
   settingsApi,
@@ -32,9 +34,9 @@ export function Settings() {
   const [cloudCheck, setCloudCheck] = useState('')
   const [checking, setChecking] = useState(false)
 
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [loggingIn, setLoggingIn] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [accountError, setAccountError] = useState('')
+  const [accountMessage, setAccountMessage] = useState('')
 
   const meta = typeof window === 'undefined' ? undefined : window.api?.meta
   const localBaseUrl = resolveLocalBaseUrl()
@@ -112,24 +114,23 @@ export function Settings() {
     setChecking(false)
   }
 
-  async function loginCloud(event: FormEvent) {
-    event.preventDefault()
-    setError('')
+  async function refreshAccount() {
+    setRefreshing(true)
+    setAccountError('')
+    setAccountMessage('')
     setNotice('')
-    if (!email.trim() || !password) {
-      setError('请填写云端邮箱和密码')
-      return
-    }
-    setLoggingIn(true)
     try {
-      await settingsApi.cloudLogin(email.trim(), password)
-      setPassword('')
-      setNotice('云端登录成功，可以开始生成插图与配音了')
+      const result = await accountApi.refresh()
+      setAccountMessage(
+        result.registered
+          ? '账户已刷新'
+          : '云端暂不可达，本机尚未绑定账户；本地项目不受影响，可稍后重试'
+      )
       await load()
-    } catch (loginError) {
-      setError(toChineseError(loginError))
+    } catch (refreshError) {
+      setAccountError(toChineseError(refreshError))
     } finally {
-      setLoggingIn(false)
+      setRefreshing(false)
     }
   }
 
@@ -137,7 +138,7 @@ export function Settings() {
     <div className="page">
       <PageHeader
         title="设置"
-        description="云端地址用于登录与生成任务；本地地址由桌面外壳自动分配，通常无需修改。"
+        description="云端地址用于本机账户开户与生成任务；本地地址由桌面外壳自动分配，通常无需修改。"
         actions={
           <button type="button" className="button" onClick={() => void load()} disabled={loading}>
             重新读取
@@ -249,43 +250,51 @@ export function Settings() {
           </form>
 
           <section className="panel">
-            <h2>云端账号</h2>
+            <h2>本机账户</h2>
             <p className="muted">
-              登录请求由本地服务代理，JWT 只保存在本机，不上送到渲染层。生成单页插图与配音需要先登录。
+              本机按硬件码自动开户，无需邮箱或密码。云端不可达时仍可编辑、导出本地项目。
             </p>
             <div className="meta-row">
-              <Badge tone={settings?.cloud_logged_in ? 'ok' : 'muted'}>
-                {settings?.cloud_logged_in ? '已登录云端' : '未登录云端'}
+              <Badge tone={settings?.registered ? 'ok' : 'warn'}>
+                {settings?.registered ? '已注册' : '未注册'}
               </Badge>
-              {settings?.session_user?.email ? (
-                <span className="muted small">{String(settings.session_user.email)}</span>
-              ) : null}
+              <span className="muted small">
+                设备号 {settings?.device_id_masked || '读取中…'}
+              </span>
             </div>
 
-            <form className="stack" onSubmit={loginCloud}>
-              <label className="field">
-                <span>邮箱</span>
-                <input
-                  type="email"
-                  value={email}
-                  autoComplete="username"
-                  placeholder="you@example.com"
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>密码</span>
-                <input
-                  type="password"
-                  value={password}
-                  autoComplete="current-password"
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </label>
-              <button type="submit" className="button button-primary" disabled={loggingIn}>
-                {loggingIn ? '登录中…' : '登录云端'}
+            <div className="field">
+              <span>积分余额</span>
+              <strong className="account-balance">
+                {typeof settings?.points_balance === 'number'
+                  ? settings.points_balance
+                  : '—'}
+              </strong>
+            </div>
+
+            {accountError ? (
+              <ErrorBanner message={accountError} onRetry={() => void refreshAccount()} />
+            ) : null}
+            {accountMessage ? <NoticeBanner message={accountMessage} /> : null}
+            {settings && !settings.registered && !accountError && !accountMessage ? (
+              <p className="muted small">
+                本机尚未绑定账户，请点击「刷新账户」重试；本地项目不受影响。
+              </p>
+            ) : null}
+
+            <div className="form-actions">
+              <Link to="/account" className="button button-small">
+                查看账户明细
+              </Link>
+              <button
+                type="button"
+                className="button button-small button-primary"
+                disabled={refreshing}
+                onClick={() => void refreshAccount()}
+              >
+                {refreshing ? '刷新中…' : '刷新账户'}
               </button>
-            </form>
+            </div>
           </section>
         </div>
       )}

@@ -2,12 +2,14 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import type { Book, Character, TemplateInfo } from '../../shared/types'
 import {
+  ACCOUNT_UNBOUND_MESSAGE,
   charactersApi,
   generationApi,
   projectsApi,
   settingsApi,
   templatesApi,
-  toChineseError
+  toChineseError,
+  toGenerationError
 } from '../api/local'
 import { ErrorBanner, Loading, PageHeader } from '../components/ui'
 
@@ -39,6 +41,7 @@ export function Wizard() {
   const [outlineTheme, setOutlineTheme] = useState('')
   const [outlineLoading, setOutlineLoading] = useState(false)
   const [outlineError, setOutlineError] = useState('')
+  const [registered, setRegistered] = useState<boolean | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -63,6 +66,9 @@ export function Wizard() {
 
       const preferred =
         settingsResult.status === 'fulfilled' ? settingsResult.value.default_template : ''
+      setRegistered(
+        settingsResult.status === 'fulfilled' ? settingsResult.value.registered !== false : null
+      )
       setTemplateId(
         available.some((template) => template.id === preferred) ? preferred : available[0].id
       )
@@ -140,6 +146,10 @@ export function Wizard() {
   async function generateOutline() {
     if (!createdBook) return
     setOutlineError('')
+    if (registered === false) {
+      setOutlineError(ACCOUNT_UNBOUND_MESSAGE)
+      return
+    }
     if (!outlineTheme.trim()) {
       setOutlineError('请填写故事主题')
       return
@@ -155,7 +165,7 @@ export function Wizard() {
       })
       navigate(`/books/${createdBook.meta.id}`)
     } catch (outlineFailure) {
-      setOutlineError(toChineseError(outlineFailure))
+      setOutlineError(toGenerationError(outlineFailure))
     } finally {
       setOutlineLoading(false)
     }
