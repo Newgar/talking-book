@@ -83,10 +83,20 @@ export interface ProjectSummary extends BookMeta {
   path: string
 }
 
+export type CharacterOrigin = 'original' | 'existing'
+
 export interface Character {
   id: string
   name_cn: string
   name_en: string
+  /** 性格 / 特点；旧数据可能为空。 */
+  traits?: string
+  /** original（原创）或 existing（已有角色）。 */
+  origin_type?: CharacterOrigin
+  /** 画风 id；已有角色可能为空。 */
+  art_style?: string | null
+  /** 头像相对路径，例如 `avatar.png`。 */
+  avatar?: string
   voice_file: string
   voice_id: string
   /** 参考图相对路径列表，例如 `ref/reference.png`；空表示未上传。 */
@@ -100,7 +110,46 @@ export interface Character {
 export interface CharacterCreatePayload {
   id?: string
   name_cn: string
-  name_en: string
+  name_en?: string
+  traits?: string
+  origin_type?: CharacterOrigin
+  art_style?: string | null
+  ref_images?: string[]
+  draft_image?: string | null
+}
+
+/** 编辑角色时后端只接受这些字段。 */
+export interface CharacterUpdatePayload {
+  name_cn?: string
+  name_en?: string
+  traits?: string
+  art_style?: string | null
+  ref_images?: string[]
+  draft_image?: string | null
+}
+
+export interface CharacterPreviewPayload {
+  name_cn: string
+  traits: string
+  origin_type: CharacterOrigin
+  art_style?: string | null
+  /** 已上传到 characters/_drafts 的临时参考图路径。 */
+  ref_image_path?: string
+}
+
+/** `POST /characters/preview` 的返回：同步生成一张草稿图。 */
+export interface CharacterPreviewResult {
+  draft_id: string
+  /** 例如 `characters/_drafts/<id>.png`。 */
+  image: string
+}
+
+/** `GET /styles` 的画风条目。 */
+export interface ArtStyle {
+  id: string
+  name: string
+  prompt?: string
+  description?: string
 }
 
 export interface TemplateInfo {
@@ -111,7 +160,6 @@ export interface TemplateInfo {
   page_template: string
   cover_templates: string[]
   style_id: string
-  path: string
   style?: Record<string, unknown>
 }
 

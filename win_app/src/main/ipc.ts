@@ -5,7 +5,8 @@ import type { SidecarMeta } from '../shared/types'
 import type { SidecarManager } from './sidecar'
 
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE'])
-const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+/** 书籍 / 角色 id；允许前导下划线以读取 characters/_drafts 草稿图。 */
+const RESOURCE_ID = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/
 
 export interface IpcContext {
   sidecar: SidecarManager
@@ -180,7 +181,7 @@ export function registerAssetProtocol(booksRoot: string, charactersRoot?: string
       const [resourceId, ...rest] = segments
       if (
         !resourceId ||
-        !PROJECT_ID.test(resourceId) ||
+        !RESOURCE_ID.test(resourceId) ||
         rest.length === 0 ||
         rest.some(
           (segment) =>

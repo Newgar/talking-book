@@ -11,28 +11,47 @@ import {
   toChineseError,
   toGenerationError
 } from '../api/local'
+import { CharacterDialog } from '../components/CharacterDialog'
 import { ErrorBanner, Loading, PageHeader } from '../components/ui'
+import {
+  MAX_SELECTED_CHARACTERS,
+  toggleCharacterSelection,
+  validateSelectedCharacters
+} from '../lib/characterSelection'
+import { visibleTemplates } from '../lib/templates'
 
+/** 后端不可达时的兜底模板；不展示任何模板文件名或磁盘路径。 */
 const FALLBACK_TEMPLATE: TemplateInfo = {
   id: 'peppa-zoo',
   name: '小猪佩奇动物园（内置）',
   version: 1,
   sha256: '',
-  page_template: 'template_clean.docx',
+  page_template: '',
   cover_templates: [],
-  style_id: 'default',
-  path: ''
+  style_id: 'default'
 }
+
+type Step = 'info' | 'template' | 'characters' | 'pages'
+
+const STEPS: { key: Step; title: string }[] = [
+  { key: 'info', title: '基本信息' },
+  { key: 'template', title: '选择模板' },
+  { key: 'characters', title: '选择角色' },
+  { key: 'pages', title: '分页卡片' }
+]
 
 export function Wizard() {
   const navigate = useNavigate()
   const [templates, setTemplates] = useState<TemplateInfo[]>([])
   const [characters, setCharacters] = useState<Character[]>([])
   const [selectedCharacters, setSelectedCharacters] = useState<string[]>([])
+  const [characterNotice, setCharacterNotice] = useState('')
+  const [characterDialogOpen, setCharacterDialogOpen] = useState(false)
   const [templateId, setTemplateId] = useState('')
   const [titleCn, setTitleCn] = useState('')
   const [titleEn, setTitleEn] = useState('')
   const [pageCount, setPageCount] = useState(12)
+  const [step, setStep] = useState<Step>('info')
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -57,7 +76,8 @@ export function Wizard() {
 
       let available: TemplateInfo[] = []
       if (templateResult.status === 'fulfilled' && templateResult.value.length > 0) {
-        available = templateResult.value
+        // 兜底过滤：后端已剔除 clean 模板与 path，这里再挡一层。
+        available = visibleTemplates(templateResult.value)
       } else {
         available = [FALLBACK_TEMPLATE]
         setWarning('模板列表读取失败，已回落到内置模板「小猪佩奇动物园」。')
@@ -70,18 +90,20 @@ export function Wizard() {
         settingsResult.status === 'fulfilled' ? settingsResult.value.registered !== false : null
       )
       setTemplateId(
-        available.some((template) => template.id === preferred) ? preferred : available[0].id
+        available.some((template) => template.id === preferred)
+          ? preferred
+          : available[0]?.id || ''
       )
 
       if (characterResult.status === 'fulfilled') {
         setCharacters(characterResult.value)
       } else {
         setWarning((current) =>
-          current
-            ? `${current} 角色库读取失败，将使用默认角色。`
-            : '角色库读取失败，创建时将使用默认角色佩奇。'
+          current ? `${current} 角色库读取失败。` : '角色库读取失败，请稍后刷新或新建角色。'
         )
       }
+      // 不再提供默认角色：必须由用户明确选择 1–5 个。
+      setSelectedCharacters([])
       setLoading(false)
     }
 
@@ -92,9 +114,61 @@ export function Wizard() {
   }, [])
 
   function toggleCharacter(id: string) {
-    setSelectedCharacters((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+    const result = toggleCharacterSelection(selectedCharacters, id)
+    setSelectedCharacters(result.selected)
+    setCharacterNotice(result.message)
+    if (!result.message) setError('')
+  }
+
+  function handleCharacterSaved(saved: Character) {
+    setCharacters((current) => [...current.filter((item) => item.id !== saved.id), saved])
+    const result = toggleCharacterSelection(selectedCharacters, saved.id)
+    setSelectedCharacters(result.selected)
+    setCharacterNotice(
+      result.message ||
+        (result.added ? `已选择新角色「${saved.name_cn}」` : `已创建角色「${saved.name_cn}」`)
     )
+    setCharacterDialogOpen(false)
+  }
+
+  function goNext() {
+    setError('')
+    if (step === 'info') {
+      if (!titleCn.trim()) {
+        setError('请填写中文标题')
+        return
+      }
+      if (!Number.isInteger(pageCount) || pageCount < 3 || pageCount > 30) {
+        setError('页数必须是 3–30 之间的整数')
+        return
+      }
+      setStep('template')
+      return
+    }
+    if (step === 'template') {
+      if (!templateId) {
+        setError('请选择模板')
+        return
+      }
+      setStep('characters')
+      return
+    }
+    if (step === 'characters') {
+      const message = validateSelectedCharacters(selectedCharacters)
+      if (message) {
+        setError(message)
+        return
+      }
+      setStep('pages')
+    }
+  }
+
+  function goBack() {
+    setError('')
+    setStep((current) => {
+      const index = STEPS.findIndex((item) => item.key === current)
+      return STEPS[Math.max(0, index - 1)].key
+    })
   }
 
   async function submit(event: FormEvent) {
@@ -112,6 +186,11 @@ export function Wizard() {
       setError('请选择模板')
       return
     }
+    const selectionError = validateSelectedCharacters(selectedCharacters)
+    if (selectionError) {
+      setError(selectionError)
+      return
+    }
 
     const template = templates.find((item) => item.id === templateId)
     const chosenCharacters = characters
@@ -119,7 +198,7 @@ export function Wizard() {
       .map((character) => ({
         id: character.id,
         name_cn: character.name_cn,
-        name_en: character.name_en
+        name_en: character.name_en || ''
       }))
 
     setSubmitting(true)
@@ -131,7 +210,7 @@ export function Wizard() {
         template_id: templateId,
         template_version: template?.version ?? 1,
         style_id: template?.style_id ?? 'default',
-        ...(chosenCharacters.length > 0 ? { characters: chosenCharacters } : {})
+        characters: chosenCharacters
       })
       setOutlineTheme(titleCn.trim())
       setOutlineError('')
@@ -169,6 +248,62 @@ export function Wizard() {
     } finally {
       setOutlineLoading(false)
     }
+  }
+
+  const selectedNames = characters
+    .filter((character) => selectedCharacters.includes(character.id))
+    .map((character) => character.name_cn)
+    .filter(Boolean)
+
+  function renderCharacterPicker() {
+    return (
+      <div className="stack">
+        {characters.length === 0 ? (
+          <p className="muted">角色库为空，请先新建一个角色。</p>
+        ) : (
+          <div className="chip-grid">
+            {characters.map((character) => (
+              <label
+                key={character.id}
+                className={`chip${
+                  selectedCharacters.includes(character.id) ? ' selected' : ''
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedCharacters.includes(character.id)}
+                  onChange={() => toggleCharacter(character.id)}
+                />
+                <span>
+                  <strong>{character.name_cn}</strong>
+                  <small>{character.traits?.trim() || '未填写性格'}</small>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="inline-actions">
+          <button
+            type="button"
+            className="button button-small"
+            onClick={() => setCharacterDialogOpen(true)}
+          >
+            新建角色
+          </button>
+          <span className="muted small">
+            已选择 {selectedCharacters.length} / {MAX_SELECTED_CHARACTERS} 个角色
+          </span>
+        </div>
+        {selectedCharacters.length === 0 ? (
+          <p className="muted small">请至少选择一个角色</p>
+        ) : null}
+        {characterNotice ? (
+          <p className="banner banner-notice" role="status">
+            {characterNotice}
+          </p>
+        ) : null}
+      </div>
+    )
   }
 
   if (createdBook) {
@@ -234,11 +369,21 @@ export function Wizard() {
     )
   }
 
+  const stepIndex = STEPS.findIndex((item) => item.key === step)
+  const nextDisabled =
+    step === 'info'
+      ? !titleCn.trim()
+      : step === 'template'
+        ? !templateId
+        : step === 'characters'
+          ? selectedCharacters.length < 1
+          : false
+
   return (
     <div className="page">
       <PageHeader
         title="新建绘本"
-        description="先确定标题、页数和模板。创建后可进入编辑器逐页填写单词与台词。"
+        description="按步骤确定标题、页数、模板与角色。角色至少 1 个、最多 5 个。"
         actions={
           <Link to="/books" className="button">
             返回列表
@@ -257,121 +402,187 @@ export function Wizard() {
         <Loading label="正在读取模板与角色库…" />
       ) : (
         <form className="wizard" onSubmit={submit}>
-          <section className="panel">
-            <h2>基本信息</h2>
-            <div className="form-grid">
-              <label className="field">
-                <span>中文标题 *</span>
-                <input
-                  value={titleCn}
-                  maxLength={200}
-                  placeholder="例如：佩奇去动物园"
-                  onChange={(event) => setTitleCn(event.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>英文标题</span>
-                <input
-                  value={titleEn}
-                  maxLength={200}
-                  placeholder="例如：Peppa Goes to the Zoo"
-                  onChange={(event) => setTitleEn(event.target.value)}
-                />
-              </label>
-            </div>
-          </section>
-
-          <section className="panel">
-            <h2>页数</h2>
-            <p className="muted">支持 3–30 页；页数创建后仍可在编辑器中调整。</p>
-            <div className="page-count-row">
-              <input
-                type="range"
-                min={3}
-                max={30}
-                value={pageCount}
-                aria-label="页数滑块"
-                onChange={(event) => setPageCount(Number(event.target.value))}
-              />
-              <input
-                type="number"
-                min={3}
-                max={30}
-                value={pageCount}
-                aria-label="页数"
-                className="number-input"
-                onChange={(event) => setPageCount(Number(event.target.value))}
-              />
-              <span className="muted">页</span>
-            </div>
-          </section>
-
-          <section className="panel">
-            <h2>模板</h2>
-            <p className="muted">模板决定 docx 版式与字体样式，导出时使用。</p>
-            <div className="template-grid">
-              {templates.map((template) => (
-                <label
-                  key={template.id}
-                  className={`template-card${templateId === template.id ? ' selected' : ''}`}
-                >
-                  <input
-                    type="radio"
-                    name="template"
-                    value={template.id}
-                    checked={templateId === template.id}
-                    onChange={() => setTemplateId(template.id)}
-                  />
-                  <strong>{template.name}</strong>
-                  <small>模板 ID：{template.id}</small>
-                  <small>{template.page_template || 'template_clean.docx'}</small>
-                  {template.path ? <small className="path-text">{template.path}</small> : null}
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section className="panel">
-            <h2>角色</h2>
-            <p className="muted">
-              不选时使用默认角色佩奇。角色可在「角色库」中维护，后续接入参考音频。
-            </p>
-            {characters.length === 0 ? (
-              <p className="muted">角色库为空，本次创建将使用默认角色。</p>
-            ) : (
-              <div className="chip-grid">
-                {characters.map((character) => (
-                  <label
-                    key={character.id}
-                    className={`chip${
-                      selectedCharacters.includes(character.id) ? ' selected' : ''
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedCharacters.includes(character.id)}
-                      onChange={() => toggleCharacter(character.id)}
-                    />
-                    <span>
-                      <strong>{character.name_cn}</strong>
-                      <small>{character.name_en}</small>
-                    </span>
-                  </label>
-                ))}
+          <div className="wizard-steps" aria-label="新建绘本步骤">
+            {STEPS.map((item, index) => (
+              <div
+                key={item.key}
+                className={`wizard-step${item.key === step ? ' active' : ''}${
+                  index < stepIndex ? ' done' : ''
+                }`}
+                aria-current={item.key === step ? 'step' : undefined}
+              >
+                <span className="wizard-step-index">{index + 1}</span>
+                <span>{item.title}</span>
               </div>
-            )}
-          </section>
+            ))}
+          </div>
+
+          {step === 'info' ? (
+            <>
+              <section className="panel">
+                <h2>基本信息</h2>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>中文标题 *</span>
+                    <input
+                      value={titleCn}
+                      maxLength={200}
+                      placeholder="例如：佩奇去动物园"
+                      onChange={(event) => setTitleCn(event.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>英文标题</span>
+                    <input
+                      value={titleEn}
+                      maxLength={200}
+                      placeholder="例如：Peppa Goes to the Zoo"
+                      onChange={(event) => setTitleEn(event.target.value)}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="panel">
+                <h2>页数</h2>
+                <p className="muted">支持 3–30 页；页数创建后仍可在编辑器中调整。</p>
+                <div className="page-count-row">
+                  <input
+                    type="range"
+                    min={3}
+                    max={30}
+                    value={pageCount}
+                    aria-label="页数滑块"
+                    onChange={(event) => setPageCount(Number(event.target.value))}
+                  />
+                  <input
+                    type="number"
+                    min={3}
+                    max={30}
+                    value={pageCount}
+                    aria-label="页数"
+                    className="number-input"
+                    onChange={(event) => setPageCount(Number(event.target.value))}
+                  />
+                  <span className="muted">页</span>
+                </div>
+              </section>
+            </>
+          ) : null}
+
+          {step === 'template' ? (
+            <section className="panel">
+              <h2>模板</h2>
+              <p className="muted">模板决定 docx 版式与字体样式，导出时使用。</p>
+              {templates.length === 0 ? (
+                <p className="muted">暂无可用模板，请先到设置页检查模板目录。</p>
+              ) : (
+                <div className="template-grid">
+                  {templates.map((template) => (
+                    <label
+                      key={template.id}
+                      className={`template-card${templateId === template.id ? ' selected' : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        name="template"
+                        value={template.id}
+                        checked={templateId === template.id}
+                        onChange={() => setTemplateId(template.id)}
+                      />
+                      <strong>{template.name}</strong>
+                      <small>模板 ID：{template.id}</small>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {step === 'characters' ? (
+            <section className="panel">
+              <h2>角色 *</h2>
+              <p className="muted">
+                请选择 1–{MAX_SELECTED_CHARACTERS} 个角色；未选择时不能进入下一步。
+              </p>
+              {renderCharacterPicker()}
+            </section>
+          ) : null}
+
+          {step === 'pages' ? (
+            <>
+              <section className="panel">
+                <h2>角色（可多选，1–5 个）</h2>
+                <p className="muted">
+                  与上一步是同一份选择；在这里仍可增减，但必须保持 1–5 个。
+                </p>
+                {renderCharacterPicker()}
+              </section>
+
+              <section className="panel">
+                <h2>分页卡片</h2>
+                <p className="muted">
+                  共 {pageCount} 页。创建后可在编辑器里逐页填写单词、台词与插图。
+                </p>
+                <div className="page-card-grid">
+                  {Array.from({ length: pageCount }, (_, index) => (
+                    <article className="page-card page-card-preview" key={index}>
+                      <div className="page-card-header">
+                        <span className="page-number">第 {index + 1} 页</span>
+                      </div>
+                      <p className="muted small">
+                        {selectedNames.length > 0
+                          ? `角色：${selectedNames.join('、')}`
+                          : '请先选择角色'}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            </>
+          ) : null}
 
           <div className="form-actions">
-            <Link to="/books" className="button">
-              取消
-            </Link>
-            <button type="submit" className="button button-primary" disabled={submitting}>
-              {submitting ? '创建中…' : '创建绘本'}
-            </button>
+            {stepIndex > 0 ? (
+              <button type="button" className="button" onClick={goBack}>
+                上一步
+              </button>
+            ) : (
+              <Link to="/books" className="button">
+                取消
+              </Link>
+            )}
+            {step === 'pages' ? (
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={submitting || selectedCharacters.length < 1}
+              >
+                {submitting ? '创建中…' : '创建绘本'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button button-primary"
+                disabled={nextDisabled}
+                onClick={goNext}
+              >
+                下一步
+              </button>
+            )}
           </div>
+          {(step === 'characters' || step === 'pages') && selectedCharacters.length < 1 ? (
+            <p className="muted small form-hint">请至少选择一个角色</p>
+          ) : null}
         </form>
       )}
+
+      <CharacterDialog
+        open={characterDialogOpen}
+        character={null}
+        onClose={() => setCharacterDialogOpen(false)}
+        onSaved={handleCharacterSaved}
+      />
     </div>
   )
 }

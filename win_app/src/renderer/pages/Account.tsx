@@ -6,6 +6,7 @@ import type {
   WalletLedgerItem
 } from '../../shared/types'
 import { accountApi, settingsApi, toChineseError } from '../api/local'
+import { filterByDateRange, paginateItems } from '../lib/accountFilters'
 import {
   Badge,
   EmptyState,
@@ -17,8 +18,9 @@ import {
 
 type Tab = 'usage' | 'ledger'
 
-const PAGE_SIZE = 20
-/** win_py 单页上限 200 条，加载更多时最多取这么多。 */
+/** 前端分页每页条数。 */
+const PAGE_SIZE = 10
+/** win_py 单页上限 200 条，先取满再在前端筛选 / 分页。 */
 const MAX_ROWS = 200
 
 const MODALITY_LABEL: Record<string, string> = {
@@ -80,8 +82,11 @@ export function Account() {
   const [usageTotal, setUsageTotal] = useState(0)
   const [ledgerTotal, setLedgerTotal] = useState(0)
   const [listLoading, setListLoading] = useState(false)
-  const [loadingMore, setLoadingMore] = useState(false)
   const [listError, setListError] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [usagePage, setUsagePage] = useState(1)
+  const [ledgerPage, setLedgerPage] = useState(1)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -114,12 +119,12 @@ export function Account() {
       setListLoading(true)
       try {
         if (tab === 'usage') {
-          const page = await accountApi.usage(PAGE_SIZE, 0)
+          const page = await accountApi.usage(MAX_ROWS, 0)
           if (cancelled) return
           setUsageItems(page.items)
           setUsageTotal(page.total)
         } else {
-          const page = await accountApi.ledger(PAGE_SIZE)
+          const page = await accountApi.ledger(MAX_ROWS)
           if (cancelled) return
           setLedgerItems(page.items)
           setLedgerTotal(page.total)
@@ -136,6 +141,11 @@ export function Account() {
       cancelled = true
     }
   }, [tab, reloadToken])
+
+  useEffect(() => {
+    setUsagePage(1)
+    setLedgerPage(1)
+  }, [dateFrom, dateTo])
 
   async function refreshAccount() {
     setRefreshing(true)
@@ -157,42 +167,36 @@ export function Account() {
     }
   }
 
-  async function loadMore() {
-    if (loadingMore) return
-    setLoadingMore(true)
-    setListError('')
-    try {
-      if (tab === 'usage') {
-        const page = await accountApi.usage(PAGE_SIZE, usageItems.length)
-        setUsageItems((current) => [...current, ...page.items])
-        setUsageTotal(page.total)
-      } else {
-        const page = await accountApi.ledger(Math.min(MAX_ROWS, ledgerItems.length + PAGE_SIZE))
-        setLedgerItems(page.items)
-        setLedgerTotal(page.total)
-      }
-    } catch (loadError) {
-      setListError(toChineseError(loadError))
-    } finally {
-      setLoadingMore(false)
-    }
-  }
-
   const unregistered = settings?.registered === false
-  const deviceMasked = account?.device_id_masked || settings?.device_id_masked || ''
   const balance = account?.points_balance ?? settings?.points_balance ?? null
   const usage = account?.usage ?? {}
   const recentUsage = account?.recent_usage ?? []
 
-  const currentItems = tab === 'usage' ? usageItems : ledgerItems
-  const currentTotal = tab === 'usage' ? usageTotal : ledgerTotal
-  const hasMore = currentItems.length < Math.min(currentTotal, MAX_ROWS)
+  const filtering = Boolean(dateFrom || dateTo)
+  const range = { from: dateFrom, to: dateTo }
+  const filteredUsage = filterByDateRange(usageItems, range)
+  const filteredLedger = filterByDateRange(ledgerItems, range)
+  const usageView = paginateItems(filteredUsage, usagePage, PAGE_SIZE)
+  const ledgerView = paginateItems(filteredLedger, ledgerPage, PAGE_SIZE)
+  const currentView = tab === 'usage' ? usageView : ledgerView
+  const sourceItems = tab === 'usage' ? usageItems : ledgerItems
+  const sourceTotal = tab === 'usage' ? usageTotal : ledgerTotal
+
+  function setPage(next: number) {
+    if (tab === 'usage') setUsagePage(next)
+    else setLedgerPage(next)
+  }
+
+  function clearFilters() {
+    setDateFrom('')
+    setDateTo('')
+  }
 
   return (
     <div className="page">
       <PageHeader
         title="账户"
-        description="本机按硬件码自动开户，积分由云端统一结算；所有请求经本地服务代理，不在这里保存密码。"
+        description="本机自动开户，积分由云端统一结算；所有请求经本地服务代理，不在这里保存密码。"
         actions={
           <button
             type="button"
@@ -227,9 +231,6 @@ export function Account() {
                 <Badge tone={settings?.registered ? 'ok' : 'warn'}>
                   {settings?.registered ? '已注册' : '未注册'}
                 </Badge>
-                <span className="muted small">
-                  设备号 {deviceMasked || '读取中…'}
-                </span>
               </div>
             </div>
 
@@ -299,6 +300,40 @@ export function Account() {
               </button>
             </div>
 
+            <div className="account-filters">
+              <label className="field">
+                <span>开始日期</span>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  max={dateTo || undefined}
+                  onChange={(event) => setDateFrom(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>结束日期</span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  min={dateFrom || undefined}
+                  onChange={(event) => setDateTo(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="button button-small"
+                disabled={!filtering}
+                onClick={clearFilters}
+              >
+                清除筛选
+              </button>
+              <span className="muted small">
+                {filtering
+                  ? `已按日期筛选：${dateFrom || '不限'} 至 ${dateTo || '不限'}`
+                  : '按创建时间筛选，起止日期都包含当天'}
+              </span>
+            </div>
+
             {listError ? (
               <ErrorBanner
                 message={listError}
@@ -308,7 +343,7 @@ export function Account() {
 
             {listLoading ? (
               <Loading label={tab === 'usage' ? '正在读用量明细…' : '正在读钱包流水…'} />
-            ) : currentItems.length === 0 ? (
+            ) : sourceItems.length === 0 ? (
               <EmptyState
                 icon={tab === 'usage' ? '🧾' : '💰'}
                 title={tab === 'usage' ? '暂无用量明细' : '暂无钱包流水'}
@@ -317,6 +352,12 @@ export function Account() {
                     ? '还没有产生云端调用，生成内容后会逐条记录。'
                     : '充值、消费与人工调整都会记录在这里。'
                 }
+              />
+            ) : currentView.total === 0 ? (
+              <EmptyState
+                icon="🔍"
+                title="该日期范围内没有记录"
+                description="请调整开始 / 结束日期，或点击「清除筛选」查看全部记录。"
               />
             ) : (
               <div className="table-wrap">
@@ -331,7 +372,7 @@ export function Account() {
                       </tr>
                     </thead>
                     <tbody>
-                      {usageItems.map((item, index) => (
+                      {usageView.items.map((item, index) => (
                         <tr key={`usage-${item.id ?? index}`}>
                           <td>{modalityLabel(item.modality)}</td>
                           <td>{item.model || '未记录模型'}</td>
@@ -353,7 +394,7 @@ export function Account() {
                       </tr>
                     </thead>
                     <tbody>
-                      {ledgerItems.map((item, index) => (
+                      {ledgerView.items.map((item, index) => (
                         <tr key={`ledger-${item.id ?? index}`}>
                           <td>{ledgerTypeLabel(item.type)}</td>
                           <td
@@ -380,18 +421,27 @@ export function Account() {
 
             <div className="account-list-footer">
               <span className="muted small">
-                已显示 {currentItems.length} / 共 {currentTotal} 条
+                第 {currentView.page} / {currentView.pages} 页 · 本页 {currentView.items.length} 条 ·
+                筛选后共 {currentView.total} 条（云端返回 {sourceTotal} 条）
               </span>
-              {hasMore ? (
+              <div className="inline-actions">
                 <button
                   type="button"
                   className="button button-small"
-                  disabled={loadingMore}
-                  onClick={() => void loadMore()}
+                  disabled={currentView.page <= 1}
+                  onClick={() => setPage(currentView.page - 1)}
                 >
-                  {loadingMore ? '加载中…' : '加载更多'}
+                  上一页
                 </button>
-              ) : null}
+                <button
+                  type="button"
+                  className="button button-small"
+                  disabled={currentView.page >= currentView.pages}
+                  onClick={() => setPage(currentView.page + 1)}
+                >
+                  下一页
+                </button>
+              </div>
             </div>
           </section>
         </>

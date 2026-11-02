@@ -6,10 +6,14 @@ import type {
   AccountUsagePage,
   ApiBridge,
   AppSettings,
+  ArtStyle,
   Book,
   BookPage,
   Character,
   CharacterCreatePayload,
+  CharacterPreviewPayload,
+  CharacterPreviewResult,
+  CharacterUpdatePayload,
   ExportResult,
   GenerationAccepted,
   GenerationJob,
@@ -216,14 +220,30 @@ export const projectsApi = {
 export const charactersApi = {
   list: () => local.get<Character[]>('/characters'),
   create: (payload: CharacterCreatePayload) => local.post<Character>('/characters', payload),
-  update: (characterId: string, payload: Partial<CharacterCreatePayload>) =>
+  update: (characterId: string, payload: CharacterUpdatePayload) =>
     local.put<Character>(`/characters/${id(characterId)}`, payload),
   remove: (characterId: string) => local.del<{ ok: boolean }>(`/characters/${id(characterId)}`),
   uploadRef: (characterId: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
     return upload<Character>(`/characters/${id(characterId)}/ref`, form)
-  }
+  },
+  /** 新建角色的临时参考图：落到 characters/_drafts，保存时再复制进角色目录。 */
+  uploadTempRef: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return upload<{ path: string; ref_image: string; image: string }>(
+      '/characters/ref-temp',
+      form
+    )
+  },
+  /** 同步生成角色设计图草稿；后端最长等待 180 秒。 */
+  preview: (payload: CharacterPreviewPayload) =>
+    local.post<CharacterPreviewResult>('/characters/preview', payload)
+}
+
+export const stylesApi = {
+  list: () => local.get<ArtStyle[]>('/styles')
 }
 
 export const generationApi = {
@@ -402,6 +422,19 @@ export function characterAssetUrl(characterId: string, relativePath: string): st
   const segments = safeSegments(relativePath)
   if (!segments.length) return ''
   return `local-asset://character/${id(characterId)}/${segments.map(id).join('/')}`
+}
+
+/**
+ * 角色草稿图（`characters/_drafts/x.png`）：主进程把 `character/_drafts/...`
+ * 映射到 characters/_drafts/，仅用于预览生成结果，不参与导出。
+ */
+export function draftAssetUrl(draftImage?: string): string {
+  const segments = safeSegments((draftImage || '').replace(/^characters\//, ''))
+  const index = segments.indexOf('_drafts')
+  if (index < 0) return ''
+  const rest = segments.slice(index + 1)
+  if (!rest.length) return ''
+  return `local-asset://character/_drafts/${rest.map(id).join('/')}`
 }
 
 /**

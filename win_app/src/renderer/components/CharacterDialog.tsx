@@ -1,0 +1,515 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { ArtStyle, Character, CharacterOrigin } from '../../shared/types'
+import {
+  characterRefUrl,
+  charactersApi,
+  draftAssetUrl,
+  primaryRefImage,
+  stylesApi,
+  toChineseError
+} from '../api/local'
+import {
+  REF_ACCEPT,
+  createCharacterId,
+  validateCharacterProfile,
+  validateReferenceFile
+} from '../lib/characterProfile'
+import { ErrorBanner, Loading } from './ui'
+
+const FALLBACK_STYLES: ArtStyle[] = [
+  { id: '3d', name: '3D' },
+  { id: 'modern', name: '现代' },
+  { id: 'flat', name: '平面' }
+]
+
+const PREFERRED_STYLE = '3d'
+
+function pickDefaultStyle(styles: ArtStyle[], current?: string | null): string {
+  if (current && styles.some((style) => style.id === current)) return current
+  if (styles.some((style) => style.id === PREFERRED_STYLE)) return PREFERRED_STYLE
+  if (styles.some((style) => style.id === 'modern')) return 'modern'
+  return styles[0]?.id || ''
+}
+
+interface CharacterDialogProps {
+  open: boolean
+  /** 传入角色表示编辑，否则为新建。 */
+  character?: Character | null
+  onClose: () => void
+  onSaved: (character: Character) => void
+}
+
+export function CharacterDialog({
+  open,
+  character,
+  onClose,
+  onSaved
+}: CharacterDialogProps) {
+  const editing = Boolean(character)
+  const [step, setStep] = useState<1 | 2>(1)
+  const [nameCn, setNameCn] = useState('')
+  const [traits, setTraits] = useState('')
+  const [originType, setOriginType] = useState<CharacterOrigin>('original')
+  const [artStyle, setArtStyle] = useState('')
+  const [styles, setStyles] = useState<ArtStyle[]>(FALLBACK_STYLES)
+  const [stylesNotice, setStylesNotice] = useState('')
+  const [refPath, setRefPath] = useState('')
+  const [refName, setRefName] = useState('')
+  const [refUploading, setRefUploading] = useState(false)
+
+  /** 已确认使用的草稿图。 */
+  const [currentDraft, setCurrentDraft] = useState('')
+  /** 重新生成后待对比的新图，未选择前不能保存。 */
+  const [newDraft, setNewDraft] = useState('')
+  const [generating, setGenerating] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!open) return
+    setStep(1)
+    setNameCn(character?.name_cn ?? '')
+    setTraits(character?.traits ?? '')
+    setOriginType(character?.origin_type === 'existing' ? 'existing' : 'original')
+    // 默认 3D 画风；真实画风列表返回后会按后端可用项校正。
+    setArtStyle(character?.art_style ?? PREFERRED_STYLE)
+    setRefPath('')
+    setRefName('')
+    setRefUploading(false)
+    setCurrentDraft('')
+    setNewDraft('')
+    setGenerating(false)
+    setSaving(false)
+    setError('')
+    setStylesNotice('')
+  }, [open, character])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+
+    async function loadStyles() {
+      try {
+        const list = await stylesApi.list()
+        if (cancelled) return
+        const available = list.length > 0 ? list : FALLBACK_STYLES
+        setStyles(available)
+        setArtStyle((current) => pickDefaultStyle(available, current || character?.art_style))
+        setStylesNotice(list.length > 0 ? '' : '云端未返回画风，已使用内置画风。')
+      } catch (loadError) {
+        if (cancelled) return
+        setStyles(FALLBACK_STYLES)
+        setArtStyle((current) => pickDefaultStyle(FALLBACK_STYLES, current || character?.art_style))
+        setStylesNotice(`画风列表读取失败，已使用内置画风：${toChineseError(loadError)}`)
+      }
+    }
+
+    void loadStyles()
+    return () => {
+      cancelled = true
+    }
+  }, [open, character])
+
+  const busy = generating || saving || refUploading
+  const existingAvatar = useMemo(
+    () =>
+      character
+        ? characterRefUrl(character.id, character.avatar || primaryRefImage(character))
+        : '',
+    [character]
+  )
+
+  if (!open) return null
+
+  function goNext() {
+    const message = validateCharacterProfile(nameCn, traits)
+    if (message) {
+      setError(message)
+      return
+    }
+    setError('')
+    setStep(2)
+  }
+
+  async function handleRefChange(file: File | undefined) {
+    if (!file) return
+    const invalid = validateReferenceFile(file)
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    setError('')
+    setRefUploading(true)
+    try {
+      const result = await charactersApi.uploadTempRef(file)
+      setRefPath(result.path)
+      setRefName(file.name)
+    } catch (uploadError) {
+      setRefPath('')
+      setRefName('')
+      setError(`参考图上传失败：${toChineseError(uploadError)}`)
+    } finally {
+      setRefUploading(false)
+    }
+  }
+
+  async function generate() {
+    const profileError = validateCharacterProfile(nameCn, traits)
+    if (profileError) {
+      setStep(1)
+      setError(profileError)
+      return
+    }
+    if (originType === 'existing' && !refPath) {
+      setError(
+        editing
+          ? '重新生成已有角色形象需要先上传一张参考图'
+          : '已有角色需要先上传一张参考图'
+      )
+      return
+    }
+    if (originType === 'original' && !artStyle) {
+      setError('原创角色必须选择画风')
+      return
+    }
+    if (newDraft) {
+      setError('请先在「当前图 / 新图」中选择一张，再重新生成')
+      return
+    }
+
+    setGenerating(true)
+    setError('')
+    try {
+      const result = await charactersApi.preview({
+        name_cn: nameCn.trim(),
+        traits: traits.trim(),
+        origin_type: originType,
+        art_style: originType === 'original' ? artStyle : null,
+        ...(refPath ? { ref_image_path: refPath } : {})
+      })
+      const image = result.image || (result.draft_id ? `characters/_drafts/${result.draft_id}.png` : '')
+      if (!image) {
+        setError('云端没有返回角色图片，请稍后重试')
+        return
+      }
+      if (currentDraft) {
+        setNewDraft(image)
+      } else {
+        setCurrentDraft(image)
+      }
+    } catch (previewError) {
+      setError(toChineseError(previewError))
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  function chooseCurrent() {
+    setNewDraft('')
+  }
+
+  function chooseNew() {
+    if (!newDraft) return
+    setCurrentDraft(newDraft)
+    setNewDraft('')
+  }
+
+  async function save() {
+    const profileError = validateCharacterProfile(nameCn, traits)
+    if (profileError) {
+      setStep(1)
+      setError(profileError)
+      return
+    }
+    if (newDraft) {
+      setError('请先在「当前图 / 新图」中选择一张')
+      return
+    }
+    if (!editing && !currentDraft) {
+      setError('请先生成并选择角色形象')
+      return
+    }
+    if (!editing && originType === 'existing' && !refPath) {
+      setError('已有角色需要先上传一张参考图')
+      return
+    }
+    if (!editing && originType === 'original' && !artStyle) {
+      setError('原创角色必须选择画风')
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    try {
+      const profile = {
+        name_cn: nameCn.trim(),
+        traits: traits.trim(),
+        ...(originType === 'original' ? { art_style: artStyle } : { art_style: null }),
+        ...(refPath ? { ref_images: [refPath] } : {}),
+        ...(currentDraft ? { draft_image: currentDraft } : {})
+      }
+      const saved = character
+        ? await charactersApi.update(character.id, profile)
+        : await charactersApi.create({
+            id: createCharacterId(),
+            name_en: '',
+            origin_type: originType,
+            ...profile
+          })
+      onSaved(saved)
+      onClose()
+    } catch (saveError) {
+      setError(toChineseError(saveError))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="modal-overlay"
+      role="presentation"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose()
+      }}
+    >
+      <div
+        className="modal character-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={editing ? '编辑角色' : '新建角色'}
+      >
+        <div className="modal-header">
+          <div>
+            <h2>{editing ? `编辑角色：${character?.name_cn || ''}` : '新建角色'}</h2>
+            <p className="muted small">
+              {step === 1 ? '第 1 步 / 共 2 步 · 角色资料' : '第 2 步 / 共 2 步 · 生成角色形象'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button button-small"
+            disabled={busy}
+            onClick={onClose}
+          >
+            关闭
+          </button>
+        </div>
+
+        <div className="modal-body">
+          {error ? <ErrorBanner message={error} /> : null}
+
+          {step === 1 ? (
+            <div className="stack">
+              <label className="field">
+                <span>名字 *</span>
+                <input
+                  value={nameCn}
+                  maxLength={100}
+                  placeholder="例如：佩奇"
+                  autoFocus
+                  disabled={busy}
+                  onChange={(event) => setNameCn(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>性格 / 特点 *</span>
+                <textarea
+                  value={traits}
+                  maxLength={2000}
+                  rows={5}
+                  placeholder="例如：爱笑、喜欢跳泥坑、穿红色连衣裙"
+                  disabled={busy}
+                  onChange={(event) => setTraits(event.target.value)}
+                />
+              </label>
+              <p className="muted small">
+                名字与性格/特点会写进角色卡，生图时用于保持角色形象一致。
+              </p>
+            </div>
+          ) : (
+            <div className="stack">
+              {editing ? (
+                <p className="muted small">
+                  角色来源：
+                  {originType === 'existing' ? '已有角色（参考图生成）' : '原创角色'}
+                  。可重新上传参考图并生成新头像。
+                </p>
+              ) : (
+                <div className="source-options" role="radiogroup" aria-label="角色来源">
+                  <label
+                    className={`source-option${originType === 'existing' ? ' selected' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="originType"
+                      value="existing"
+                      checked={originType === 'existing'}
+                      disabled={busy}
+                      onChange={() => setOriginType('existing')}
+                    />
+                    <span>
+                      <strong>已有角色</strong>
+                      <small>上传一张参考图，按图生成角色形象</small>
+                    </span>
+                  </label>
+                  <label
+                    className={`source-option${originType === 'original' ? ' selected' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="originType"
+                      value="original"
+                      checked={originType === 'original'}
+                      disabled={busy}
+                      onChange={() => setOriginType('original')}
+                    />
+                    <span>
+                      <strong>原创角色</strong>
+                      <small>选择画风，从描述生成角色形象</small>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {originType === 'original' ? (
+                <label className="field">
+                  <span>画风 *</span>
+                  <select
+                    value={artStyle}
+                    disabled={busy || styles.length === 0}
+                    onChange={(event) => setArtStyle(event.target.value)}
+                  >
+                    {styles.map((style) => (
+                      <option key={style.id} value={style.id}>
+                        {style.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {stylesNotice ? <p className="muted small">{stylesNotice}</p> : null}
+
+              <div className="field">
+                <span>
+                  参考图{originType === 'existing' ? ' *' : '（选填）'}
+                </span>
+                <div className="ref-upload-row">
+                  <label className={`button button-small${busy ? ' disabled' : ''}`}>
+                    {refUploading ? '上传中…' : refPath ? '更换参考图' : '上传参考图'}
+                    <input
+                      type="file"
+                      accept={REF_ACCEPT}
+                      hidden
+                      disabled={busy}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        event.target.value = ''
+                        void handleRefChange(file)
+                      }}
+                    />
+                  </label>
+                  <span className="muted small">
+                    {refName || '支持 png / jpg / webp，不超过 10MB'}
+                  </span>
+                </div>
+                {refPath ? (
+                  <img className="ref-preview" src={draftAssetUrl(refPath)} alt="参考图预览" />
+                ) : null}
+              </div>
+
+              {existingAvatar && !currentDraft && !newDraft ? (
+                <div className="draft-card">
+                  <div className="draft-card-title">当前头像</div>
+                  <img src={existingAvatar} alt="当前头像" />
+                </div>
+              ) : null}
+
+              {generating ? (
+                <Loading label="正在生成角色形象，最长可能需要 180 秒，请勿关闭窗口…" />
+              ) : null}
+
+              {currentDraft && newDraft ? (
+                <div className="draft-compare">
+                  <div className="draft-card">
+                    <div className="draft-card-title">当前图</div>
+                    <img src={draftAssetUrl(currentDraft)} alt="当前角色图" />
+                    <button type="button" className="button button-small" onClick={chooseCurrent}>
+                      选择当前图
+                    </button>
+                  </div>
+                  <div className="draft-card draft-card-new">
+                    <div className="draft-card-title">新图</div>
+                    <img src={draftAssetUrl(newDraft)} alt="新生成的角色图" />
+                    <button
+                      type="button"
+                      className="button button-small button-primary"
+                      onClick={chooseNew}
+                    >
+                      选择新图
+                    </button>
+                  </div>
+                  <p className="muted small draft-hint">
+                    请明确选择其中一张，未选择前不能保存；另一张会被丢弃。
+                  </p>
+                </div>
+              ) : currentDraft ? (
+                <div className="draft-card">
+                  <div className="draft-card-title">当前图（已选择）</div>
+                  <img src={draftAssetUrl(currentDraft)} alt="当前角色图" />
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          <div className="inline-actions">
+            {step === 2 ? (
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => {
+                  setError('')
+                  setStep(1)
+                }}
+              >
+                上一步
+              </button>
+            ) : null}
+          </div>
+          <div className="inline-actions">
+            <button type="button" className="button" disabled={busy} onClick={onClose}>
+              取消
+            </button>
+            {step === 1 ? (
+              <button type="button" className="button button-primary" onClick={goNext}>
+                下一步
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() => void generate()}
+                >
+                  {generating ? '生成中…' : currentDraft ? '重新生成' : '生成角色形象'}
+                </button>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={busy || Boolean(newDraft)}
+                  onClick={() => void save()}
+                >
+                  {saving ? '保存中…' : '保存'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -222,14 +222,14 @@ export function Settings() {
             </label>
 
             <div className="field">
-              <span>模板路径</span>
+              <span>可用模板</span>
               {templates.length === 0 ? (
                 <p className="muted small">模板目录为空，或本地服务不可达。</p>
               ) : (
                 <ul className="path-list">
                   {templates.map((template) => (
                     <li key={template.id}>
-                      <code>{template.path}</code>
+                      <code>{template.name}</code>
                       {template.id === defaultTemplate ? <Badge tone="ok">默认</Badge> : null}
                     </li>
                   ))}
@@ -252,15 +252,12 @@ export function Settings() {
           <section className="panel">
             <h2>本机账户</h2>
             <p className="muted">
-              本机按硬件码自动开户，无需邮箱或密码。云端不可达时仍可编辑、导出本地项目。
+              本机自动开户，无需邮箱或密码。云端不可达时仍可编辑、导出本地项目。
             </p>
             <div className="meta-row">
               <Badge tone={settings?.registered ? 'ok' : 'warn'}>
                 {settings?.registered ? '已注册' : '未注册'}
               </Badge>
-              <span className="muted small">
-                设备号 {settings?.device_id_masked || '读取中…'}
-              </span>
             </div>
 
             <div className="field">
