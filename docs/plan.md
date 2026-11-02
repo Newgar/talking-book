@@ -67,6 +67,33 @@ Word/WPS 打开无修复提示（WPS 已验证，Word 待人工）。
 
 - 多版式、点读映射导出、安装包与自动更新
 
+## Phase 2 平台 MVP（已完成）
+
+计划：`docs/superpowers/plans/2026-11-02-platform-mvp.md`
+
+| 任务 | 交付 | 验证 |
+|---|---|---|
+| T0 契约 | `shared/schema/*.json`（book/template/style） | 24 tests |
+| T1 云端 | `server/`：JWT+机码绑定、积分三段式、任务队列、24h 中转、new-api provider | 21 tests |
+| T2 本地 | `win_py/app`：项目库、角色库、模板、导出、云端客户端 | 30 tests（含 M0 16 条） |
+| T3 后台 | `admin_web/`：登录、用户、积分、价目、模板 | 9 tests + build |
+| T4 桌面 | `win_app/`：Electron 壳 + sidecar + 5 个界面 | 15 tests + tsc + build |
+| T5 集成 | `scripts/integration_test.py` | 8/8，6 秒，无外网 |
+
+一键验证：
+
+```powershell
+python scripts/run_all_tests.py     # 5 个模块分开跑（同名 app 包不能同进程）
+python scripts/integration_test.py  # 端到端 8 项
+```
+
+### Phase 2 关键决策（Ruling）
+
+- **首个注册用户自动成为管理员**（`765740b`）：否则 `admin_web` 无账号可用。代价：若部署时先被陌生人注册，需手动清库。
+- **`server/app` 与 `win_py/app` 同名包**：同一 pytest 进程会互相覆盖，改为分进程运行（`scripts/run_all_tests.py`）。代价：失去单次全量收集。
+- **`book.json` 最少 3 页**（schema 约束）：集成测试用 3 页项目验证。
+- **桌面端测试跳过 Electron 二进制下载**（`ELECTRON_SKIP_BINARY_DOWNLOAD=1`）：CI 可跑，但窗口/协议未实机联调。
+
 ## 待办提醒
 
 - `program` 建议 `git init`（`output/`、`*.docx`、`*.mp3` 已忽略）

@@ -50,6 +50,30 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 
 已验证两套模板（旧 `final.docx` / 新 `final - 副本.docx`）都能生成 11 页，与各自原件转 PDF 逐页比对均为 **0.000% 结构差异**。当前默认模板：`templates\peppa-zoo\template.docx`，清洗版：`template_clean.docx`。
 
+## 平台 MVP 快速开始
+
+```powershell
+# 云端（默认 SQLite + mock provider）
+python -m uvicorn app.main:app --app-dir server --port 8000
+
+# 本地后端
+python -m uvicorn app.main:app --app-dir win_py --port 8765
+
+# 运营后台
+npm --prefix admin_web install
+npm --prefix admin_web run dev
+
+# 桌面端（先 npm install）
+npm --prefix win_app run dev
+```
+
+一键验证：
+
+```powershell
+python scripts/run_all_tests.py     # 5 个模块（分开进程）
+python scripts/integration_test.py  # 端到端 8 项
+```
+
 ## 约定
 
 - 模型 key 只允许出现在 `server/`，`win_py` / `win_app` 不得持有 `sk-`；
