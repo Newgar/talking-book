@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.diandushu.local/style.schema.json",
+  "title": "点读书样式 style.json",
+  "description": "与 templates/<template_id>/style.json 同构：border + page/cover × en/cn。null 表示沿用模板默认值。",
+  "type": "object",
+  "required": ["border", "page", "cover"],
+  "additionalProperties": false,
+  "properties": {
+    "border": {
+      "$ref": "#/$defs/border"
+    },
+    "page": {
+      "$ref": "#/$defs/text_pair"
+    },
+    "cover": {
+      "$ref": "#/$defs/text_pair"
+    }
+  },
+  "$defs": {
+    "color": {
+      "description": "RGB 颜色，可带 # 前缀；null 表示沿用模板默认色。",
+      "type": ["string", "null"],
+      "pattern": "^#?[0-9A-Fa-f]{6}$"
+    },
+    "border": {
+      "type": "object",
+      "required": ["color", "dash", "width_pt"],
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "dash": {
+          "type": "string",
+          "minLength": 1,
+          "description": "python-docx MSO_LINE_DASH_STYLE 名称，如 sysDot、solid、dash。"
+        },
+        "width_pt": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 72
+        }
+      }
+    },
+    "text_style": {
+      "type": "object",
+      "required": ["family", "size_pt", "color", "letter_spacing_pt", "line_spacing"],
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "size_pt": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 200
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "letter_spacing_pt": {
+          "type": ["number", "null"],
+          "minimum": -20,
+          "maximum": 100,
+          "description": "字间距（磅）；null 表示模板默认。"
+        },
+        "line_spacing": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "description": "行距：倍数（如 1.5）或磅值；null 表示模板默认。"
+        }
+      }
+    },
+    "text_pair": {
+      "type": "object",
+      "required": ["en", "cn"],
+      "additionalProperties": false,
+      "properties": {
+        "en": {
+          "$ref": "#/$defs/text_style"
+        },
+        "cn": {
+          "$ref": "#/$defs/text_style"
+        }
+      }
+    }
+  }
+}

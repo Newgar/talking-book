@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.diandushu.local/template.schema.json",
+  "title": "点读书模板清单 template.json",
+  "description": "模板的跨端清单：id/version/sha256 用于校验本地模板与云端登记一致，page_template 与 cover_templates 指向模板包内 docx。",
+  "type": "object",
+  "required": ["id", "name", "version", "sha256", "page_template", "cover_templates", "style_id"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "模板包（或主模板 docx）内容的 SHA-256 十六进制摘要，用于防篡改与缓存失效。"
+    },
+    "page_template": {
+      "$ref": "#/$defs/relative_path"
+    },
+    "cover_templates": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/relative_path"
+      }
+    },
+    "style_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    }
+  },
+  "$defs": {
+    "relative_path": {
+      "type": "string",
+      "description": "模板根目录内的相对路径，禁止绝对路径、盘符、UNC、.. 与 Windows 保留字符。",
+      "minLength": 1,
+      "maxLength": 260,
+      "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.?(?:[\\\\/]|$))[^\\\\/:*?\"<>|]+(?:[\\\\/][^\\\\/:*?\"<>|]+)*$"
+    }
+  }
+}

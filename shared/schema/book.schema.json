@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.diandushu.local/book.schema.json",
+  "title": "点读书项目 book.json（schema v2）",
+  "description": "单本绘本的本地项目文件契约。schema_version=2 起用；页面顺序与数量一致性由应用层校验（见 shared/README.md）。",
+  "type": "object",
+  "required": ["schema_version", "meta", "style", "characters", "pages"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 2,
+      "description": "契约主版本。破坏性变更时递增，并同步更新 shared/README.md 的迁移说明。"
+    },
+    "meta": {
+      "$ref": "#/$defs/meta"
+    },
+    "style": {
+      "$ref": "style.schema.json",
+      "description": "项目内冻结的样式快照，避免模板升级后旧书排版漂移。"
+    },
+    "characters": {
+      "type": "array",
+      "description": "本书使用的角色，id 对应角色库 characters/<id>/。",
+      "items": {
+        "$ref": "#/$defs/character"
+      },
+      "uniqueItems": true
+    },
+    "pages": {
+      "type": "array",
+      "description": "页数组。应用层必须保证 pages.length == meta.page_count，且 pages[i].number == i + 1；JSON Schema 无法表达跨字段等长与连续性。",
+      "minItems": 3,
+      "maxItems": 30,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/page"
+      }
+    }
+  },
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "relative_path": {
+      "type": "string",
+      "description": "项目根目录内的相对路径，使用 / 或 \\ 分隔；禁止绝对路径、盘符、UNC、.. 与 Windows 保留字符。",
+      "minLength": 1,
+      "maxLength": 260,
+      "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.?(?:[\\\\/]|$))[^\\\\/:*?\"<>|]+(?:[\\\\/][^\\\\/:*?\"<>|]+)*$"
+    },
+    "asset_path": {
+      "description": "项目内相对路径；空字符串或 null 表示该资源尚未生成（如未配图/未配音的草稿页）。",
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/relative_path"
+        }
+      ]
+    },
+    "task_status": {
+      "type": "string",
+      "enum": ["pending", "running", "done", "failed"]
+    },
+    "meta": {
+      "type": "object",
+      "required": [
+        "id",
+        "title_cn",
+        "title_en",
+        "page_count",
+        "template_id",
+        "template_version",
+        "style_id",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "description": "项目 uuid（也接受等价的 1–64 位安全 id）。"
+        },
+        "title_cn": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "title_en": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "page_count": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 30
+        },
+        "template_id": {
+          "$ref": "#/$defs/slug"
+        },
+        "template_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "style_id": {
+          "$ref": "#/$defs/slug"
+        },
+        "created_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?$",
+          "description": "ISO 8601 / RFC 3339 时间戳。"
+        }
+      }
+    },
+    "character": {
+      "type": "object",
+      "required": ["id", "name_cn", "name_en"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/slug"
+        },
+        "name_cn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name_en": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": [
+        "number",
+        "character_id",
+        "animal_cn",
+        "animal_en",
+        "visual_description",
+        "image_prompt",
+        "transcript_cn",
+        "transcript_en",
+        "image",
+        "audio",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "character_id": {
+          "$ref": "#/$defs/slug"
+        },
+        "animal_cn": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "animal_en": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "visual_description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "image_prompt": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "transcript_cn": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "transcript_en": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "image": {
+          "$ref": "#/$defs/asset_path"
+        },
+        "audio": {
+          "$ref": "#/$defs/asset_path"
+        },
+        "status": {
+          "type": "object",
+          "required": ["script", "image", "audio"],
+          "additionalProperties": false,
+          "properties": {
+            "script": {
+              "$ref": "#/$defs/task_status"
+            },
+            "image": {
+              "$ref": "#/$defs/task_status"
+            },
+            "audio": {
+              "$ref": "#/$defs/task_status"
+            }
+          }
+        }
+      }
+    }
+  }
+}
