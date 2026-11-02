@@ -61,6 +61,8 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 ```
 
 - Python 依赖装在仓库根的 **`.venv`**，不污染全局环境；`start_dev.ps1` 会自动用 `.venv\Scripts\python.exe`
+- 云端 / 本地后端各自开一个**独立 PowerShell 窗口**，实时看日志；关掉窗口即停服务
+- 运营后台 / 桌面端的日志在 `.run\logs\*.out.log`
 - 跑测试也走 venv：`.\.venv\Scripts\python scripts\run_all_tests.py`
 
 - 云端 `http://127.0.0.1:18080/docs`（默认 SQLite + mock 模型，不联网）

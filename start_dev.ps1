@@ -61,6 +61,13 @@ function Start-Service($Name, $WorkingDirectory, $EnvPairs, $CommandLine) {
     return $process
 }
 
+function Start-PyWindow($Name, $ScriptPath, $ExtraArgs) {
+    $arguments = @('-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath) + $ExtraArgs
+    $process = Start-Process -FilePath 'powershell' -ArgumentList $arguments -PassThru
+    Step "打开 $Name 独立窗口（pid $($process.Id)）"
+    return $process
+}
+
 # 先停掉上一次
 if (Test-Path $PidFile) {
     Warn '检测到上一次启动的服务，先停止它们'
@@ -80,22 +87,11 @@ $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
 if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
 if (-not $npm) { Fail '找不到 npm，请先运行 .\install.ps1' }
 
-$databaseUrl = 'sqlite:///' + ((Join-Path $Root 'server\data\app.db') -replace '\\', '/')
+
 
 $services = @{}
-$services.server = Start-Service 'server' (Join-Path $Root 'server') @(
-    'MOCK_PROVIDERS=1',
-    "DATABASE_URL=$databaseUrl",
-    'JWT_SECRET=dev-jwt-secret-change-me',
-    'MACHINE_SALT=dev-machine-salt'
-) "`"$venvPython`" -m uvicorn app.main:app --host 127.0.0.1 --port $ServerPort"
-
-$services.winpy = Start-Service 'winpy' (Join-Path $Root 'win_py') @(
-    "WINPY_PORT=$WinPyPort",
-    "WINPY_DATA_DIR=$(Join-Path $Root 'win_py\data')",
-    "WINPY_TEMPLATES=$(Join-Path $Root 'templates')",
-    "WINPY_CLOUD_URL=http://127.0.0.1:$ServerPort/api/v1"
-) "`"$venvPython`" -m uvicorn app.main:app --host 127.0.0.1 --port $WinPyPort"
+$services.server = Start-PyWindow 'server' (Join-Path $Root 'scripts\run_server.ps1') @('-Port', "$ServerPort")
+$services.winpy = Start-PyWindow 'winpy' (Join-Path $Root 'scripts\run_winpy.ps1') @('-Port', "$WinPyPort", '-ServerPort', "$ServerPort")
 
 $services.admin = Start-Service 'admin' (Join-Path $Root 'admin_web') @(
     "VITE_API_BASE=http://127.0.0.1:$ServerPort/api/v1"
@@ -116,12 +112,12 @@ $pids | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
 
 $ok = $true
 if (-not (Wait-Health "http://127.0.0.1:$ServerPort/api/v1/health")) {
-    Fail "云端 60 秒内未就绪，查看 .run\logs\server.out.log"
+    Fail "云端 60 秒内未就绪，查看 [server] 窗口的输出"
 }
 Step "云端就绪   http://127.0.0.1:$ServerPort/docs"
 
 if (-not (Wait-Health "http://127.0.0.1:$WinPyPort/health")) {
-    Fail "本地后端 60 秒内未就绪，查看 .run\logs\winpy.out.log"
+    Fail "本地后端 60 秒内未就绪，查看 [win_py] 窗口的输出"
 }
 $tokenFile = Join-Path $Root 'win_py\data\local_token'
 $token = if (Test-Path $tokenFile) { (Get-Content $tokenFile -Raw).Trim() } else { '(未生成)' }
@@ -131,4 +127,4 @@ if ($services.ContainsKey('app')) { Step '桌面端窗口正在启动…' }
 
 Write-Host ''
 Write-Host ' 停止：.\stop_dev.ps1' -ForegroundColor Green
-Write-Host ' 日志：Get-Content .run\logs\server.out.log -Wait' -ForegroundColor Green
+Write-Host ' 日志：[server] / [win_py] 窗口里实时滚动；admin / app 见 .run\logs\' -ForegroundColor Green
