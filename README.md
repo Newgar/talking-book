@@ -52,15 +52,28 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 
 ## 平台 MVP 快速开始
 
+**一键启动（推荐）**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Install -WithAdmin
+```
+
+- 默认启动：云端 `http://127.0.0.1:18080`（`/docs` 可看接口）+ 本地后端 `http://127.0.0.1:8765`
+- `-WithAdmin` 额外启动后台 `http://127.0.0.1:5173`；`-WithApp` 启动桌面端（需 electron 二进制）
+- `-Only server,winpy` 只启动指定服务；`-ServerPort/-WinPyPort/-AdminPort` 改端口
+- 停止：`scripts\dev-stop.ps1`；日志：`.run\logs\*.out.log`
+- 为什么默认 18080：本机 8000 落在 Windows 保留端口区间（`netsh interface ipv4 show excludedportrange protocol=tcp`），绑不上
+
+**手动启动**
+
 ```powershell
 # 云端（默认 SQLite + mock provider）
-python -m uvicorn app.main:app --app-dir server --port 8000
+python -m uvicorn app.main:app --app-dir server --port 18080
 
 # 本地后端
 python -m uvicorn app.main:app --app-dir win_py --port 8765
 
 # 运营后台
-npm --prefix admin_web install
 npm --prefix admin_web run dev
 
 # 桌面端（先 npm install）

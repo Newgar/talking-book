@@ -30,3 +30,13 @@ output/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 本地开发运行时
+.run/
+
+# 运行时数据（数据库 / 本地 token）
+server/data/
+win_py/data/
+admin_web/dist/
+win_app/out/
+
