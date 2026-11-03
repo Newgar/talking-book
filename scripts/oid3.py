@@ -133,29 +133,38 @@ def code_to_symbols(code: int) -> list[int]:
     return p
 
 
-def draw_cell(symbols: list[int]) -> list[list[int]]:
-    """返回 65 行 x 64 列的 0/1 单元图（行 0 在顶部）。"""
-    grid = [[0] * CELL_W for _ in range(CELL_H)]
+def cell_dots(symbols: list[int]) -> list[tuple[int, int]]:
+    """返回单元内 20 个码点的左上角坐标（1200 dpi 像素坐标系）。
 
-    def put(x: int, y: int) -> None:
-        if 0 <= y < CELL_H and 0 <= x < CELL_W:
-            grid[y][x] = 1
+    每个点占 2x2 像素，因此点中心在 (x + 1, y + 1)。
 
-    def dot(x: int, y: int) -> None:
-        put(x, y)
-        put(x + 1, y)
-        put(x, y + 1)
-        put(x + 1, y + 1)
+    坐标就是 1200 dpi 栅格下的真实位置；换成别的 dpi 时按比例换算，
+    不要缩放位图（缩放会破坏 42 µm 的点）。
+    """
+    dots: list[tuple[int, int]] = []
 
     for ax, ay in ANCHORS:
-        dot(ax, ay)
+        dots.append((ax, ay))
 
     for index in range(16):
         if index in SKIP_INDEXES:
             continue
         dx, dy = SYMBOL_OFFSET[symbols[index] & 7]
-        dot(7 + 16 * (index % 4) + dx, 18 + 13 * (index // 4) + dy)
+        dots.append((7 + 16 * (index % 4) + dx, 18 + 13 * (index // 4) + dy))
 
+    return dots
+
+
+def draw_cell(symbols: list[int]) -> list[list[int]]:
+    """返回 65 行 x 64 列的 0/1 单元图（行 0 在顶部）。"""
+    grid = [[0] * CELL_W for _ in range(CELL_H)]
+    for x, y in cell_dots(symbols):
+        for yy in (y, y + 1):
+            if not 0 <= yy < CELL_H:
+                continue
+            for xx in (x, x + 1):
+                if 0 <= xx < CELL_W:
+                    grid[yy][xx] = 1
     return grid
 
 
