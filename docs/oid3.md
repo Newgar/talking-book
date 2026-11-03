@@ -91,6 +91,14 @@ p[11] ^= 1   # 无条件
 ```
 
 默认 3 页：1200 dpi 原生栅格 / 600 dpi 原生栅格 / 1200 dpi 单元放大 2 倍（诊断用）。
+
+`scripts/gen_oid_test_matrix.py` 是更完整的一套（7 页，每页只变一个维度），
+用于正式定参数时逐项拆解：基准 / 单元尺寸 / 点宽 / 方向 / 最小面积 / 相邻边界。
+
+```powershell
+.\.venv\Scripts\python scripts\gen_oid_test_matrix.py -o output\oid_matrix.pdf
+.\.venv\Scripts\python scripts\gen_oid_test_matrix.py --codes 92005230-92005235
+```
 码图**按目标 dpi 重新栅格化**，不是把 1200 dpi 位图缩放过去：
 
 ```python
