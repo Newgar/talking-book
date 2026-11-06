@@ -108,7 +108,9 @@ export function Wizard() {
         setCharacters(characterResult.value)
       } else {
         setWarning((current) =>
-          current ? `${current} 角色库读取失败。` : '角色库读取失败，请稍后刷新或新建角色。'
+          current
+            ? `${current} 绘本角色库读取失败。`
+            : '绘本角色库读取失败，请稍后刷新或新建绘本角色。'
         )
       }
       // 不再提供默认角色：必须由用户明确选择 1–5 个。
@@ -177,7 +179,7 @@ export function Wizard() {
 
   function confirmLibrarySelection() {
     if (characters.length === 0) {
-      setLibraryNotice('角色库为空，请先新建角色。')
+      setLibraryNotice('绘本角色库为空，请先新建绘本角色。')
       return
     }
     const result = addCharacters(selectedCharacters, librarySelection, MAX_SELECTED_CHARACTERS)
@@ -388,7 +390,9 @@ export function Wizard() {
                     role="menuitem"
                     className="button button-small"
                     disabled={characters.length === 0}
-                    title={characters.length === 0 ? '角色库为空，请先新建角色' : undefined}
+                    title={
+                      characters.length === 0 ? '绘本角色库为空，请先新建绘本角色' : undefined
+                    }
                     onClick={openLibraryPicker}
                   >
                     从库中选
@@ -402,7 +406,7 @@ export function Wizard() {
                       setCharacterDialogOpen(true)
                     }}
                   >
-                    新建角色
+                    新建绘本角色
                   </button>
                 </div>
               ) : null}
@@ -519,7 +523,7 @@ export function Wizard() {
       ) : null}
 
       {loading ? (
-        <Loading label="正在读取模板与角色库…" />
+        <Loading label="正在读取模板与绘本角色库…" />
       ) : (
         <form className="wizard" onSubmit={submit}>
           <div className="wizard-steps" aria-label="新建绘本步骤">
@@ -699,7 +703,7 @@ export function Wizard() {
 
       <Modal
         open={libraryOpen}
-        title="从角色库中选择"
+        title="从绘本角色库中选择"
         description="勾选要加入绘本的角色，最多 5 个；已选角色可在卡片上点「×」移除。"
         onClose={() => setLibraryOpen(false)}
         footer={
@@ -724,7 +728,7 @@ export function Wizard() {
           </p>
         ) : null}
         {characters.length === 0 ? (
-          <p className="muted">角色库为空，请先新建角色。</p>
+          <p className="muted">绘本角色库为空，请先新建绘本角色。</p>
         ) : (
           <div className="character-library-grid">
             {characters.map((character) => {

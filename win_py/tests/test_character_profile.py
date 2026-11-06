@@ -215,6 +215,9 @@ def test_preview_original_uses_character_sheet_prompt(client, local_app) -> None
         "no captions",
     ):
         assert keyword in prompt, keyword
+    # 必须明确是儿童绘本角色参考表，避免生成真人写真 / 游戏角色设定图。
+    assert "children's picture-book character" in prompt
+    assert "儿童绘本角色" in prompt
     assert "角色名：佩奇" in prompt
     assert "人形动物·猪" in prompt
     assert "爱跳泥坑" in prompt

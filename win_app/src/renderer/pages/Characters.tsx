@@ -71,8 +71,8 @@ export function Characters() {
   return (
     <div className="page">
       <PageHeader
-        title="角色库"
-        description="角色可以跨绘本复用。点击「新建角色」生成形象与音色。"
+        title="绘本角色库"
+        description="绘本角色可以跨绘本复用。点击「新建绘本角色」生成形象与音色。"
         actions={
           <>
             <button
@@ -84,7 +84,7 @@ export function Characters() {
               刷新
             </button>
             <button type="button" className="button button-primary" onClick={openCreate}>
-              新建角色
+              新建绘本角色
             </button>
           </>
         }
@@ -94,15 +94,15 @@ export function Characters() {
       {notice ? <NoticeBanner message={notice} /> : null}
 
       <section className="panel">
-        {loading ? <Loading label="正在读取角色库…" /> : null}
+        {loading ? <Loading label="正在读取绘本角色库…" /> : null}
         {!loading && characters.length === 0 ? (
           <EmptyState
             icon="🎭"
-            title="角色库还是空的"
-            description="点击「新建角色」，填好名字与性格后生成第一个角色形象。"
+            title="绘本角色库还是空的"
+            description="点击「新建绘本角色」，填好资料后生成第一个绘本角色形象。"
             action={
               <button type="button" className="button button-primary" onClick={openCreate}>
-                新建角色
+                新建绘本角色
               </button>
             }
           />

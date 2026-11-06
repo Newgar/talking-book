@@ -2,7 +2,7 @@ import { Link, NavLink, Outlet } from 'react-router-dom'
 
 const NAV_ITEMS = [
   { to: '/books', label: '绘本列表', icon: '📚' },
-  { to: '/characters', label: '角色库', icon: '🎭' },
+  { to: '/characters', label: '绘本角色', icon: '🎭' },
   { to: '/account', label: '账户', icon: '💳' },
   { to: '/settings', label: '设置', icon: '⚙️' }
 ]

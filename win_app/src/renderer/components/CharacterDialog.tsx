@@ -515,14 +515,15 @@ export function CharacterDialog({
         className="modal character-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={editing ? '编辑角色' : '新建角色'}
+        aria-label={editing ? '编辑绘本角色' : '新建绘本角色'}
       >
         <div className="modal-header">
           <div>
-            <h2>{editing ? `编辑角色：${character?.name_cn || ''}` : '新建角色'}</h2>
+            <h2>{editing ? `编辑绘本角色：${character?.name_cn || ''}` : '新建绘本角色'}</h2>
+            <p className="muted small">这里创建的是绘本角色，会用于后续每页插图和配音。</p>
             <p className="muted small">
               {step === 1
-                ? `第 1 步 / 共 ${totalSteps} 步 · 角色资料`
+                ? `第 1 步 / 共 ${totalSteps} 步 · 绘本角色资料`
                 : step === 2
                   ? `第 2 步 / 共 ${totalSteps} 步 · 生成角色形象`
                   : '第 3 步 / 共 3 步 · 生成角色音色'}
@@ -675,7 +676,7 @@ export function CharacterDialog({
                     />
                     <span>
                       <strong>已有角色</strong>
-                      <small>上传一张图直接作为角色形象，不需要生图</small>
+                      <small>上传一张图直接作为绘本角色形象，不需要生图</small>
                     </span>
                   </label>
                   <label
@@ -691,7 +692,7 @@ export function CharacterDialog({
                     />
                     <span>
                       <strong>原创角色</strong>
-                      <small>选择画风，从描述生成角色形象</small>
+                      <small>选择画风，生成一张儿童绘本角色参考表</small>
                     </span>
                   </label>
                 </div>
@@ -758,7 +759,7 @@ export function CharacterDialog({
                 </div>
                 {originType === 'existing' ? (
                   <p className="muted small">
-                    请上传只有该角色一人、没有其他人物、背景简洁的图片；这张图会直接作为角色形象和生图参考。
+                    请上传只有该角色一人、没有其他人物、背景简洁的图片；这张图会作为绘本角色形象和后续生图参考。
                   </p>
                 ) : null}
                 {refPath ? (
@@ -828,7 +829,7 @@ export function CharacterDialog({
           ) : (
             <div className="stack">
               <p className="muted small">
-                不上传参考音频时，会根据名字、类型、性别、年龄和外形生成音色；上传后按参考音频复刻。
+                为这个绘本角色生成音色。不上传参考音频时，会根据名字、类型、性别、年龄和外形生成音色；上传后按参考音频复刻。
               </p>
 
               <div className="field">
