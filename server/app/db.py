@@ -190,6 +190,10 @@ def seed_defaults() -> None:
             row = existing.get(kind)
             if row is not None:
                 row.active = False
+        # 旧版按 page / call 计价的条目已废弃，直接删除，避免有人误用。
+        db.query(Price).filter(Price.unit.in_(("page", "call"))).delete(
+            synchronize_session=False
+        )
         if db.get(TemplateMeta, "peppa-zoo") is None:
             db.add(
                 TemplateMeta(
@@ -208,6 +212,7 @@ def seed_defaults() -> None:
             "audio_cost_yuan_per_second": "0.01667",
             "audio_concurrency": "5",
             "audio_min_seconds": "2",
+            "image_concurrency": "3",
         }
         for name, value in default_flags.items():
             if db.get(SystemFlag, name) is None:

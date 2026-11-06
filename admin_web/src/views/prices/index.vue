@@ -71,7 +71,7 @@
           <span class="cell-sub mono ml-1">（{{ form.kind }}）</span>
         </el-form-item>
         <el-form-item label="单位">
-          <el-input v-model="form.unit" maxlength="20" placeholder="例如：秒 / 张 / 千token" />
+          <el-input v-model="form.unit" maxlength="20" placeholder="image / ktoken / second" />
         </el-form-item>
         <el-form-item label="单价（元）">
           <el-input-number
@@ -212,6 +212,10 @@ async function submitEdit(): Promise<void> {
   if (!form.kind) return;
   if (!form.unit.trim()) {
     ElMessage.warning("请填写计费单位");
+    return;
+  }
+  if (["page", "call"].includes(form.unit.trim().toLowerCase())) {
+    ElMessage.warning("按 page / call 计价已废弃，请使用 image / ktoken / second");
     return;
   }
   if (!Number.isFinite(form.unit_price_yuan) || form.unit_price_yuan < 0) {

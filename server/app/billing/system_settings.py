@@ -10,12 +10,14 @@ POINTS_PER_YUAN = "points_per_yuan"
 AUDIO_COST_PER_SECOND = "audio_cost_yuan_per_second"
 AUDIO_CONCURRENCY = "audio_concurrency"
 AUDIO_MIN_SECONDS = "audio_min_seconds"
+IMAGE_CONCURRENCY = "image_concurrency"
 
 DEFAULTS: dict[str, str] = {
     POINTS_PER_YUAN: "100",
     AUDIO_COST_PER_SECOND: "0.01667",
     AUDIO_CONCURRENCY: "5",
     AUDIO_MIN_SECONDS: "2",
+    IMAGE_CONCURRENCY: "3",
 }
 
 
@@ -108,6 +110,22 @@ def set_audio_min_seconds(db: Session, value: float) -> float:
     return value
 
 
+# ------------------------------------------------------------------ 图片并发
+
+
+def image_concurrency(db: Session) -> int:
+    value = int(_as_float(_raw(db, IMAGE_CONCURRENCY), 3))
+    return min(64, max(1, value))
+
+
+def set_image_concurrency(db: Session, value: int) -> int:
+    value = int(value)
+    if value < 1 or value > 64:
+        raise ValueError("图片并发必须在 1 到 64 之间")
+    _write(db, IMAGE_CONCURRENCY, value)
+    return value
+
+
 def snapshot(db: Session) -> dict:
     """一次性读出全部设置，供后台页面使用。"""
     return {
@@ -115,4 +133,5 @@ def snapshot(db: Session) -> dict:
         "audio_cost_yuan_per_second": audio_cost_yuan_per_second(db),
         "audio_concurrency": audio_concurrency(db),
         "audio_min_seconds": audio_min_seconds(db),
+        "image_concurrency": image_concurrency(db),
     }

@@ -1,6 +1,6 @@
-"""语音请求的并发控制。
+"""并发控制：语音与图片请求共用同一套限流工具。
 
-并发数由后台「系统设置」决定，默认 5（与豆包 Seed-Audio 的默认并发一致）。
+并发数由后台「系统设置」分别配置，语音默认 5、图片默认 3。
 任务队列本身是单 worker 串行，所以这里限制的是「同一条任务内同时在飞的请求数」。
 """
 
@@ -17,16 +17,18 @@ MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 64
 
 
-def clamp(value: object) -> int:
+def clamp(value: object, default: int = DEFAULT_CONCURRENCY) -> int:
     try:
         workers = int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        return DEFAULT_CONCURRENCY
+        return default
     return max(MIN_CONCURRENCY, min(MAX_CONCURRENCY, workers))
 
 
 def run_many(
-    fn: Callable[[T], R], items: Iterable[T], workers: int = DEFAULT_CONCURRENCY
+    fn: Callable[[T], R],
+    items: Iterable[T],
+    workers: int = DEFAULT_CONCURRENCY,
 ) -> list[R]:
     """按顺序返回结果；并发不超过 ``workers``。
 

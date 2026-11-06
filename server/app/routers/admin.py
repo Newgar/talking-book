@@ -76,8 +76,9 @@ class PriceIn(BaseModel):
 class SettingsIn(BaseModel):
     points_per_yuan: int | None = Field(default=None, ge=0, le=1_000_000)
     audio_cost_yuan_per_second: float | None = Field(default=None, ge=0, le=100)
-    audio_concurrency: int | None = Field(default=None, ge=0, le=64)
+    audio_concurrency: int | None = Field(default=None, ge=0)
     audio_min_seconds: float | None = Field(default=None, ge=0, le=120)
+    image_concurrency: int | None = Field(default=None, ge=0)
 
 
 class TemplateIn(BaseModel):
@@ -490,6 +491,11 @@ def list_prices(db: Session = Depends(get_db)) -> dict:
 
 @protected.post("/prices")
 def upsert_price(body: PriceIn, db: Session = Depends(get_db)) -> dict:
+    if body.unit.strip().lower() in {"page", "call"}:
+        raise HTTPException(
+            status_code=400,
+            detail="按 page / call 计价已废弃，请使用 image / ktoken / second",
+        )
     price = db.scalar(select(Price).where(Price.kind == body.kind))
     if price is None:
         price = Price(
@@ -526,6 +532,8 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             system_settings.set_audio_concurrency(db, body.audio_concurrency)
         if body.audio_min_seconds is not None:
             system_settings.set_audio_min_seconds(db, body.audio_min_seconds)
+        if body.image_concurrency is not None:
+            system_settings.set_image_concurrency(db, body.image_concurrency)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"settings": system_settings.snapshot(db)}

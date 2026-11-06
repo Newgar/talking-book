@@ -18,6 +18,7 @@ def test_admin_settings_defaults(client) -> None:
     body = response.json()["settings"]
     assert body["points_per_yuan"] == 100
     assert body["audio_concurrency"] == 5
+    assert body["image_concurrency"] == 3
     assert body["audio_min_seconds"] == 2
     assert body["audio_cost_yuan_per_second"] == pytest.approx(0.01667)
 
@@ -73,3 +74,25 @@ def test_admin_price_rejects_negative(client) -> None:
         json={"kind": "image", "unit": "image", "unit_price_yuan": -1},
     )
     assert response.status_code == 422
+
+
+def test_admin_price_rejects_legacy_units(client) -> None:
+    auth = _admin(client)
+    for unit in ("page", "call"):
+        response = client.post(
+            "/api/v1/admin/prices",
+            headers=auth,
+            json={"kind": f"legacy-{unit}", "unit": unit, "unit_price_yuan": 1},
+        )
+        assert response.status_code == 400, response.text
+
+
+def test_image_concurrency_bounds(client) -> None:
+    auth = _admin(client)
+    for value in (0, 65):
+        response = client.put(
+            "/api/v1/admin/settings",
+            headers=auth,
+            json={"image_concurrency": value},
+        )
+        assert response.status_code == 400, response.text

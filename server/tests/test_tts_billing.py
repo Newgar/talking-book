@@ -131,7 +131,7 @@ def test_tts_uses_configured_concurrency(client, monkeypatch) -> None:
         seen.append(int(workers))
         return [fn(item) for item in items]
 
-    monkeypatch.setattr("app.billing.audio_limit.run_many", fake_run_many)
+    monkeypatch.setattr("app.billing.concurrency.run_many", fake_run_many)
     monkeypatch.setattr(
         "app.tasks.queue.build_tts_provider", lambda api_key=None: FakeTts(2.0)
     )

@@ -72,6 +72,20 @@
           <span class="form-hint">短音频的最低计费时长</span>
         </el-form-item>
 
+        <el-divider content-position="left">图片服务</el-divider>
+
+        <el-form-item label="最大并发">
+          <el-input-number
+            v-model="form.image_concurrency"
+            :min="1"
+            :max="64"
+            :precision="0"
+            :step="1"
+            controls-position="right"
+          />
+          <span class="form-hint">同时在飞的生图请求数，默认 3</span>
+        </el-form-item>
+
         <el-alert
           v-if="ratioChanged"
           type="warning"
@@ -102,6 +116,7 @@ const form = reactive<SystemSettings>({
   audio_cost_yuan_per_second: 0.01667,
   audio_concurrency: 5,
   audio_min_seconds: 2,
+  image_concurrency: 3,
 });
 
 const ratioChanged = computed(
@@ -157,6 +172,7 @@ async function submit(): Promise<void> {
       audio_cost_yuan_per_second: form.audio_cost_yuan_per_second,
       audio_concurrency: form.audio_concurrency,
       audio_min_seconds: form.audio_min_seconds,
+      image_concurrency: form.image_concurrency,
     });
     Object.assign(form, settings);
     origin.value = { ...settings };

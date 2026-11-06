@@ -21,13 +21,24 @@ def test_default_prices_use_yuan_and_real_units(client) -> None:
     assert rows["audio"].unit_price_yuan == pytest.approx(0.05)
 
 
-def test_legacy_price_kinds_are_disabled(client) -> None:
-    with SessionLocal() as db:
-        rows = {row.kind: row for row in db.query(Price).all()}
+def test_legacy_page_and_call_prices_are_removed(client) -> None:
+    from app.db import seed_defaults
 
-    for legacy in ("outline", "prompt", "tts"):
-        if legacy in rows:
-            assert rows[legacy].active is False
+    with SessionLocal() as db:
+        db.add(
+            Price(kind="legacy-page", unit="page", unit_price=5, unit_price_yuan=0.05, active=True)
+        )
+        db.add(
+            Price(kind="legacy-call", unit="call", unit_price=2, unit_price_yuan=0.02, active=True)
+        )
+        db.commit()
+
+    seed_defaults()
+
+    with SessionLocal() as db:
+        units = {row.unit for row in db.query(Price).all()}
+    assert "page" not in units
+    assert "call" not in units
 
 
 def test_default_settings_seeded(client) -> None:

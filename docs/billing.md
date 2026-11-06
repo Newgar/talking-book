@@ -31,8 +31,11 @@
 | `audio_cost_yuan_per_second` | 0.01667 | 0 – 100 |
 | `audio_concurrency` | 5 | 1 – 64 |
 | `audio_min_seconds` | 2 | 0 – 120 |
+| `image_concurrency` | 3 | 1 – 64 |
 
 改比例时后台会二次确认，并提示对余额元价值的影响。
+
+> 按 `page` / `call` 计价的旧条目会在启动时自动删除；接口写入这两种单位会被拒绝（400）。
 
 ## 结算公式
 
@@ -73,5 +76,8 @@ cost_yuan = 实际秒数 × audio_cost_yuan_per_second  # 仅语音，按真实�
 
 ## 并发
 
-任务队列本身单 worker 串行；`audio_concurrency` 限制「同一条任务内同时在飞的请求数」。
-默认 5，与豆包 Seed-Audio 的默认并发一致；超出需要向豆包购买并发包。
+任务队列本身单 worker 串行；`audio_concurrency` / `image_concurrency` 分别限制
+「同一条任务内同时在飞的请求数」。
+
+- 语音默认 5，与豆包 Seed-Audio 的默认并发一致；超出需要向豆包购买并发包。
+- 图片默认 3，生图是重请求，过大容易触发上游限流。

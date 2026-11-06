@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from ..billing import audio_limit, credits, pricing, system_settings, usage
+from ..billing import concurrency, credits, pricing, system_settings, usage
 from ..config import settings
 from ..db import SessionLocal, get_price
 from ..models import Task, TaskStatus, TaskType, User, utcnow
@@ -190,20 +190,34 @@ def _run_images(
     if not isinstance(pages, list) or not pages:
         pages = [{"number": 1, "prompt": payload.get("prompt") or ""}]
     default_size = str(payload.get("size") or "1024x1024")
-    assets: list[dict] = []
-    total = len(pages)
+
+    jobs: list[tuple[int, dict, str]] = []
     for index, page in enumerate(pages):
-        if _cancelled(db, task.id):
-            return {"assets": assets, "cancelled": True}
-        page = page if isinstance(page, dict) else {}
-        prompt = str(page.get("image_prompt") or page.get("prompt") or payload.get("prompt") or "")
+        item = page if isinstance(page, dict) else {}
+        prompt = str(
+            item.get("image_prompt")
+            or item.get("prompt")
+            or payload.get("prompt")
+            or ""
+        )
         if not prompt.strip():
             raise ProviderError(f"第 {index + 1} 页缺少图片提示词")
-        number = int(page.get("number") or index + 1)
-        ref_image = _decode_ref_image(page.get("ref_image_b64"), index)
-        data = provider.edit(
-            ref_image, prompt, str(page.get("size") or default_size)
-        )
+        jobs.append((index, item, prompt))
+
+    def render(job: tuple[int, dict, str]) -> bytes:
+        index, item, prompt = job
+        ref_image = _decode_ref_image(item.get("ref_image_b64"), index)
+        return provider.edit(ref_image, prompt, str(item.get("size") or default_size))
+
+    workers = system_settings.image_concurrency(db)
+    images = concurrency.run_many(render, jobs, workers)
+
+    assets: list[dict] = []
+    total = len(jobs)
+    for index, ((_index, item, _prompt), data) in enumerate(zip(jobs, images)):
+        if _cancelled(db, task.id):
+            return {"assets": assets, "cancelled": True}
+        number = int(item.get("number") or index + 1)
         name = f"{number:03d}.png"
         store.write_asset(task.id, name, data)
         assets.append(_asset_public(name, len(data), "image/png"))
@@ -282,7 +296,7 @@ def _run_tts(
         )
 
     workers = system_settings.audio_concurrency(db)
-    produced = audio_limit.run_many(synthesize, jobs, workers)
+    produced = concurrency.run_many(synthesize, jobs, workers)
 
     seconds_total = 0.0
     detail: list[dict] = []

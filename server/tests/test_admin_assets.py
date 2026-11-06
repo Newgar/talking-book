@@ -100,7 +100,7 @@ def test_admin_requires_role(client):
         headers=headers(normal["token"]),
         json={
             "kind": "custom-test",
-            "unit": "call",
+            "unit": "image",
             "unit_price_yuan": 3,
             "active": True,
         },

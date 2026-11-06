@@ -94,6 +94,7 @@ export interface SystemSettings {
   audio_cost_yuan_per_second: number;
   audio_concurrency: number;
   audio_min_seconds: number;
+  image_concurrency: number;
 }
 
 export type SystemSettingsInput = Partial<SystemSettings>;
