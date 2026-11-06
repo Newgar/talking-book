@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import struct
 import uuid
 import wave
 from typing import Any
@@ -32,8 +33,44 @@ def _connect(url: str, headers: dict[str, str], timeout: float):
     )
 
 
+def _chunk_duration(data: bytes) -> float:
+    """按 RIFF 分块计算时长；data 块长度不可信时用真实文件长度。"""
+    if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return 0.0
+    pos = 12
+    channels = rate = bits = 0
+    while pos + 8 <= len(data):
+        tag = data[pos : pos + 4]
+        size = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
+        body = pos + 8
+        if tag == b"fmt ":
+            fmt = data[body : body + size]
+            if len(fmt) < 16:
+                return 0.0
+            _fmt, channels, rate, _byte_rate, _align, bits = struct.unpack(
+                "<HHIIHH", fmt[:16]
+            )
+        elif tag == b"data":
+            available = len(data) - body
+            # 流式 WAV 的 size 是 0x7FFFFFxx 占位值，超过真实字节数时按真实长度算。
+            payload = size if 0 < size <= available else available
+            block = channels * max(1, bits // 8)
+            if rate <= 0 or block <= 0 or payload <= 0:
+                return 0.0
+            return payload / (rate * block)
+        pos = body + size + (size & 1)
+    return 0.0
+
+
 def wav_duration(data: bytes) -> float:
-    """从 WAV 头解析时长；解析失败返回 0.0，由调用方按文本估算。"""
+    """从 WAV 头解析时长；解析失败返回 0.0，由调用方按文本估算。
+
+    百炼返回的是流式 WAV：RIFF 和 data 的长度字段是占位值，直接
+    ``wave.getnframes()`` 会把十几秒算成四万多秒，因此优先按真实字节数计算。
+    """
+    seconds = _chunk_duration(data)
+    if seconds > 0:
+        return round(seconds, 3)
     try:
         with wave.open(io.BytesIO(data), "rb") as handle:
             frames = handle.getnframes()

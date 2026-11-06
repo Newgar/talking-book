@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import struct
 
 import pytest
 
@@ -149,3 +150,23 @@ def test_request_id_uses_upstream_request_uuid(monkeypatch) -> None:
     result = provider.synthesize("你好", voice_ref="voice-abc")
 
     assert result.request_id == "req-upstream-1"
+
+
+def test_wav_duration_handles_streaming_header() -> None:
+    """百炼返回的 WAV 长度字段是占位值，不能直接信 wave.getnframes()。"""
+    frames = b"\x00\x00" * 24000  # 1 秒 24kHz 16bit 单声道
+    header = (
+        b"RIFF"
+        + struct.pack("<I", 0x7FFFFFBF)
+        + b"WAVE"
+        + b"fmt "
+        + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16)
+        + b"data"
+        + struct.pack("<I", 0x7FFFFF9B)
+    )
+
+    assert bailian_tts.wav_duration(header + frames) == pytest.approx(1.0)
+
+
+def test_wav_duration_still_reads_normal_header() -> None:
+    assert bailian_tts.wav_duration(silent_wav(2.0, 16000)) == pytest.approx(2.0)
