@@ -99,6 +99,12 @@ export interface Character {
   avatar?: string
   voice_file: string
   voice_id: string
+  /** 声音设计得到的音色描述。 */
+  voice_prompt?: string | null
+  /** 试音音频相对路径，例如 `voice/preview.wav`。 */
+  voice_preview?: string | null
+  /** 最近一次试音使用的 seed。 */
+  voice_seed?: number | null
   /** 参考图相对路径列表，例如 `ref/reference.png`；空表示未上传。 */
   ref_images?: string[]
   /** 兼容旧后端的单图字段。 */
@@ -116,6 +122,10 @@ export interface CharacterCreatePayload {
   art_style?: string | null
   ref_images?: string[]
   draft_image?: string | null
+  voice_id?: string | null
+  voice_prompt?: string | null
+  voice_preview?: string | null
+  voice_seed?: number | null
 }
 
 /** 编辑角色时后端只接受这些字段。 */
@@ -142,6 +152,25 @@ export interface CharacterPreviewResult {
   draft_id: string
   /** 例如 `characters/_drafts/<id>.png`。 */
   image: string
+}
+
+/** 第 3 步音色预览请求（win_py 转发到云端）。 */
+export interface VoicePreviewPayload {
+  name_cn: string
+  traits: string
+  ref_audio_b64?: string
+}
+
+/** 第 3 步音色预览返回：音色句柄 + 试音草稿。 */
+export interface VoicePreviewResult {
+  voice_key: string
+  voice_prompt: string | null
+  preview_text: string
+  seed: number | null
+  charged_points?: number
+  /** 例如 `characters/_drafts/voice/<id>.wav`。 */
+  audio_path: string
+  draft_id: string
 }
 
 /** `GET /styles` 的画风条目。 */

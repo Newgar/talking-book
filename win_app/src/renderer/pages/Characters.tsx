@@ -23,7 +23,6 @@ export function Characters() {
   const [notice, setNotice] = useState('')
   const [deleting, setDeleting] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [editing, setEditing] = useState<Character | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -43,19 +42,12 @@ export function Characters() {
   }, [load])
 
   function openCreate() {
-    setEditing(null)
-    setDialogOpen(true)
-  }
-
-  function openEdit(character: Character) {
-    setEditing(character)
     setDialogOpen(true)
   }
 
   async function handleSaved(saved: Character) {
     setNotice(`已保存角色「${saved.name_cn}」`)
     setDialogOpen(false)
-    setEditing(null)
     await load()
   }
 
@@ -80,7 +72,7 @@ export function Characters() {
     <div className="page">
       <PageHeader
         title="角色库"
-        description="角色可以跨绘本复用。点击卡片查看详情、编辑资料或重新生成形象。"
+        description="角色可以跨绘本复用。点击「新建角色」生成形象与音色。"
         actions={
           <>
             <button
@@ -123,17 +115,8 @@ export function Characters() {
               const avatar = characterRefUrl(character.id, character.avatar || refImage)
               return (
                 <article
-                  className="character-card character-card-clickable"
+                  className="character-card"
                   key={character.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => openEdit(character)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      openEdit(character)
-                    }
-                  }}
                 >
                   <div className="avatar avatar-large" aria-hidden="true">
                     <span>{character.name_cn.slice(0, 1) || '角'}</span>
@@ -163,7 +146,11 @@ export function Characters() {
                       ) : (
                         <Badge tone="muted">未上传参考图</Badge>
                       )}
-                      {character.voice_file ? <Badge tone="ok">已上传参考音频</Badge> : null}
+                      {character.voice_id ? (
+                        <Badge tone="ok">已生成音色</Badge>
+                      ) : character.voice_file ? (
+                        <Badge tone="ok">已上传参考音频</Badge>
+                      ) : null}
                     </div>
                   </div>
                   <button
@@ -186,10 +173,8 @@ export function Characters() {
 
       <CharacterDialog
         open={dialogOpen}
-        character={editing}
         onClose={() => {
           setDialogOpen(false)
-          setEditing(null)
         }}
         onSaved={(saved) => void handleSaved(saved)}
       />

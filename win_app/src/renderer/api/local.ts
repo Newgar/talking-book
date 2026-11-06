@@ -23,6 +23,8 @@ import type {
   ProjectSummary,
   TaskProgress,
   TemplateInfo,
+  VoicePreviewPayload,
+  VoicePreviewResult,
   WalletLedgerItem
 } from '../../shared/types'
 
@@ -239,7 +241,16 @@ export const charactersApi = {
   },
   /** 同步生成角色设计图草稿；后端最长等待 180 秒。 */
   preview: (payload: CharacterPreviewPayload) =>
-    local.post<CharacterPreviewResult>('/characters/preview', payload)
+    local.post<CharacterPreviewResult>('/characters/preview', payload),
+  /** 第 3 步：生成音色与试音（win_py 转发到云端）。 */
+  previewVoice: (payload: VoicePreviewPayload) =>
+    local.post<VoicePreviewResult>('/characters/voice/preview', payload),
+  /** 同音色重新合成试音（重抽）。 */
+  rerollVoice: (voiceKey: string, seed?: number) =>
+    local.post<VoicePreviewResult>('/characters/voice/reroll', {
+      voice_key: voiceKey,
+      ...(seed === undefined ? {} : { seed })
+    })
 }
 
 export const stylesApi = {

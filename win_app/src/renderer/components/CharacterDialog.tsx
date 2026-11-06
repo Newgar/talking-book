@@ -14,6 +14,7 @@ import {
   validateCharacterProfile,
   validateReferenceFile
 } from '../lib/characterProfile'
+import { VOICE_ACCEPT, canSaveVoice, validateVoiceFile } from '../lib/characterVoice'
 import { ErrorBanner, Loading } from './ui'
 
 const FALLBACK_STYLES: ArtStyle[] = [
@@ -24,11 +25,26 @@ const FALLBACK_STYLES: ArtStyle[] = [
 
 const PREFERRED_STYLE = '3d'
 
+type Step = 1 | 2 | 3
+
 function pickDefaultStyle(styles: ArtStyle[], current?: string | null): string {
   if (current && styles.some((style) => style.id === current)) return current
   if (styles.some((style) => style.id === PREFERRED_STYLE)) return PREFERRED_STYLE
   if (styles.some((style) => style.id === 'modern')) return 'modern'
   return styles[0]?.id || ''
+}
+
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = String(reader.result || '')
+      const index = text.indexOf(',')
+      resolve(index >= 0 ? text.slice(index + 1) : text)
+    }
+    reader.onerror = () => reject(reader.error || new Error('读取失败'))
+    reader.readAsDataURL(file)
+  })
 }
 
 interface CharacterDialogProps {
@@ -46,7 +62,8 @@ export function CharacterDialog({
   onSaved
 }: CharacterDialogProps) {
   const editing = Boolean(character)
-  const [step, setStep] = useState<1 | 2>(1)
+  const totalSteps = editing ? 2 : 3
+  const [step, setStep] = useState<Step>(1)
   const [nameCn, setNameCn] = useState('')
   const [traits, setTraits] = useState('')
   const [originType, setOriginType] = useState<CharacterOrigin>('original')
@@ -65,6 +82,16 @@ export function CharacterDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
+  /** 第 3 步：参考音频与试音。 */
+  const [refAudioB64, setRefAudioB64] = useState('')
+  const [refAudioName, setRefAudioName] = useState('')
+  const [voiceKey, setVoiceKey] = useState('')
+  const [voicePrompt, setVoicePrompt] = useState('')
+  const [previewAudioPath, setPreviewAudioPath] = useState('')
+  const [previewText, setPreviewText] = useState('')
+  const [voiceSeed, setVoiceSeed] = useState<number | null>(null)
+  const [voiceGenerating, setVoiceGenerating] = useState(false)
+
   useEffect(() => {
     if (!open) return
     setStep(1)
@@ -82,6 +109,14 @@ export function CharacterDialog({
     setSaving(false)
     setError('')
     setStylesNotice('')
+    setRefAudioB64('')
+    setRefAudioName('')
+    setVoiceKey(character?.voice_id ?? '')
+    setVoicePrompt(character?.voice_prompt ?? '')
+    setPreviewAudioPath(character?.voice_preview ?? '')
+    setPreviewText('')
+    setVoiceSeed(character?.voice_seed ?? null)
+    setVoiceGenerating(false)
   }, [open, character])
 
   useEffect(() => {
@@ -110,7 +145,7 @@ export function CharacterDialog({
     }
   }, [open, character])
 
-  const busy = generating || saving || refUploading
+  const busy = generating || saving || refUploading || voiceGenerating
   const existingAvatar = useMemo(
     () =>
       character
@@ -129,6 +164,19 @@ export function CharacterDialog({
     }
     setError('')
     setStep(2)
+  }
+
+  function goVoice() {
+    if (!editing && !currentDraft) {
+      setError('请先生成并选择角色形象')
+      return
+    }
+    if (!editing && originType === 'existing' && !refPath) {
+      setError('已有角色需要先上传一张参考图')
+      return
+    }
+    setError('')
+    setStep(3)
   }
 
   async function handleRefChange(file: File | undefined) {
@@ -150,6 +198,98 @@ export function CharacterDialog({
       setError(`参考图上传失败：${toChineseError(uploadError)}`)
     } finally {
       setRefUploading(false)
+    }
+  }
+
+  function clearRef() {
+    setRefPath('')
+    setRefName('')
+  }
+
+  async function handleVoiceChange(file: File | undefined) {
+    if (!file) return
+    const invalid = validateVoiceFile(file)
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    setError('')
+    try {
+      const encoded = await readBase64(file)
+      setRefAudioB64(encoded)
+      setRefAudioName(file.name)
+      // 换了参考音色，旧的音色与试音作废。
+      setVoiceKey('')
+      setVoicePrompt('')
+      setPreviewAudioPath('')
+      setPreviewText('')
+      setVoiceSeed(null)
+    } catch {
+      setRefAudioB64('')
+      setRefAudioName('')
+      setError('参考音频读取失败，请换一个文件')
+    }
+  }
+
+  function clearVoiceAudio() {
+    setRefAudioB64('')
+    setRefAudioName('')
+    setVoiceKey('')
+    setVoicePrompt('')
+    setPreviewAudioPath('')
+    setPreviewText('')
+    setVoiceSeed(null)
+  }
+
+  function voicePreviewUrl(): string {
+    const path = (previewAudioPath || '').trim()
+    if (!path) return ''
+    if (character && !path.startsWith('characters/')) {
+      return characterRefUrl(character.id, path)
+    }
+    return draftAssetUrl(path)
+  }
+
+  async function generateVoice() {
+    const profileError = validateCharacterProfile(nameCn, traits)
+    if (profileError) {
+      setStep(1)
+      setError(profileError)
+      return
+    }
+    setVoiceGenerating(true)
+    setError('')
+    try {
+      const result = await charactersApi.previewVoice({
+        name_cn: nameCn.trim(),
+        traits: traits.trim(),
+        ...(refAudioB64 ? { ref_audio_b64: refAudioB64 } : {})
+      })
+      setVoiceKey(result.voice_key)
+      setVoicePrompt(result.voice_prompt ?? '')
+      setPreviewAudioPath(result.audio_path)
+      setPreviewText(result.preview_text)
+      setVoiceSeed(result.seed)
+    } catch (previewError) {
+      setError(toChineseError(previewError))
+    } finally {
+      setVoiceGenerating(false)
+    }
+  }
+
+  async function rerollVoice() {
+    if (!voiceKey) return
+    setVoiceGenerating(true)
+    setError('')
+    try {
+      const result = await charactersApi.rerollVoice(voiceKey)
+      setPreviewAudioPath(result.audio_path)
+      setPreviewText(result.preview_text)
+      setVoiceSeed(result.seed)
+    } catch (previewError) {
+      setError(toChineseError(previewError))
+    } finally {
+      setVoiceGenerating(false)
     }
   }
 
@@ -237,11 +377,15 @@ export function CharacterDialog({
       setError('原创角色必须选择画风')
       return
     }
+    if (!editing && !canSaveVoice(voiceKey, previewAudioPath)) {
+      setError('请先生成音色并试听')
+      return
+    }
 
     setSaving(true)
     setError('')
     try {
-      const profile = {
+      const base = {
         name_cn: nameCn.trim(),
         traits: traits.trim(),
         ...(originType === 'original' ? { art_style: artStyle } : { art_style: null }),
@@ -249,12 +393,16 @@ export function CharacterDialog({
         ...(currentDraft ? { draft_image: currentDraft } : {})
       }
       const saved = character
-        ? await charactersApi.update(character.id, profile)
+        ? await charactersApi.update(character.id, base)
         : await charactersApi.create({
             id: createCharacterId(),
             name_en: '',
             origin_type: originType,
-            ...profile
+            ...base,
+            voice_id: voiceKey,
+            voice_prompt: voicePrompt || null,
+            voice_preview: previewAudioPath,
+            voice_seed: voiceSeed
           })
       onSaved(saved)
       onClose()
@@ -266,13 +414,7 @@ export function CharacterDialog({
   }
 
   return (
-    <div
-      className="modal-overlay"
-      role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
-      }}
-    >
+    <div className="modal-overlay" role="presentation">
       <div
         className="modal character-modal"
         role="dialog"
@@ -283,7 +425,11 @@ export function CharacterDialog({
           <div>
             <h2>{editing ? `编辑角色：${character?.name_cn || ''}` : '新建角色'}</h2>
             <p className="muted small">
-              {step === 1 ? '第 1 步 / 共 2 步 · 角色资料' : '第 2 步 / 共 2 步 · 生成角色形象'}
+              {step === 1
+                ? `第 1 步 / 共 ${totalSteps} 步 · 角色资料`
+                : step === 2
+                  ? `第 2 步 / 共 ${totalSteps} 步 · 生成角色形象`
+                  : '第 3 步 / 共 3 步 · 生成角色音色'}
             </p>
           </div>
           <button
@@ -324,10 +470,10 @@ export function CharacterDialog({
                 />
               </label>
               <p className="muted small">
-                名字与性格/特点会写进角色卡，生图时用于保持角色形象一致。
+                名字与性格/特点会写进角色卡，生图和音色设计都会用到。
               </p>
             </div>
-          ) : (
+          ) : step === 2 ? (
             <div className="stack">
               {editing ? (
                 <p className="muted small">
@@ -409,6 +555,16 @@ export function CharacterDialog({
                       }}
                     />
                   </label>
+                  {refPath ? (
+                    <button
+                      type="button"
+                      className="button button-small button-danger"
+                      disabled={busy}
+                      onClick={clearRef}
+                    >
+                      删除参考图
+                    </button>
+                  ) : null}
                   <span className="muted small">
                     {refName || '支持 png / jpg / webp，不超过 10MB'}
                   </span>
@@ -459,20 +615,96 @@ export function CharacterDialog({
                   <img src={draftAssetUrl(currentDraft)} alt="当前角色图" />
                 </div>
               ) : null}
+
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => void generate()}
+              >
+                {generating ? '生成中…' : currentDraft ? '重新生成' : '生成角色形象'}
+              </button>
+            </div>
+          ) : (
+            <div className="stack">
+              <p className="muted small">
+                不上传参考音频时，会根据名字和特点生成音色；上传后按参考音频复刻。
+              </p>
+
+              <div className="field">
+                <span>参考音色（选填）</span>
+                <div className="ref-upload-row">
+                  <label className={`button button-small${busy ? ' disabled' : ''}`}>
+                    {refAudioName ? '更换参考音频' : '上传参考音频'}
+                    <input
+                      type="file"
+                      accept={VOICE_ACCEPT}
+                      hidden
+                      disabled={busy}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        event.target.value = ''
+                        void handleVoiceChange(file)
+                      }}
+                    />
+                  </label>
+                  {refAudioName ? (
+                    <button
+                      type="button"
+                      className="button button-small button-danger"
+                      disabled={busy}
+                      onClick={clearVoiceAudio}
+                    >
+                      删除参考音频
+                    </button>
+                  ) : null}
+                  <span className="muted small">
+                    {refAudioName || '支持 wav / mp3，不超过 10MB'}
+                  </span>
+                </div>
+              </div>
+
+              {voiceGenerating ? (
+                <Loading label="正在生成音色和试音，最长可能需要 60 秒，请勿关闭窗口…" />
+              ) : null}
+
+              {voiceKey ? (
+                <div className="draft-card">
+                  <div className="draft-card-title">试音</div>
+                  <audio controls src={voicePreviewUrl()} style={{ width: '100%' }} />
+                  {voicePrompt ? (
+                    <p className="muted small">音色描述：{voicePrompt}</p>
+                  ) : null}
+                  {previewText ? (
+                    <p className="muted small">试音文本：{previewText}</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {!voiceKey && !voiceGenerating ? (
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={busy}
+                  onClick={() => void generateVoice()}
+                >
+                  生成音色
+                </button>
+              ) : null}
             </div>
           )}
         </div>
 
         <div className="modal-footer">
           <div className="inline-actions">
-            {step === 2 ? (
+            {step > 1 ? (
               <button
                 type="button"
                 className="button"
                 disabled={busy}
                 onClick={() => {
                   setError('')
-                  setStep(1)
+                  setStep((step - 1) as Step)
                 }}
               >
                 上一步
@@ -487,20 +719,42 @@ export function CharacterDialog({
               <button type="button" className="button button-primary" onClick={goNext}>
                 下一步
               </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                  onClick={() => void generate()}
-                >
-                  {generating ? '生成中…' : currentDraft ? '重新生成' : '生成角色形象'}
-                </button>
+            ) : step === 2 ? (
+              editing ? (
                 <button
                   type="button"
                   className="button button-primary"
                   disabled={busy || Boolean(newDraft)}
+                  onClick={() => void save()}
+                >
+                  {saving ? '保存中…' : '保存'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={busy}
+                  onClick={goVoice}
+                >
+                  下一步
+                </button>
+              )
+            ) : (
+              <>
+                {voiceKey ? (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    onClick={() => void rerollVoice()}
+                  >
+                    {voiceGenerating ? '重抽中…' : '重抽'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={busy || !canSaveVoice(voiceKey, previewAudioPath)}
                   onClick={() => void save()}
                 >
                   {saving ? '保存中…' : '保存'}
