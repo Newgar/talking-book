@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import logging
 import threading
 import time
 from typing import Any
@@ -18,10 +19,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .. import voice_store
 from ..billing import system_settings
 from ..config import settings
 from ..models import BailianVoice, utcnow
 from .base import ProviderError
+
+logger = logging.getLogger("diandushu.voice")
 
 DEFAULT_TARGET_MODEL = "qwen-audio-3.1-tts-flash"
 POLL_ATTEMPTS = 60
@@ -30,6 +34,11 @@ MAX_ATTEMPTS = 3
 
 _ENROLLMENT_MODEL = "voice-enrollment"
 _BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+_EXT_BY_MIME = {
+    "audio/wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+}
 
 #: 进程内按「用户:指纹:目标模型」串行化，避免并发重复创建扣费。
 _LOCKS: dict[str, threading.Lock] = {}
@@ -73,6 +82,12 @@ def headers() -> dict[str, str]:
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
+
+
+def current_model() -> str:
+    """当前用于合成和音色注册的百炼模型。"""
+    model = (settings.bailian_tts_model or "").strip()
+    return model or DEFAULT_TARGET_MODEL
 
 
 def _post(
@@ -358,6 +373,12 @@ def _create_and_poll(
     row.create_cost_yuan = system_settings.voice_create_cost_yuan(db)
     row.status = "creating"
     row.error = None
+    try:
+        suffix = _EXT_BY_MIME.get(_mime_of(sample), ".bin")
+        row.sample_path = voice_store.save(row.user_id, sample, suffix)
+    except (OSError, voice_store.VoiceSampleError) as exc:
+        # 落盘失败不能让已经建好的音色不可用，只是以后无法自动重建。
+        logger.warning("音色 %s 参考音频落盘失败：%s", row.id, exc)
     db.commit()
     return _poll_until_ready(db, row), True
 
@@ -413,6 +434,10 @@ def resolve_voice_id(db: Session, user_id: int, voice_key: str) -> str:
         raise ProviderError("音色不存在或不属于当前用户")
     if row.status != "ok" or not row.voice_id:
         raise ProviderError("音色尚未就绪，请稍后重试")
+    if row.target_model != current_model():
+        raise ProviderError(
+            f"音色由 {row.target_model} 创建，当前模型是 {current_model()}，请重建音色"
+        )
     row.last_used_at = utcnow()
     db.commit()
     return row.voice_id

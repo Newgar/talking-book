@@ -56,6 +56,7 @@ def ensure_storage() -> None:
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
     settings.asset_dir.mkdir(parents=True, exist_ok=True)
+    settings.voice_dir.mkdir(parents=True, exist_ok=True)
 
 
 def init_db() -> None:

@@ -66,6 +66,7 @@ class Settings:
     admin_password: str = "admin123"
     asset_ttl_hours: int = 24
     asset_dir: Path = Path("data/tmp")
+    voice_dir: Path = Path("data/voices")
     machine_salt: str = "dev-machine-salt-change-me"
     cleanup_interval_seconds: int = 3600
 
@@ -108,6 +109,7 @@ def load_settings() -> Settings:
         admin_password=os.getenv("ADMIN_PASSWORD", "admin123"),
         asset_ttl_hours=_env_int("ASSET_TTL_HOURS", 24),
         asset_dir=Path(os.getenv("ASSET_DIR", "data/tmp")),
+        voice_dir=Path(os.getenv("VOICE_DIR", "data/voices")),
         machine_salt=os.getenv("MACHINE_SALT", "dev-machine-salt-change-me"),
         cleanup_interval_seconds=_env_int("CLEANUP_INTERVAL_SECONDS", 3600),
     )

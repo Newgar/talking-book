@@ -265,3 +265,50 @@ def test_create_payload_uses_detected_audio_mime() -> None:
         b"\x00\x00\x00\x18ftypM4A ", "d1", "qwen-audio-3.1-tts-flash"
     )
     assert m4a["input"]["audio"].startswith("data:audio/mp4;base64,")
+
+
+def test_successful_create_persists_sample(client, monkeypatch) -> None:
+    post, _calls = _scripted_post(
+        {
+            "create_voice": (
+                200,
+                {"output": {"voice_id": "voice-1"}, "usage": {"count": 1}},
+            ),
+            "query_voice": (200, {"output": {"status": "OK"}}),
+        }
+    )
+    monkeypatch.setattr(bailian_voices, "_post", post)
+
+    with SessionLocal() as db:
+        row, created = bailian_voices.ensure_voice(db, 1, SAMPLE)
+        relative = row.sample_path
+
+    assert created is True
+    assert relative, "创建成功后必须记录样本路径"
+    from app import voice_store
+
+    assert voice_store.read(relative) == SAMPLE
+
+
+def test_resolve_rejects_model_mismatch(client, monkeypatch) -> None:
+    post, _calls = _scripted_post(
+        {
+            "create_voice": (
+                200,
+                {"output": {"voice_id": "voice-1"}, "usage": {"count": 1}},
+            ),
+            "query_voice": (200, {"output": {"status": "OK"}}),
+        }
+    )
+    monkeypatch.setattr(bailian_voices, "_post", post)
+    with SessionLocal() as db:
+        bailian_voices.ensure_voice(db, 1, SAMPLE)
+
+    monkeypatch.setattr(
+        bailian_voices, "current_model", lambda: "qwen-audio-3.1-tts-plus"
+    )
+    with SessionLocal() as db:
+        with pytest.raises(ProviderError) as error:
+            bailian_voices.resolve_voice_id(db, 1, "bv_1")
+
+    assert "模型" in str(error.value)
