@@ -34,6 +34,9 @@ uvicorn app.main:app --reload
 
 ## 环境变量
 
+文本模型、图片模型不在环境变量里配置，改由后台「系统设置 → 文本与图片模型」维护；
+保存时会向 new-api 的 `/api/pricing` 校验模型名，校验失败则不落库。
+
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./data/app.db` | SQLAlchemy 连接串 |

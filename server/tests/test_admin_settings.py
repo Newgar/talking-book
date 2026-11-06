@@ -10,6 +10,7 @@ from helpers import admin_login, grant, headers, register, wait_task
 
 from app.db import SessionLocal
 from app.models import SystemFlag
+from app.providers import newapi_admin
 from app.providers.base import TtsResult
 from app.providers.mock import silent_wav
 
@@ -36,6 +37,9 @@ def test_admin_settings_defaults(client) -> None:
     assert body["bailian_api_key_configured"] is False
     # 模型不再作为可配置项暴露
     assert "bailian_tts_model" not in body
+    # 文本 / 图片模型默认未配置，不读环境变量
+    assert body["text_model"] == ""
+    assert body["image_model"] == ""
 
 
 def test_admin_settings_rejects_zero_ratio(client) -> None:
@@ -197,6 +201,154 @@ def test_admin_empty_key_clears_it(client) -> None:
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["settings"]["bailian_api_key_configured"] is False
     assert "BAILIAN_API_KEY" not in os.environ
+
+
+def _mock_pricing(monkeypatch, names: list[str]) -> None:
+    monkeypatch.setattr(
+        "app.providers.newapi_admin.list_pricing_models", lambda: list(names)
+    )
+
+
+def test_admin_saves_validated_models(client, monkeypatch) -> None:
+    _mock_pricing(monkeypatch, ["gpt-4o-mini", "gpt-image-1"])
+    # 环境变量不应参与模型名称的读写
+    monkeypatch.setenv("NEWAPI_CHAT_MODEL", "env-should-not-win")
+    monkeypatch.setenv("NEWAPI_IMAGE_MODEL", "env-should-not-win")
+    auth = _admin(client)
+
+    saved = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"text_model": " gpt-4o-mini ", "image_model": "gpt-image-1"},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()["settings"]
+    assert body["text_model"] == "gpt-4o-mini"
+    assert body["image_model"] == "gpt-image-1"
+
+    reread = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert reread["text_model"] == "gpt-4o-mini"
+    assert reread["image_model"] == "gpt-image-1"
+
+
+def test_admin_rejects_unknown_model_without_writing_others(client, monkeypatch) -> None:
+    _mock_pricing(monkeypatch, ["gpt-4o-mini"])
+    auth = _admin(client)
+
+    response = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"text_model": "missing-model", "points_per_yuan": 55},
+    )
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "new-api 中找不到模型：missing-model" in detail
+
+    body = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert body["text_model"] == ""
+    # 校验失败时其它字段也不能落库
+    assert body["points_per_yuan"] == 100
+
+
+def test_admin_model_validation_reports_newapi_failure(client, monkeypatch) -> None:
+    def boom() -> list[str]:
+        raise newapi_admin.NewAPIError("连接被拒绝")
+
+    monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
+    auth = _admin(client)
+
+    response = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"text_model": "gpt-4o-mini", "points_per_yuan": 55},
+    )
+    assert response.status_code == 502, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith("模型名称校验失败：")
+    assert "连接被拒绝" in detail
+
+    body = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert body["text_model"] == ""
+    assert body["points_per_yuan"] == 100
+
+
+def test_admin_skips_validation_for_unchanged_model(client, monkeypatch) -> None:
+    _mock_pricing(monkeypatch, ["gpt-4o-mini"])
+    auth = _admin(client)
+    saved = client.put(
+        "/api/v1/admin/settings", headers=auth, json={"text_model": "gpt-4o-mini"}
+    )
+    assert saved.status_code == 200, saved.text
+
+    def boom() -> list[str]:
+        raise newapi_admin.NewAPIError("new-api 已下线")
+
+    monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
+    response = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"text_model": " gpt-4o-mini ", "audio_concurrency": 8},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["settings"]["audio_concurrency"] == 8
+
+
+def test_admin_can_clear_model(client, monkeypatch) -> None:
+    _mock_pricing(monkeypatch, ["gpt-4o-mini"])
+    auth = _admin(client)
+    saved = client.put(
+        "/api/v1/admin/settings", headers=auth, json={"text_model": "gpt-4o-mini"}
+    )
+    assert saved.status_code == 200, saved.text
+
+    def boom() -> list[str]:
+        raise newapi_admin.NewAPIError("清除配置不应联网")
+
+    monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
+    cleared = client.put(
+        "/api/v1/admin/settings", headers=auth, json={"text_model": ""}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["settings"]["text_model"] == ""
+
+    reread = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert reread["text_model"] == ""
+
+
+def test_list_pricing_models_parses_and_dedupes(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi_admin,
+        "_get_public",
+        lambda path: {
+            "auto_groups": ["default"],
+            "data": [
+                {"model_name": "gpt-image-2.5", "supported_endpoint_types": ["image-generation"]},
+                {"model_name": " gpt-4o-mini "},
+                {"model_name": "gpt-4o-mini"},
+                {"model_name": ""},
+                {"model_name": None},
+                {"other": "no-name"},
+            ],
+        },
+    )
+    assert newapi_admin.list_pricing_models() == ["gpt-image-2.5", "gpt-4o-mini"]
+
+
+def test_list_pricing_models_rejects_bad_structure(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi_admin, "_get_public", lambda path: {"auto_groups": ["default"]}
+    )
+    with pytest.raises(newapi_admin.NewAPIError):
+        newapi_admin.list_pricing_models()
+
+
+def test_ensure_models_available_reports_all_missing(monkeypatch) -> None:
+    _mock_pricing(monkeypatch, ["gpt-4o-mini"])
+    with pytest.raises(newapi_admin.ModelsNotFoundError) as excinfo:
+        newapi_admin.ensure_models_available(["missing-a", "gpt-4o-mini", "missing-b"])
+    message = str(excinfo.value)
+    assert "missing-a" in message
+    assert "missing-b" in message
 
 
 def test_task_uses_tts_provider_from_database(client, monkeypatch) -> None:

@@ -161,6 +161,20 @@ describe("admin api", () => {
     });
   });
 
+  it("保存系统设置时携带文本与图片模型名", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      settings: { text_model: "gpt-4o-mini", image_model: "gpt-image-1" },
+    });
+
+    await saveSettings({ text_model: "gpt-4o-mini", image_model: "gpt-image-1" });
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/settings",
+      method: "put",
+      data: { text_model: "gpt-4o-mini", image_model: "gpt-image-1" },
+    });
+  });
+
   it("画风列表走 GET /admin/styles 并解包 styles", async () => {
     mockedRequest.mockResolvedValueOnce({
       styles: [{ id: "guofeng", name: "国风", prompt: "水墨画", active: true, sort: 0 }],

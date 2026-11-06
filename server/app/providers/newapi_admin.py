@@ -25,6 +25,9 @@ from ..models import User
 
 __all__ = [
     "NewAPIError",
+    "ModelsNotFoundError",
+    "ensure_models_available",
+    "list_pricing_models",
     "ensure_user_token",
     "get_request_log",
     "get_token_usage",
@@ -38,10 +41,15 @@ TOKEN_KEY_PATH = "/api/token/{token_id}/key"
 LOG_PATH = "/api/log/"
 LOG_STAT_PATH = "/api/log/stat"
 STATUS_PATH = "/api/status"
+PRICING_PATH = "/api/pricing"
 
 
 class NewAPIError(RuntimeError):
     """new-api 管理调用失败（HTTP 错误 / success=false / 结构异常 / 传输错误）。"""
+
+
+class ModelsNotFoundError(ValueError):
+    """请求的模型不在 new-api 价目表中。"""
 
 
 def _base_url() -> str:
@@ -87,6 +95,62 @@ def _request(
         message = str(body.get("message") or "未知错误")
         raise NewAPIError(f"new-api 管理接口业务错误：{message}")
     return body.get("data")
+
+
+def _get_public(path: str) -> Any:
+    """GET 免凭证的公开接口（不带任何鉴权头）。"""
+    if not _base_url():
+        raise NewAPIError("未配置 new-api 地址：请设置 NEWAPI_BASE_URL")
+    url = f"{_base_url()}{path}"
+    try:
+        with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
+            response = client.get(url, headers={"Accept": "application/json"})
+    except httpx.TimeoutException as exc:
+        raise NewAPIError("new-api 模型列表接口超时") from exc
+    except httpx.HTTPError as exc:
+        raise NewAPIError("无法连接 new-api 模型列表接口") from exc
+    if response.status_code < 200 or response.status_code >= 300:
+        raise NewAPIError(f"new-api 模型列表接口返回 HTTP {response.status_code}")
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise NewAPIError("new-api 模型列表接口返回了非 JSON 内容") from exc
+
+
+def list_pricing_models() -> list[str]:
+    """读取价目表里的模型名，去空、去重并保持原顺序。"""
+    body = _get_public(PRICING_PATH)
+    if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+        raise NewAPIError("new-api 价目表响应结构异常：缺少 data 列表")
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in body["data"]:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("model_name")
+        if not isinstance(raw, str):
+            continue
+        name = raw.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def ensure_models_available(names: list[str]) -> None:
+    """确认所有模型都在 new-api 价目表中，否则一次性报出全部缺失项。"""
+    wanted: list[str] = []
+    for raw in names or []:
+        name = str(raw or "").strip()
+        if name and name not in wanted:
+            wanted.append(name)
+    if not wanted:
+        return
+    available = set(list_pricing_models())
+    missing = [name for name in wanted if name not in available]
+    if missing:
+        raise ModelsNotFoundError("new-api 中找不到模型：" + "、".join(missing))
 
 
 def _find_token_id_by_name(name: str) -> int | None:

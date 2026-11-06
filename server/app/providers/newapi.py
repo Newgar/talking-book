@@ -105,15 +105,21 @@ def _post(path: str, *, api_key: str | None = None, **kwargs) -> httpx.Response:
 
 
 class NewApiChatProvider(ChatProvider):
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, model: str = "") -> None:
         self.api_key = api_key
+        self.model = (model or "").strip()
+
+    def _ensure_model(self) -> None:
+        if not self.model:
+            raise ProviderError("尚未配置文本模型，请在后台「系统设置」中填写")
 
     def complete(self, messages: list[dict]) -> str:
+        self._ensure_model()
         response = _post(
             "/v1/chat/completions",
             api_key=self.api_key,
             json={
-                "model": settings.newapi_chat_model,
+                "model": self.model,
                 "messages": messages,
                 "temperature": 0.4,
             },
@@ -136,7 +142,7 @@ class NewApiChatProvider(ChatProvider):
         _record_call(
             response,
             modality="text",
-            model=settings.newapi_chat_model,
+            model=self.model,
             qty=qty,
             payload=payload,
         )
@@ -144,16 +150,22 @@ class NewApiChatProvider(ChatProvider):
 
 
 class NewApiImageProvider(ImageProvider):
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, model: str = "") -> None:
         self.api_key = api_key
+        self.model = (model or "").strip()
+
+    def _ensure_model(self) -> None:
+        if not self.model:
+            raise ProviderError("尚未配置图片模型，请在后台「系统设置」中填写")
 
     def edit(self, image: bytes, prompt: str, size: str = "1024x1024") -> bytes:
+        self._ensure_model()
         if image:
             response = _post(
                 "/v1/images/edits",
                 api_key=self.api_key,
                 data={
-                    "model": settings.newapi_image_model,
+                    "model": self.model,
                     "prompt": prompt,
                     "size": size,
                 },
@@ -165,7 +177,7 @@ class NewApiImageProvider(ImageProvider):
                 "/v1/images/generations",
                 api_key=self.api_key,
                 json={
-                    "model": settings.newapi_image_model,
+                    "model": self.model,
                     "prompt": prompt,
                     "size": size,
                     "n": 1,
@@ -175,7 +187,7 @@ class NewApiImageProvider(ImageProvider):
         _record_call(
             response,
             modality="image",
-            model=settings.newapi_image_model,
+            model=self.model,
             qty=1.0,
         )
         return data

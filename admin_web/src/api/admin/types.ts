@@ -103,6 +103,10 @@ export interface SystemSettings {
   bailian_api_key_configured: boolean;
   bailian_workspace_id: string;
   bailian_region: string;
+  /** 文本模型名（用于大纲与提示词），空串表示未配置 */
+  text_model: string;
+  /** 图片模型名（用于生图），空串表示未配置 */
+  image_model: string;
   /** 只写不读：留空表示不修改，提交空串表示清除 */
   doubao_api_key?: string;
   bailian_api_key?: string;

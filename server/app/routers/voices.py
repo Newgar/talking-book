@@ -315,7 +315,10 @@ def _chat_for(db: Session, user: User):
         return None
     try:
         newapi_admin.ensure_user_token(user, db)
-        return build_chat_provider(api_key=user.newapi_token_key)
+        return build_chat_provider(
+            api_key=user.newapi_token_key,
+            model=system_settings.text_model(db),
+        )
     except Exception:  # noqa: BLE001 - 模型不可用不能阻断建音色
         return None
 
@@ -414,7 +417,7 @@ def preview_voice(
     if text_points:
         usage.append(
             _preview_entry(
-                "text", settings.newapi_chat_model,
+                "text", system_settings.text_model(db),
                 (text_prompt_tokens + text_completion_tokens) / 1_000_000,
                 "mtoken", text_points, text_price, text_cost, ratio,
                 prompt_tokens=text_prompt_tokens,

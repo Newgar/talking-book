@@ -37,8 +37,6 @@ MOCK_PROVIDERS=0
 NEWAPI_BASE_URL=http://127.0.0.1:3000
 NEWAPI_KEY=sk-你的-token
 NEWAPI_ADMIN_TOKEN=你的管理令牌
-NEWAPI_CHAT_MODEL=gpt-4o-mini
-NEWAPI_IMAGE_MODEL=gpt-image-1
 NEWAPI_TTS_MODEL=tts-1
 
 # 计费换算（可选）
@@ -51,6 +49,15 @@ INITIAL_POINTS=1000
 - `NEWAPI_BASE_URL` **不要**带 `/v1`，代码会自己拼；
 - 模型名必须和 new-api 里配置的模型名完全一致；
 - `MOCK_PROVIDERS=1`（默认）时完全不联网，适合演示和测试。
+
+### 配置文本与图片模型
+
+文本模型和图片模型不再通过环境变量配置，改为在后台「系统设置 → 文本与图片模型」里填写 `text_model` 与 `image_model`：
+
+- 两项都没有默认值，留空表示未配置；未配置时生成大纲、生图会直接报中文错误；
+- 保存时会调用 new-api 的 `GET /api/pricing`（免凭证）核对 `data[].model_name`，只有模型名发生变化才校验；
+- 名字在价目表里找不到会提示「new-api 中找不到模型：xxx」，new-api 未启动或地址不对会提示「模型名称校验失败」，两种情况都无法保存；
+- 校验在写库之前完成，失败时同一次请求里的其它设置也不会落库；保存成功后运行时立即生效。
 
 ## 3. 重启
 
@@ -74,7 +81,8 @@ INITIAL_POINTS=1000
 | 现象 | 原因 |
 |---|---|
 | `云端模型服务返回错误（HTTP 401）` | `NEWAPI_KEY` 不对，或 new-api 里没有对应渠道 |
-| `HTTP 404` + 模型名 | `NEWAPI_*_MODEL` 与 new-api 上的模型名不一致 |
+| 保存模型名时提示「new-api 中找不到模型」 | 名字与 new-api 价目表（`data[].model_name`）不一致 |
+| 「模型名称校验失败」 | new-api 未启动或 `NEWAPI_BASE_URL` 地址不对 |
 | 生图失败，提示 edits 相关 | 渠道不支持 `images/edits`；没有参考图时应走 `generations` |
 | 配音是英文口音 / 声音不对 | 在角色库把 `voice_preset` 设成该渠道支持的音色名 |
 | 余额被扣但没产物 | 查 `server\data\tmp\<task_id>\` 与任务详情；失败会自动退款 |

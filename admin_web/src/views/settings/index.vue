@@ -46,6 +46,38 @@
           <span class="form-hint">元/秒（豆包刊例 1 元/分钟 ≈ 0.01667）</span>
         </el-form-item>
 
+        <el-divider content-position="left">文本与图片模型</el-divider>
+
+        <p class="form-tip">保存时会向 new-api 校验模型名，找不到无法保存</p>
+
+        <el-form-item label="文本模型">
+          <el-input
+            v-model="form.text_model"
+            maxlength="200"
+            style="width: 320px"
+            placeholder="例如 gpt-4o-mini"
+          />
+          <span class="form-hint">用于大纲与提示词</span>
+        </el-form-item>
+
+        <el-form-item label="图片模型">
+          <el-input
+            v-model="form.image_model"
+            maxlength="200"
+            style="width: 320px"
+            placeholder="例如 gpt-image-1"
+          />
+          <span class="form-hint">用于生图</span>
+        </el-form-item>
+
+        <el-alert
+          v-if="modelMissing"
+          type="warning"
+          :closable="false"
+          title="模型未配置"
+          description="未配置时大纲或生图会直接报错，请填写后保存"
+        />
+
         <el-divider content-position="left">语音出口</el-divider>
 
         <el-form-item label="当前出口">
@@ -238,6 +270,8 @@ const form = reactive<SystemSettings>({
   bailian_api_key_configured: false,
   bailian_workspace_id: "",
   bailian_region: "beijing",
+  text_model: "",
+  image_model: "",
   doubao_api_key: "",
   bailian_api_key: "",
 });
@@ -262,6 +296,10 @@ function resetSecretFields(): void {
   clearBailianKey.value = false;
 }
 
+const modelMissing = computed(
+  () => !form.text_model.trim() || !form.image_model.trim(),
+);
+
 const ratioChanged = computed(
   () => origin.value !== null && form.points_per_yuan !== origin.value.points_per_yuan,
 );
@@ -284,6 +322,8 @@ async function load(): Promise<void> {
   try {
     const settings = await fetchSettings();
     Object.assign(form, settings);
+    form.text_model = settings.text_model ?? "";
+    form.image_model = settings.image_model ?? "";
     resetSecretFields();
     origin.value = { ...settings };
   } catch (error) {
@@ -323,6 +363,8 @@ async function submit(): Promise<void> {
       tts_provider: form.tts_provider,
       bailian_workspace_id: form.bailian_workspace_id,
       bailian_region: form.bailian_region,
+      text_model: form.text_model,
+      image_model: form.image_model,
     };
     // 密钥：未填写且未点清除时不提交，避免把已保存的 Key 冲掉。
     if (clearDoubaoKey.value) {
@@ -338,6 +380,8 @@ async function submit(): Promise<void> {
 
     const settings = await saveSettings(payload);
     Object.assign(form, settings);
+    form.text_model = settings.text_model ?? "";
+    form.image_model = settings.image_model ?? "";
     resetSecretFields();
     origin.value = { ...settings };
     ElMessage.success("设置已保存");
@@ -357,6 +401,11 @@ onMounted(load);
 }
 .form-hint {
   margin-left: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.form-tip {
+  margin: 0 0 12px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }

@@ -31,6 +31,7 @@ from ..models import (
     utcnow,
     wallet_txn_public,
 )
+from ..providers import newapi_admin
 from ..security import create_token, hash_password, require_admin
 
 # 登录接口不挂管理员依赖；其余管理接口统一走 protected。
@@ -92,6 +93,9 @@ class SettingsIn(BaseModel):
     bailian_api_key: str | None = None
     bailian_workspace_id: str | None = None
     bailian_region: str | None = None
+    # None/缺省 = 不修改；"" = 清除；非空 = 覆盖并到 new-api 校验存在性
+    text_model: str | None = Field(default=None, max_length=200)
+    image_model: str | None = Field(default=None, max_length=200)
 
 
 class TemplateIn(BaseModel):
@@ -534,6 +538,32 @@ def get_system_settings(db: Session = Depends(get_db)) -> dict:
 
 @protected.put("/settings")
 def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> dict:
+    # 模型名校验必须在此之前完成：任一模型不存在，整次保存都不写入任何字段。
+    pending_models: list[str] = []
+    text_model: str | None = None
+    image_model: str | None = None
+    if body.text_model is not None:
+        value = body.text_model.strip()
+        if value != system_settings.text_model(db):
+            text_model = value
+            if value:
+                pending_models.append(value)
+    if body.image_model is not None:
+        value = body.image_model.strip()
+        if value != system_settings.image_model(db):
+            image_model = value
+            if value:
+                pending_models.append(value)
+    if pending_models:
+        try:
+            newapi_admin.ensure_models_available(pending_models)
+        except newapi_admin.ModelsNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except newapi_admin.NewAPIError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"模型名称校验失败：{exc}"
+            ) from exc
+
     try:
         if body.points_per_yuan is not None:
             system_settings.set_points_per_yuan(db, body.points_per_yuan)
@@ -570,6 +600,10 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             system_settings.set_bailian_workspace_id(db, body.bailian_workspace_id)
         if body.bailian_region is not None:
             system_settings.set_bailian_region(db, body.bailian_region)
+        if text_model is not None:
+            system_settings.set_text_model(db, text_model)
+        if image_model is not None:
+            system_settings.set_image_model(db, image_model)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"settings": system_settings.snapshot(db)}

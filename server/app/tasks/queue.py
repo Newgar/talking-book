@@ -170,15 +170,16 @@ def _asset_public(name: str, size: int, content_type: str) -> dict:
 
 def _run_outline(db: Session, task: Task, payload: dict, api_key: str | None = None) -> dict:
     page_count = _page_count(payload)
+    model = system_settings.text_model(db)
     outline = generate_outline(
         theme=str(payload.get("theme") or "动物园的一天"),
         page_count=page_count,
         characters=payload.get("characters") or [],
         style=payload.get("style") if isinstance(payload.get("style"), dict) else None,
         chat=(
-            build_chat_provider(api_key=api_key)
-            if api_key
-            else build_chat_provider()
+            build_chat_provider(api_key=api_key, model=model)
+            if model
+            else (build_chat_provider(api_key=api_key) if api_key else build_chat_provider())
         ),
     )
     _set_progress(db, task, 90)
@@ -188,9 +189,13 @@ def _run_outline(db: Session, task: Task, payload: dict, api_key: str | None = N
 def _run_images(
     db: Session, task: Task, payload: dict, api_key: str | None = None
 ) -> dict:
-    provider = (
-        build_image_provider(api_key=api_key) if api_key else build_image_provider()
-    )
+    model = system_settings.image_model(db)
+    if model:
+        provider = build_image_provider(api_key=api_key, model=model)
+    elif api_key:
+        provider = build_image_provider(api_key=api_key)
+    else:
+        provider = build_image_provider()
     pages = payload.get("pages")
     if not isinstance(pages, list) or not pages:
         pages = [{"number": 1, "prompt": payload.get("prompt") or ""}]

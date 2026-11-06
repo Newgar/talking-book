@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..billing import credits, usage
+from ..billing import credits, system_settings, usage
 from ..config import settings
 from ..db import get_db, get_price
 from ..models import Task, TaskStatus, TaskType, User
@@ -50,15 +50,20 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
             newapi_admin.ensure_user_token(user, db)
             api_key = user.newapi_token_key
         sink = start_usage_collection()
+        model = system_settings.text_model(db)
         result = generate_outline(
             theme=body.theme,
             page_count=body.page_count,
             characters=body.characters,
             style=body.style,
             chat=(
-                build_chat_provider(api_key=api_key)
-                if api_key
-                else build_chat_provider()
+                build_chat_provider(api_key=api_key, model=model)
+                if model
+                else (
+                    build_chat_provider(api_key=api_key)
+                    if api_key
+                    else build_chat_provider()
+                )
             ),
         )
         _unit, unit_price = get_price(db, TaskType.OUTLINE)

@@ -9,20 +9,24 @@ from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider
 from .mock import MockChatProvider, MockImageProvider, MockTtsProvider
 
 
-def build_chat_provider(api_key: str | None = None) -> ChatProvider:
+def build_chat_provider(
+    api_key: str | None = None, model: str = ""
+) -> ChatProvider:
     if settings.mock_providers:
         return MockChatProvider()
     from .newapi import NewApiChatProvider
 
-    return NewApiChatProvider(api_key=api_key)
+    return NewApiChatProvider(api_key=api_key, model=model)
 
 
-def build_image_provider(api_key: str | None = None) -> ImageProvider:
+def build_image_provider(
+    api_key: str | None = None, model: str = ""
+) -> ImageProvider:
     if settings.mock_providers:
         return MockImageProvider()
     from .newapi import NewApiImageProvider
 
-    return NewApiImageProvider(api_key=api_key)
+    return NewApiImageProvider(api_key=api_key, model=model)
 
 
 def tts_choice(payload: dict | None = None) -> str:

@@ -43,8 +43,6 @@ class Settings:
     newapi_base_url: str = "https://newapi.local"
     newapi_key: str = ""
     newapi_admin_token: str = ""
-    newapi_chat_model: str = "gpt-4o-mini"
-    newapi_image_model: str = "gpt-image-1"
     newapi_tts_model: str = "tts-1"
     doubao_api_key: str = ""
     doubao_audio_base_url: str = "https://openspeech.bytedance.com"
@@ -81,8 +79,6 @@ def load_settings() -> Settings:
         newapi_base_url=os.getenv("NEWAPI_BASE_URL", "https://newapi.local"),
         newapi_key=os.getenv("NEWAPI_KEY", ""),
         newapi_admin_token=os.getenv("NEWAPI_ADMIN_TOKEN", ""),
-        newapi_chat_model=os.getenv("NEWAPI_CHAT_MODEL", "gpt-4o-mini"),
-        newapi_image_model=os.getenv("NEWAPI_IMAGE_MODEL", "gpt-image-1"),
         newapi_tts_model=os.getenv("NEWAPI_TTS_MODEL", "tts-1"),
         doubao_api_key=os.getenv("DOUBAO_API_KEY", ""),
         doubao_audio_base_url=os.getenv(

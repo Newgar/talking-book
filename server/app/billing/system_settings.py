@@ -18,6 +18,10 @@ VOICE_CREATE_COST_YUAN = "voice_create_cost_yuan"
 BAILIAN_INPUT_PER_MTOKEN = "bailian_tts_input_yuan_per_mtoken"
 BAILIAN_OUTPUT_PER_MTOKEN = "bailian_tts_output_yuan_per_mtoken"
 
+#: 文本 / 图片模型名：只由管理员在后台填写，没有默认值，也不读环境变量。
+TEXT_MODEL = "text_model"
+IMAGE_MODEL = "image_model"
+
 #: 语音出口与密钥：后台可改，写入后立即同步到进程环境。
 TTS_PROVIDER = "tts_provider"
 DOUBAO_API_KEY = "doubao_api_key"
@@ -187,6 +191,35 @@ def set_bailian_tts_output_yuan_per_mtoken(db: Session, value: float) -> float:
     return value
 
 
+# ---------------------------------------------------------------- 模型名称
+
+
+def text_model(db: Session) -> str:
+    """后台配置的文本模型名；未配置时为空串。"""
+    return _db_text(db, TEXT_MODEL)
+
+
+def set_text_model(db: Session, value: str) -> str:
+    text = str(value or "").strip()
+    if len(text) > 200:
+        raise ValueError("文本模型名不能超过 200 个字符")
+    _write(db, TEXT_MODEL, text)
+    return text
+
+
+def image_model(db: Session) -> str:
+    """后台配置的图片模型名；未配置时为空串。"""
+    return _db_text(db, IMAGE_MODEL)
+
+
+def set_image_model(db: Session, value: str) -> str:
+    text = str(value or "").strip()
+    if len(text) > 200:
+        raise ValueError("图片模型名不能超过 200 个字符")
+    _write(db, IMAGE_MODEL, text)
+    return text
+
+
 # ------------------------------------------------------------ 语音出口与密钥
 
 
@@ -301,4 +334,6 @@ def snapshot(db: Session) -> dict:
         "bailian_api_key_configured": bool(bailian_api_key(db)),
         "bailian_workspace_id": bailian_workspace_id(db),
         "bailian_region": bailian_region(db),
+        "text_model": text_model(db),
+        "image_model": image_model(db),
     }
