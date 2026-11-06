@@ -232,6 +232,17 @@
   }
 }
 
+/*
+ * 表单页卡片：固定顶部说明/操作栏，表单区域自行滚动
+ */
+.page-card--form {
+  .el-card__body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+}
+
 .filter-bar {
   display: flex;
   flex-shrink: 0;
