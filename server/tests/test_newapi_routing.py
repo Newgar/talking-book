@@ -136,3 +136,15 @@ def test_image_without_model_raises(monkeypatch) -> None:
         newapi.NewApiImageProvider(model="").edit(b"", "一只粉猪")
     assert "未配置" in str(excinfo.value)
     assert "图片模型" in str(excinfo.value)
+
+
+def test_base_url_prefers_env(monkeypatch) -> None:
+    monkeypatch.setenv("NEWAPI_BASE_URL", " http://127.0.0.1:3000/ ")
+    assert newapi._base_url() == "http://127.0.0.1:3000"
+
+
+def test_post_without_base_url_raises(monkeypatch) -> None:
+    monkeypatch.delenv("NEWAPI_BASE_URL", raising=False)
+    with pytest.raises(ProviderError) as excinfo:
+        newapi._post("/v1/chat/completions", json={})
+    assert "未配置 new-api 地址" in str(excinfo.value)

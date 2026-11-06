@@ -203,9 +203,134 @@ def test_admin_empty_key_clears_it(client) -> None:
     assert "BAILIAN_API_KEY" not in os.environ
 
 
+def test_admin_settings_newapi_defaults(client) -> None:
+    auth = _admin(client)
+    body = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert body["newapi_base_url"] == ""
+    assert body["newapi_admin_token_configured"] is False
+
+
+def test_admin_saves_newapi_base_url(client) -> None:
+    auth = _admin(client)
+    saved = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"newapi_base_url": "  http://127.0.0.1:3000/  "},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["settings"]["newapi_base_url"] == "http://127.0.0.1:3000"
+    # 保存后立即同步到进程环境
+    assert os.environ["NEWAPI_BASE_URL"] == "http://127.0.0.1:3000"
+
+    reread = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert reread["newapi_base_url"] == "http://127.0.0.1:3000"
+
+
+def test_admin_rejects_invalid_newapi_base_url(client) -> None:
+    auth = _admin(client)
+    assert (
+        client.put(
+            "/api/v1/admin/settings",
+            headers=auth,
+            json={"newapi_base_url": "http://127.0.0.1:3000"},
+        ).status_code
+        == 200
+    )
+
+    for bad in ("127.0.0.1:3000", "ftp://x", "http://"):
+        response = client.put(
+            "/api/v1/admin/settings",
+            headers=auth,
+            json={"newapi_base_url": bad},
+        )
+        assert response.status_code == 400, response.text
+        assert "地址" in response.json()["detail"]
+
+    body = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert body["newapi_base_url"] == "http://127.0.0.1:3000"
+
+
+def test_admin_saves_and_clears_newapi_admin_token(client) -> None:
+    auth = _admin(client)
+
+    saved = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"newapi_admin_token": "sk-newapi-admin"},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()["settings"]
+    assert body["newapi_admin_token_configured"] is True
+    # 接口任何位置都不能回显明文令牌
+    assert "sk-newapi-admin" not in saved.text
+    assert os.environ["NEWAPI_ADMIN_TOKEN"] == "sk-newapi-admin"
+
+    # 未提交该字段时保留原值
+    omitted = client.put(
+        "/api/v1/admin/settings", headers=auth, json={"tts_provider": "mock"}
+    )
+    assert omitted.json()["settings"]["newapi_admin_token_configured"] is True
+
+    cleared = client.put(
+        "/api/v1/admin/settings", headers=auth, json={"newapi_admin_token": ""}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["settings"]["newapi_admin_token_configured"] is False
+    assert "NEWAPI_ADMIN_TOKEN" not in os.environ
+
+
+def test_admin_model_validation_uses_submitted_base_url(client, monkeypatch) -> None:
+    seen: dict[str, str | None] = {}
+
+    def fake_list(base_url=None) -> list[str]:
+        seen["base_url"] = base_url
+        return ["gpt-4o-mini"]
+
+    monkeypatch.setattr(
+        "app.providers.newapi_admin.list_pricing_models", fake_list
+    )
+    auth = _admin(client)
+
+    response = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={
+            "newapi_base_url": "http://127.0.0.1:3000",
+            "text_model": "gpt-4o-mini",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert seen["base_url"] == "http://127.0.0.1:3000"
+    assert (
+        response.json()["settings"]["newapi_base_url"] == "http://127.0.0.1:3000"
+    )
+
+
+def test_admin_model_without_base_url_is_rejected(client, monkeypatch) -> None:
+    def boom(*args, **kwargs):
+        raise AssertionError("地址为空时不应联网校验")
+
+    monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
+    auth = _admin(client)
+
+    response = client.put(
+        "/api/v1/admin/settings", headers=auth, json={"text_model": "gpt-4o-mini"}
+    )
+    assert response.status_code == 400, response.text
+    assert "未配置 new-api 地址" in response.json()["detail"]
+
+
+def test_newapi_admin_requires_base_url(monkeypatch) -> None:
+    monkeypatch.delenv("NEWAPI_BASE_URL", raising=False)
+    with pytest.raises(newapi_admin.NewAPIError) as excinfo:
+        newapi_admin.list_pricing_models()
+    assert "未配置 new-api 地址" in str(excinfo.value)
+
+
 def _mock_pricing(monkeypatch, names: list[str]) -> None:
     monkeypatch.setattr(
-        "app.providers.newapi_admin.list_pricing_models", lambda: list(names)
+        "app.providers.newapi_admin.list_pricing_models",
+        lambda base_url=None: list(names),
     )
 
 
@@ -219,7 +344,11 @@ def test_admin_saves_validated_models(client, monkeypatch) -> None:
     saved = client.put(
         "/api/v1/admin/settings",
         headers=auth,
-        json={"text_model": " gpt-4o-mini ", "image_model": "gpt-image-1"},
+        json={
+            "newapi_base_url": "http://127.0.0.1:3000",
+            "text_model": " gpt-4o-mini ",
+            "image_model": "gpt-image-1",
+        },
     )
     assert saved.status_code == 200, saved.text
     body = saved.json()["settings"]
@@ -238,7 +367,11 @@ def test_admin_rejects_unknown_model_without_writing_others(client, monkeypatch)
     response = client.put(
         "/api/v1/admin/settings",
         headers=auth,
-        json={"text_model": "missing-model", "points_per_yuan": 55},
+        json={
+            "newapi_base_url": "http://127.0.0.1:3000",
+            "text_model": "missing-model",
+            "points_per_yuan": 55,
+        },
     )
     assert response.status_code == 400, response.text
     detail = response.json()["detail"]
@@ -251,7 +384,7 @@ def test_admin_rejects_unknown_model_without_writing_others(client, monkeypatch)
 
 
 def test_admin_model_validation_reports_newapi_failure(client, monkeypatch) -> None:
-    def boom() -> list[str]:
+    def boom(base_url=None) -> list[str]:
         raise newapi_admin.NewAPIError("连接被拒绝")
 
     monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
@@ -260,7 +393,11 @@ def test_admin_model_validation_reports_newapi_failure(client, monkeypatch) -> N
     response = client.put(
         "/api/v1/admin/settings",
         headers=auth,
-        json={"text_model": "gpt-4o-mini", "points_per_yuan": 55},
+        json={
+            "newapi_base_url": "http://127.0.0.1:3000",
+            "text_model": "gpt-4o-mini",
+            "points_per_yuan": 55,
+        },
     )
     assert response.status_code == 502, response.text
     detail = response.json()["detail"]
@@ -276,11 +413,16 @@ def test_admin_skips_validation_for_unchanged_model(client, monkeypatch) -> None
     _mock_pricing(monkeypatch, ["gpt-4o-mini"])
     auth = _admin(client)
     saved = client.put(
-        "/api/v1/admin/settings", headers=auth, json={"text_model": "gpt-4o-mini"}
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={
+            "newapi_base_url": "http://127.0.0.1:3000",
+            "text_model": "gpt-4o-mini",
+        },
     )
     assert saved.status_code == 200, saved.text
 
-    def boom() -> list[str]:
+    def boom(base_url=None) -> list[str]:
         raise newapi_admin.NewAPIError("new-api 已下线")
 
     monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
@@ -297,11 +439,16 @@ def test_admin_can_clear_model(client, monkeypatch) -> None:
     _mock_pricing(monkeypatch, ["gpt-4o-mini"])
     auth = _admin(client)
     saved = client.put(
-        "/api/v1/admin/settings", headers=auth, json={"text_model": "gpt-4o-mini"}
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={
+            "newapi_base_url": "http://127.0.0.1:3000",
+            "text_model": "gpt-4o-mini",
+        },
     )
     assert saved.status_code == 200, saved.text
 
-    def boom() -> list[str]:
+    def boom(base_url=None) -> list[str]:
         raise newapi_admin.NewAPIError("清除配置不应联网")
 
     monkeypatch.setattr("app.providers.newapi_admin.list_pricing_models", boom)
@@ -319,7 +466,7 @@ def test_list_pricing_models_parses_and_dedupes(monkeypatch) -> None:
     monkeypatch.setattr(
         newapi_admin,
         "_get_public",
-        lambda path: {
+        lambda path, *, base_url=None: {
             "auto_groups": ["default"],
             "data": [
                 {"model_name": "gpt-image-2.5", "supported_endpoint_types": ["image-generation"]},
@@ -336,7 +483,9 @@ def test_list_pricing_models_parses_and_dedupes(monkeypatch) -> None:
 
 def test_list_pricing_models_rejects_bad_structure(monkeypatch) -> None:
     monkeypatch.setattr(
-        newapi_admin, "_get_public", lambda path: {"auto_groups": ["default"]}
+        newapi_admin,
+        "_get_public",
+        lambda path, *, base_url=None: {"auto_groups": ["default"]},
     )
     with pytest.raises(newapi_admin.NewAPIError):
         newapi_admin.list_pricing_models()

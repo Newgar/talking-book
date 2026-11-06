@@ -175,6 +175,29 @@ describe("admin api", () => {
     });
   });
 
+  it("保存系统设置时携带 new-api 地址与访问令牌", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      settings: {
+        newapi_base_url: "http://127.0.0.1:3000",
+        newapi_admin_token_configured: true,
+      },
+    });
+
+    await saveSettings({
+      newapi_base_url: "http://127.0.0.1:3000",
+      newapi_admin_token: "sk-test",
+    });
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/settings",
+      method: "put",
+      data: {
+        newapi_base_url: "http://127.0.0.1:3000",
+        newapi_admin_token: "sk-test",
+      },
+    });
+  });
+
   it("画风列表走 GET /admin/styles 并解包 styles", async () => {
     mockedRequest.mockResolvedValueOnce({
       styles: [{ id: "guofeng", name: "国风", prompt: "水墨画", active: true, sort: 0 }],

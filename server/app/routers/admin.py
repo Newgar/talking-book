@@ -93,6 +93,10 @@ class SettingsIn(BaseModel):
     bailian_api_key: str | None = None
     bailian_workspace_id: str | None = None
     bailian_region: str | None = None
+    # None/缺省 = 不修改；"" = 清除；非空 = 覆盖并做 http(s) 校验
+    newapi_base_url: str | None = Field(default=None, max_length=500)
+    # None/缺省 = 保留；"" = 清除；非空 = 覆盖
+    newapi_admin_token: str | None = None
     # None/缺省 = 不修改；"" = 清除；非空 = 覆盖并到 new-api 校验存在性
     text_model: str | None = Field(default=None, max_length=200)
     image_model: str | None = Field(default=None, max_length=200)
@@ -538,6 +542,22 @@ def get_system_settings(db: Session = Depends(get_db)) -> dict:
 
 @protected.put("/settings")
 def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> dict:
+    # 先规范化/校验地址：格式错误时不进入模型校验，也不写任何字段。
+    try:
+        submitted_base_url: str | None = None
+        if body.newapi_base_url is not None:
+            submitted_base_url = system_settings.normalize_newapi_base_url(
+                body.newapi_base_url
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 本次提交后的生效地址：提交了用提交值，否则用当前生效值。
+    effective_base_url = (
+        submitted_base_url
+        if body.newapi_base_url is not None
+        else system_settings.newapi_base_url(db)
+    )
+
     # 模型名校验必须在此之前完成：任一模型不存在，整次保存都不写入任何字段。
     pending_models: list[str] = []
     text_model: str | None = None
@@ -555,8 +575,15 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             if value:
                 pending_models.append(value)
     if pending_models:
+        if not effective_base_url:
+            raise HTTPException(
+                status_code=400,
+                detail="未配置 new-api 地址：请在后台「系统设置」中填写后再保存模型名",
+            )
         try:
-            newapi_admin.ensure_models_available(pending_models)
+            newapi_admin.ensure_models_available(
+                pending_models, base_url=effective_base_url
+            )
         except newapi_admin.ModelsNotFoundError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except newapi_admin.NewAPIError as exc:
@@ -600,6 +627,11 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             system_settings.set_bailian_workspace_id(db, body.bailian_workspace_id)
         if body.bailian_region is not None:
             system_settings.set_bailian_region(db, body.bailian_region)
+        if body.newapi_base_url is not None:
+            system_settings.set_newapi_base_url(db, submitted_base_url or "")
+        # 令牌区分「未提交」与「提交空串」：前者保留，后者清除。
+        if "newapi_admin_token" in body.model_fields_set:
+            system_settings.set_newapi_admin_token(db, body.newapi_admin_token or "")
         if text_model is not None:
             system_settings.set_text_model(db, text_model)
         if image_model is not None:

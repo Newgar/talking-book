@@ -40,7 +40,7 @@ class Settings:
     jwt_secret: str = "dev-jwt-secret-change-me-0123456789abcdef"
     jwt_expire_hours: int = 72
     mock_providers: bool = True
-    newapi_base_url: str = "https://newapi.local"
+    newapi_base_url: str = ""
     newapi_key: str = ""
     newapi_admin_token: str = ""
     newapi_tts_model: str = "tts-1"
@@ -76,7 +76,7 @@ def load_settings() -> Settings:
         jwt_secret=os.getenv("JWT_SECRET", "dev-jwt-secret-change-me-0123456789abcdef"),
         jwt_expire_hours=_env_int("JWT_EXPIRE_HOURS", 72),
         mock_providers=_env_bool("MOCK_PROVIDERS", True),
-        newapi_base_url=os.getenv("NEWAPI_BASE_URL", "https://newapi.local"),
+        newapi_base_url=os.getenv("NEWAPI_BASE_URL", ""),
         newapi_key=os.getenv("NEWAPI_KEY", ""),
         newapi_admin_token=os.getenv("NEWAPI_ADMIN_TOKEN", ""),
         newapi_tts_model=os.getenv("NEWAPI_TTS_MODEL", "tts-1"),

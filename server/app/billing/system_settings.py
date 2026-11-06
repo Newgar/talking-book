@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -28,6 +29,10 @@ DOUBAO_API_KEY = "doubao_api_key"
 BAILIAN_API_KEY = "bailian_api_key"
 BAILIAN_WORKSPACE_ID = "bailian_workspace_id"
 BAILIAN_REGION = "bailian_region"
+
+#: new-api 网关地址与管理员令牌：后台可改，写入后立即同步到进程环境。
+NEWAPI_BASE_URL = "newapi_base_url"
+NEWAPI_ADMIN_TOKEN = "newapi_admin_token"
 
 _TTS_PROVIDERS = ("mock", "newapi", "doubao", "bailian")
 _BAILIAN_REGIONS = ("beijing", "singapore")
@@ -309,6 +314,48 @@ def set_bailian_region(db: Session, value: str) -> str:
     return region
 
 
+# ---------------------------------------------------------------- new-api 网关
+
+
+def normalize_newapi_base_url(value: object) -> str:
+    """去空白与末尾斜杠，并校验 http(s) 地址；空串表示清除。"""
+    text = str(value or "").strip().rstrip("/")
+    if not text:
+        return ""
+    if len(text) > 500:
+        raise ValueError("new-api 地址不能超过 500 个字符")
+    parsed = urlsplit(text)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(
+            "new-api 地址必须以 http:// 或 https:// 开头，且包含主机名"
+        )
+    return text
+
+
+def newapi_base_url(db: Session) -> str:
+    """生效的 new-api 地址：数据库 → 环境变量 → 空串。"""
+    value = _db_text(db, NEWAPI_BASE_URL)
+    if value:
+        return value
+    return (os.getenv("NEWAPI_BASE_URL") or "").strip().rstrip("/")
+
+
+def set_newapi_base_url(db: Session, value: object) -> str:
+    text = normalize_newapi_base_url(value)
+    _write(db, NEWAPI_BASE_URL, text)
+    _apply_env("NEWAPI_BASE_URL", text)
+    return text
+
+
+def newapi_admin_token(db: Session) -> str:
+    """管理令牌：数据库 → 环境变量 → 空串；只用于服务端调用，不回显。"""
+    return _db_text(db, NEWAPI_ADMIN_TOKEN) or (os.getenv("NEWAPI_ADMIN_TOKEN") or "").strip()
+
+
+def set_newapi_admin_token(db: Session, value: object) -> str:
+    return _write_secret(db, NEWAPI_ADMIN_TOKEN, "NEWAPI_ADMIN_TOKEN", value)
+
+
 def apply_to_env(db: Session) -> None:
     """启动时把数据库里显式配置过的语音设置同步到环境变量。"""
     _apply_env("TTS_PROVIDER", _db_text(db, TTS_PROVIDER))
@@ -316,6 +363,8 @@ def apply_to_env(db: Session) -> None:
     _apply_env("BAILIAN_API_KEY", _db_text(db, BAILIAN_API_KEY))
     _apply_env("BAILIAN_WORKSPACE_ID", _db_text(db, BAILIAN_WORKSPACE_ID))
     _apply_env("BAILIAN_REGION", _db_text(db, BAILIAN_REGION))
+    _apply_env("NEWAPI_BASE_URL", _db_text(db, NEWAPI_BASE_URL))
+    _apply_env("NEWAPI_ADMIN_TOKEN", _db_text(db, NEWAPI_ADMIN_TOKEN))
 
 
 def snapshot(db: Session) -> dict:
@@ -336,4 +385,6 @@ def snapshot(db: Session) -> dict:
         "bailian_region": bailian_region(db),
         "text_model": text_model(db),
         "image_model": image_model(db),
+        "newapi_base_url": newapi_base_url(db),
+        "newapi_admin_token_configured": bool(newapi_admin_token(db)),
     }

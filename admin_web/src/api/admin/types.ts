@@ -107,9 +107,15 @@ export interface SystemSettings {
   text_model: string;
   /** 图片模型名（用于生图），空串表示未配置 */
   image_model: string;
+  /** new-api 地址（非密钥）：模型校验、建用户令牌、查日志共用，保存后立即生效 */
+  newapi_base_url: string;
+  /** 是否已配置 new-api 访问令牌（只读） */
+  newapi_admin_token_configured: boolean;
   /** 只写不读：留空表示不修改，提交空串表示清除 */
   doubao_api_key?: string;
   bailian_api_key?: string;
+  /** 只写不读：与 doubao/bailian 密钥同规则，留空不修改、空串清除 */
+  newapi_admin_token?: string;
 }
 
 export type SystemSettingsInput = Partial<SystemSettings>;

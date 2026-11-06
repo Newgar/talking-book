@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from contextvars import ContextVar
 from typing import Any
 
@@ -86,11 +87,15 @@ def _headers(api_key: str | None = None) -> dict[str, str]:
 
 
 def _base_url() -> str:
-    return settings.newapi_base_url.rstrip("/")
+    value = (os.getenv("NEWAPI_BASE_URL") or "").strip() or settings.newapi_base_url
+    return (value or "").strip().rstrip("/")
 
 
 def _post(path: str, *, api_key: str | None = None, **kwargs) -> httpx.Response:
-    url = f"{_base_url()}{path}"
+    base = _base_url()
+    if not base:
+        raise ProviderError("未配置 new-api 地址，请在后台「系统设置」中填写")
+    url = f"{base}{path}"
     headers = _headers(api_key)
     try:
         with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:

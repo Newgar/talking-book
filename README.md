@@ -73,7 +73,7 @@ python win_py\scripts\export_docx.py ... --border-color "#C00000" --border-dash 
 - 双账本：钱包流水（`/wallet/ledger`）+ AI 用量明细（`/usage`）；桌面端"账户"页可查看
 - 运营后台：`http://127.0.0.1:5173`，默认账号 `admin` / `admin123`（环境变量 `ADMIN_USERNAME`/`ADMIN_PASSWORD`）
 
-**接入真实模型**：默认走 mock（不联网）。复制 `server\.env.example` 为 `server\.env`，填 `NEWAPI_*`（含 `NEWAPI_ADMIN_TOKEN`）并设 `MOCK_PROVIDERS=0`，重启即可。详见 `docs\newapi.md`。
+**接入真实模型**：默认走 mock（不联网）。复制 `server\.env.example` 为 `server\.env`，填 `NEWAPI_*`（含 `NEWAPI_ADMIN_TOKEN`）并设 `MOCK_PROVIDERS=0`，重启即可；也可以启动后在后台「系统设置 → 模型」填写 new-api 地址、访问令牌、文本/图片模型。详见 `docs\newapi.md`。
 
 - 云端 `http://127.0.0.1:18080/docs`（默认 SQLite + mock 模型，不联网）
 - 本地后端 `http://127.0.0.1:8765`（token 在 `win_py\data\local_token`）

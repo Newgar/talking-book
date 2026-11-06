@@ -36,15 +36,16 @@ uvicorn app.main:app --reload
 
 文本模型、图片模型不在环境变量里配置，改由后台「系统设置 → 文本与图片模型」维护；
 保存时会向 new-api 的 `/api/pricing` 校验模型名，校验失败则不落库。
+new-api 地址与访问令牌也由后台「系统设置」维护，环境变量仅作启动兜底。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./data/app.db` | SQLAlchemy 连接串 |
 | `JWT_SECRET` | 开发用默认值 | JWT 签名密钥，生产必须替换 |
 | `MOCK_PROVIDERS` | `1` | `1` 时使用确定性 mock，不联网 |
-| `NEWAPI_BASE_URL` | 开发占位地址 | new-api 网关地址 |
+| `NEWAPI_BASE_URL` | 空 | new-api 网关地址；后台系统设置优先 |
 | `NEWAPI_KEY` | 空 | 服务端兜底模型密钥 |
-| `NEWAPI_ADMIN_TOKEN` | 空 | new-api 管理令牌（建令牌、查日志） |
+| `NEWAPI_ADMIN_TOKEN` | 空 | new-api 管理令牌（建令牌、查日志）；后台系统设置优先 |
 | `POINTS_PER_YUAN` | `100` | 每元换算积分 |
 | `NEWAPI_QUOTA_PER_UNIT` | `500000` | quota 换算系数回退值 |
 | `NEWAPI_PRICE_PER_UNIT` | `1` | 上游单价系数 |

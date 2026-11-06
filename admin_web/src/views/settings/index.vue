@@ -93,6 +93,38 @@
           </el-tab-pane>
 
           <el-tab-pane label="模型" name="models">
+            <el-divider content-position="left">new-api 连接</el-divider>
+
+            <el-form-item label="new-api 地址">
+              <el-input
+                v-model="form.newapi_base_url"
+                maxlength="500"
+                style="width: 360px"
+                placeholder="http://127.0.0.1:3000"
+              />
+              <span class="form-hint">模型校验、建用户令牌和查日志都走这个地址</span>
+            </el-form-item>
+
+            <el-form-item label="访问令牌">
+              <el-input
+                v-model="form.newapi_admin_token"
+                type="password"
+                show-password
+                style="width: 360px"
+                :placeholder="
+                  form.newapi_admin_token_configured ? '已配置，留空不修改' : '未配置'
+                "
+              />
+              <el-button
+                v-if="form.newapi_admin_token_configured"
+                link
+                type="danger"
+                @click="clearKey('newapi')"
+              >
+                清除
+              </el-button>
+            </el-form-item>
+
             <p class="form-tip">保存时会向 new-api 校验模型名，找不到无法保存</p>
 
             <el-form-item label="文本模型">
@@ -275,28 +307,37 @@ const form = reactive<SystemSettings>({
   bailian_region: "beijing",
   text_model: "",
   image_model: "",
+  newapi_base_url: "",
+  newapi_admin_token_configured: false,
   doubao_api_key: "",
   bailian_api_key: "",
+  newapi_admin_token: "",
 });
 
 const clearDoubaoKey = ref(false);
 const clearBailianKey = ref(false);
+const clearNewapiToken = ref(false);
 
-function clearKey(which: "doubao" | "bailian"): void {
+function clearKey(which: "doubao" | "bailian" | "newapi"): void {
   if (which === "doubao") {
     form.doubao_api_key = "";
     clearDoubaoKey.value = true;
-  } else {
+  } else if (which === "bailian") {
     form.bailian_api_key = "";
     clearBailianKey.value = true;
+  } else {
+    form.newapi_admin_token = "";
+    clearNewapiToken.value = true;
   }
 }
 
 function resetSecretFields(): void {
   form.doubao_api_key = "";
   form.bailian_api_key = "";
+  form.newapi_admin_token = "";
   clearDoubaoKey.value = false;
   clearBailianKey.value = false;
+  clearNewapiToken.value = false;
 }
 
 const modelMissing = computed(
@@ -327,6 +368,9 @@ async function load(): Promise<void> {
     Object.assign(form, settings);
     form.text_model = settings.text_model ?? "";
     form.image_model = settings.image_model ?? "";
+    form.newapi_base_url = settings.newapi_base_url ?? "";
+    form.newapi_admin_token_configured =
+      settings.newapi_admin_token_configured ?? false;
     resetSecretFields();
     origin.value = { ...settings };
   } catch (error) {
@@ -368,6 +412,7 @@ async function submit(): Promise<void> {
       bailian_region: form.bailian_region,
       text_model: form.text_model,
       image_model: form.image_model,
+      newapi_base_url: form.newapi_base_url,
     };
     // 密钥：未填写且未点清除时不提交，避免把已保存的 Key 冲掉。
     if (clearDoubaoKey.value) {
@@ -380,11 +425,19 @@ async function submit(): Promise<void> {
     } else if (form.bailian_api_key) {
       payload.bailian_api_key = form.bailian_api_key;
     }
+    if (clearNewapiToken.value) {
+      payload.newapi_admin_token = "";
+    } else if (form.newapi_admin_token) {
+      payload.newapi_admin_token = form.newapi_admin_token;
+    }
 
     const settings = await saveSettings(payload);
     Object.assign(form, settings);
     form.text_model = settings.text_model ?? "";
     form.image_model = settings.image_model ?? "";
+    form.newapi_base_url = settings.newapi_base_url ?? "";
+    form.newapi_admin_token_configured =
+      settings.newapi_admin_token_configured ?? false;
     resetSecretFields();
     origin.value = { ...settings };
     ElMessage.success("设置已保存");

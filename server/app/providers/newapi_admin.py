@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Any
 
 import httpx
@@ -53,7 +54,14 @@ class ModelsNotFoundError(ValueError):
 
 
 def _base_url() -> str:
-    return settings.newapi_base_url.rstrip("/")
+    value = (os.getenv("NEWAPI_BASE_URL") or "").strip() or settings.newapi_base_url
+    return (value or "").strip().rstrip("/")
+
+
+def _admin_token() -> str:
+    return (os.getenv("NEWAPI_ADMIN_TOKEN") or "").strip() or (
+        settings.newapi_admin_token or ""
+    ).strip()
 
 
 def _request(
@@ -65,14 +73,16 @@ def _request(
 ) -> Any:
     if settings.mock_providers:
         return None
-    if not _base_url():
-        raise NewAPIError("未配置 new-api 地址：请设置 NEWAPI_BASE_URL")
-    if not settings.newapi_admin_token.strip():
-        raise NewAPIError("未配置 new-api 管理令牌：请设置 NEWAPI_ADMIN_TOKEN")
-    url = f"{_base_url()}{path}"
+    base = _base_url()
+    if not base:
+        raise NewAPIError("未配置 new-api 地址：请在后台「系统设置」中填写")
+    token = _admin_token()
+    if not token:
+        raise NewAPIError("未配置 new-api 管理令牌：请在后台「系统设置」中填写")
+    url = f"{base}{path}"
     headers = {
         "Accept": "application/json",
-        "Authorization": f"Bearer {settings.newapi_admin_token}",
+        "Authorization": f"Bearer {token}",
     }
     try:
         with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
@@ -97,29 +107,36 @@ def _request(
     return body.get("data")
 
 
-def _get_public(path: str) -> Any:
+def _get_public(path: str, *, base_url: str | None = None) -> Any:
     """GET 免凭证的公开接口（不带任何鉴权头）。"""
-    if not _base_url():
-        raise NewAPIError("未配置 new-api 地址：请设置 NEWAPI_BASE_URL")
-    url = f"{_base_url()}{path}"
+    base = (
+        _base_url()
+        if base_url is None
+        else str(base_url).strip().rstrip("/")
+    )
+    if not base:
+        raise NewAPIError("未配置 new-api 地址：请在后台「系统设置」中填写")
+    url = f"{base}{path}"
     try:
         with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
             response = client.get(url, headers={"Accept": "application/json"})
     except httpx.TimeoutException as exc:
-        raise NewAPIError("new-api 模型列表接口超时") from exc
+        raise NewAPIError(f"new-api 价目表接口超时：{base}") from exc
     except httpx.HTTPError as exc:
-        raise NewAPIError("无法连接 new-api 模型列表接口") from exc
+        raise NewAPIError(f"无法连接 new-api 价目表接口：{base}") from exc
     if response.status_code < 200 or response.status_code >= 300:
-        raise NewAPIError(f"new-api 模型列表接口返回 HTTP {response.status_code}")
+        raise NewAPIError(
+            f"new-api 价目表接口返回 HTTP {response.status_code}：{base}"
+        )
     try:
         return response.json()
     except ValueError as exc:
-        raise NewAPIError("new-api 模型列表接口返回了非 JSON 内容") from exc
+        raise NewAPIError("new-api 价目表接口返回了非 JSON 内容") from exc
 
 
-def list_pricing_models() -> list[str]:
+def list_pricing_models(base_url: str | None = None) -> list[str]:
     """读取价目表里的模型名，去空、去重并保持原顺序。"""
-    body = _get_public(PRICING_PATH)
+    body = _get_public(PRICING_PATH, base_url=base_url)
     if not isinstance(body, dict) or not isinstance(body.get("data"), list):
         raise NewAPIError("new-api 价目表响应结构异常：缺少 data 列表")
     names: list[str] = []
@@ -138,7 +155,9 @@ def list_pricing_models() -> list[str]:
     return names
 
 
-def ensure_models_available(names: list[str]) -> None:
+def ensure_models_available(
+    names: list[str], *, base_url: str | None = None
+) -> None:
     """确认所有模型都在 new-api 价目表中，否则一次性报出全部缺失项。"""
     wanted: list[str] = []
     for raw in names or []:
@@ -147,7 +166,7 @@ def ensure_models_available(names: list[str]) -> None:
             wanted.append(name)
     if not wanted:
         return
-    available = set(list_pricing_models())
+    available = set(list_pricing_models(base_url=base_url))
     missing = [name for name in wanted if name not in available]
     if missing:
         raise ModelsNotFoundError("new-api 中找不到模型：" + "、".join(missing))
