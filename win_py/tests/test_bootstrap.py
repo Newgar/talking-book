@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import time
 
 from fastapi.testclient import TestClient
 
@@ -12,6 +14,32 @@ from app.services import bootstrap
 
 DEVICE_A = "a" * 64
 DEVICE_B = "b" * 64
+
+
+def _jwt(exp_offset_seconds: int) -> str:
+    """只用来构造带 exp 的 token；win_py 只读 payload，不校验签名。"""
+
+    def seg(obj: dict) -> str:
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    header = seg({"alg": "HS256", "typ": "JWT"})
+    payload = seg({"sub": "1", "exp": int(time.time()) + exp_offset_seconds})
+    return f"{header}.{payload}.not-a-real-signature"
+
+
+def _write_session_file(tmp_path, token: str, device: str = DEVICE_A) -> None:
+    (tmp_path / "session.json").write_text(
+        json.dumps(
+            {
+                "device_id": device,
+                "token": token,
+                "user": {"id": 1},
+                "registered_at": "2026-11-02T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 class FakeCloud:
@@ -75,6 +103,51 @@ def test_repeated_start_reuses_session_without_network(monkeypatch, tmp_path) ->
     assert result["ok"] is True
     assert result["token"] == "tok-1"
     assert second.registrations == []
+
+
+def test_expired_token_triggers_register(monkeypatch, tmp_path) -> None:
+    """token 过期后必须重新开户，否则云端一直 401。"""
+    _patch_device(monkeypatch, DEVICE_A)
+    _write_session_file(tmp_path, _jwt(-3600))
+
+    fake = FakeCloud(token="tok-fresh")
+    result = bootstrap.ensure_device_session(
+        tmp_path, "http://cloud.test", client_factory=lambda: fake
+    )
+
+    assert result["ok"] is True
+    assert [item[0] for item in fake.registrations] == [DEVICE_A]
+
+    session = json.loads((tmp_path / "session.json").read_text(encoding="utf-8"))
+    assert session["token"] == "tok-fresh"
+
+
+def test_token_expiring_soon_is_refreshed(monkeypatch, tmp_path) -> None:
+    """剩余有效期小于安全余量时也提前换，避免请求中途过期。"""
+    _patch_device(monkeypatch, DEVICE_A)
+    _write_session_file(tmp_path, _jwt(60))
+
+    fake = FakeCloud(token="tok-fresh")
+    bootstrap.ensure_device_session(
+        tmp_path, "http://cloud.test", client_factory=lambda: fake
+    )
+
+    assert [item[0] for item in fake.registrations] == [DEVICE_A]
+
+
+def test_valid_token_reuses_session_without_network(monkeypatch, tmp_path) -> None:
+    _patch_device(monkeypatch, DEVICE_A)
+    token = _jwt(3600)
+    _write_session_file(tmp_path, token)
+
+    fake = FakeCloud(token="tok-other")
+    result = bootstrap.ensure_device_session(
+        tmp_path, "http://cloud.test", client_factory=lambda: fake
+    )
+
+    assert result["ok"] is True
+    assert result["token"] == token
+    assert fake.registrations == []
 
 
 def test_device_change_triggers_register(monkeypatch, tmp_path) -> None:

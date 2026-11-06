@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import platform
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -15,8 +18,36 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CLOUD_BASE = "http://127.0.0.1:8000/api/v1"
 
+#: 剩余有效期不足这个值时提前换 token，避免请求打到一半过期。
+TOKEN_REFRESH_SKEW_SECONDS = 300
+
 # 同一进程内，真实网络失败后不重复等待连接超时；手动刷新（force=True）仍会重试。
 _FAILED: dict[tuple[str, str], str] = {}
+
+
+def token_expires_at(token: str) -> float | None:
+    """从 JWT payload 读 exp（本地只读，不验签；验签由服务端负责）。
+
+    读不出来返回 None——调用方据此保持旧行为，不因为一个畸形 token 就清库。
+    """
+    parts = str(token or "").split(".")
+    if len(parts) != 3:
+        return None
+    segment = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(segment))
+        return float(payload["exp"])
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def token_is_stale(token: str) -> bool:
+    """已过期或即将过期。读不出 exp 时视为"未知"，不算失效。"""
+    expires_at = token_expires_at(token)
+    if expires_at is None:
+        return False
+    return expires_at <= time.time() + TOKEN_REFRESH_SKEW_SECONDS
+
 
 
 def reset_failure_cache() -> None:
@@ -76,7 +107,10 @@ def ensure_device_session(
     token = session.get("token")
     same_device = bool(device) and str(session.get("device_id") or "") == device
     if token and same_device and not force:
-        return _session_view(device, session, cached=True)
+        if not token_is_stale(str(token)):
+            return _session_view(device, session, cached=True)
+        # 本地凭证过期：走下面的开户流程换一个新 token，否则云端会一直 401。
+        logger.info("云端凭证已过期，重新开户：%s", hardware.device_summary(device))
 
     base = _base(cloud_base)
     failure_key = (base, device)
