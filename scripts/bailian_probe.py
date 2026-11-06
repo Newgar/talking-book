@@ -70,7 +70,7 @@ def main() -> int:
     with SessionLocal() as db:
         system_settings.apply_to_env(db)
         provider = system_settings.tts_provider(db)
-        model = system_settings.bailian_tts_model(db)
+        model = bailian_voices.current_model()
         key = system_settings.bailian_api_key(db)
         workspace = system_settings.bailian_workspace_id(db)
         region = system_settings.bailian_region(db)

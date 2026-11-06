@@ -34,6 +34,8 @@ def test_admin_settings_defaults(client) -> None:
     assert body["tts_provider"] == "mock"
     assert body["doubao_api_key_configured"] is False
     assert body["bailian_api_key_configured"] is False
+    # 模型不再作为可配置项暴露
+    assert "bailian_tts_model" not in body
 
 
 def test_admin_settings_rejects_zero_ratio(client) -> None:
@@ -133,6 +135,14 @@ def test_admin_rejects_unknown_tts_provider(client) -> None:
     )
     assert response.status_code == 400
     assert "语音出口" in response.json()["detail"]
+
+
+def test_bailian_model_is_fixed_to_flash(client, monkeypatch) -> None:
+    """代码里固定 flash，环境和后台都不能改。"""
+    from app.providers import bailian_voices
+
+    monkeypatch.setenv("BAILIAN_TTS_MODEL", "qwen-audio-3.1-tts-plus")
+    assert bailian_voices.current_model() == "qwen-audio-3.1-tts-flash"
 
 
 def test_admin_api_key_is_persisted_and_masked(client) -> None:

@@ -53,7 +53,6 @@ class Settings:
     bailian_api_key: str = ""
     bailian_workspace_id: str = ""
     bailian_region: str = "beijing"
-    bailian_tts_model: str = "qwen-audio-3.1-tts-flash"
     bailian_timeout_seconds: float = 60.0
     bailian_ws_timeout_seconds: float = 120.0
     bailian_voice_sample_max_bytes: int = 10 * 1024 * 1024
@@ -92,9 +91,6 @@ def load_settings() -> Settings:
         bailian_api_key=os.getenv("BAILIAN_API_KEY", ""),
         bailian_workspace_id=os.getenv("BAILIAN_WORKSPACE_ID", "").strip(),
         bailian_region=(os.getenv("BAILIAN_REGION", "beijing").strip().lower() or "beijing"),
-        bailian_tts_model=os.getenv(
-            "BAILIAN_TTS_MODEL", "qwen-audio-3.1-tts-flash"
-        ),
         bailian_timeout_seconds=_env_float("BAILIAN_TIMEOUT_SECONDS", 60.0),
         bailian_ws_timeout_seconds=_env_float("BAILIAN_WS_TIMEOUT_SECONDS", 120.0),
         bailian_voice_sample_max_bytes=_env_int(

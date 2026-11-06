@@ -115,12 +115,7 @@
         </el-form-item>
 
         <el-form-item label="百炼模型">
-          <el-input
-            v-model="form.bailian_tts_model"
-            maxlength="64"
-            style="width: 320px"
-            placeholder="qwen-audio-3.1-tts-flash"
-          />
+          <span class="form-hint">qwen-audio-3.1-tts-flash（固定，不支持切换）</span>
         </el-form-item>
 
         <el-divider content-position="left">语音服务</el-divider>
@@ -243,7 +238,6 @@ const form = reactive<SystemSettings>({
   bailian_api_key_configured: false,
   bailian_workspace_id: "",
   bailian_region: "beijing",
-  bailian_tts_model: "qwen-audio-3.1-tts-flash",
   doubao_api_key: "",
   bailian_api_key: "",
 });
@@ -329,7 +323,6 @@ async function submit(): Promise<void> {
       tts_provider: form.tts_provider,
       bailian_workspace_id: form.bailian_workspace_id,
       bailian_region: form.bailian_region,
-      bailian_tts_model: form.bailian_tts_model,
     };
     // 密钥：未填写且未点清除时不提交，避免把已保存的 Key 冲掉。
     if (clearDoubaoKey.value) {

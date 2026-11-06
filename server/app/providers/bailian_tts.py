@@ -106,9 +106,7 @@ class BailianTtsProvider(TtsProvider):
             if api_key is not None
             else (os.getenv("BAILIAN_API_KEY") or settings.bailian_api_key)
         ).strip()
-        self.model = model or (
-            os.getenv("BAILIAN_TTS_MODEL") or settings.bailian_tts_model
-        )
+        self.model = model or bailian_voices.current_model()
         self.timeout = float(timeout or settings.bailian_ws_timeout_seconds)
 
     def synthesize(

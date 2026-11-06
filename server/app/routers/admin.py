@@ -92,7 +92,6 @@ class SettingsIn(BaseModel):
     bailian_api_key: str | None = None
     bailian_workspace_id: str | None = None
     bailian_region: str | None = None
-    bailian_tts_model: str | None = None
 
 
 class TemplateIn(BaseModel):
@@ -571,8 +570,6 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             system_settings.set_bailian_workspace_id(db, body.bailian_workspace_id)
         if body.bailian_region is not None:
             system_settings.set_bailian_region(db, body.bailian_region)
-        if body.bailian_tts_model is not None:
-            system_settings.set_bailian_tts_model(db, body.bailian_tts_model)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"settings": system_settings.snapshot(db)}

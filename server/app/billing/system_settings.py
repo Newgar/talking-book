@@ -24,7 +24,6 @@ DOUBAO_API_KEY = "doubao_api_key"
 BAILIAN_API_KEY = "bailian_api_key"
 BAILIAN_WORKSPACE_ID = "bailian_workspace_id"
 BAILIAN_REGION = "bailian_region"
-BAILIAN_TTS_MODEL = "bailian_tts_model"
 
 _TTS_PROVIDERS = ("mock", "newapi", "doubao", "bailian")
 _BAILIAN_REGIONS = ("beijing", "singapore")
@@ -277,21 +276,6 @@ def set_bailian_region(db: Session, value: str) -> str:
     return region
 
 
-def bailian_tts_model(db: Session) -> str:
-    return _db_text(db, BAILIAN_TTS_MODEL) or (
-        settings.bailian_tts_model or "qwen-audio-3.1-tts-flash"
-    ).strip()
-
-
-def set_bailian_tts_model(db: Session, value: str) -> str:
-    model = str(value or "").strip()
-    if not model or len(model) > 64:
-        raise ValueError("百炼语音模型不能为空且不能超过 64 个字符")
-    _write(db, BAILIAN_TTS_MODEL, model)
-    _apply_env("BAILIAN_TTS_MODEL", model)
-    return model
-
-
 def apply_to_env(db: Session) -> None:
     """启动时把数据库里显式配置过的语音设置同步到环境变量。"""
     _apply_env("TTS_PROVIDER", _db_text(db, TTS_PROVIDER))
@@ -299,7 +283,6 @@ def apply_to_env(db: Session) -> None:
     _apply_env("BAILIAN_API_KEY", _db_text(db, BAILIAN_API_KEY))
     _apply_env("BAILIAN_WORKSPACE_ID", _db_text(db, BAILIAN_WORKSPACE_ID))
     _apply_env("BAILIAN_REGION", _db_text(db, BAILIAN_REGION))
-    _apply_env("BAILIAN_TTS_MODEL", _db_text(db, BAILIAN_TTS_MODEL))
 
 
 def snapshot(db: Session) -> dict:
@@ -318,5 +301,4 @@ def snapshot(db: Session) -> dict:
         "bailian_api_key_configured": bool(bailian_api_key(db)),
         "bailian_workspace_id": bailian_workspace_id(db),
         "bailian_region": bailian_region(db),
-        "bailian_tts_model": bailian_tts_model(db),
     }

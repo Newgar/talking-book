@@ -86,11 +86,8 @@ def headers() -> dict[str, str]:
 
 
 def current_model() -> str:
-    """当前用于合成和音色注册的百炼模型。"""
-    model = (
-        os.getenv("BAILIAN_TTS_MODEL") or settings.bailian_tts_model or ""
-    ).strip()
-    return model or DEFAULT_TARGET_MODEL
+    """百炼模型固定为 3.1-flash；plus 按字符计价，与当前成本模型不兼容。"""
+    return DEFAULT_TARGET_MODEL
 
 
 def _post(

@@ -103,7 +103,6 @@ export interface SystemSettings {
   bailian_api_key_configured: boolean;
   bailian_workspace_id: string;
   bailian_region: string;
-  bailian_tts_model: string;
   /** 只写不读：留空表示不修改，提交空串表示清除 */
   doubao_api_key?: string;
   bailian_api_key?: string;

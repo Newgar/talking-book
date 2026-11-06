@@ -296,7 +296,7 @@ def _split_tts_result(produced: object, text: str) -> TtsResult:
 def _tts_model_name(choice: str) -> str:
     """账本里记录的必须是实际使用的模型，不能被 mock 开关覆盖。"""
     if choice == "bailian":
-        return settings.bailian_tts_model
+        return bailian_voices.current_model()
     if choice == "doubao":
         return settings.doubao_audio_model
     if choice == "mock":

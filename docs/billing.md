@@ -78,7 +78,8 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 | `bailian_api_key` | 百炼 API Key |
 | `bailian_workspace_id` | 业务空间 ID，可空 |
 | `bailian_region` | `beijing` / `singapore` |
-| `bailian_tts_model` | 默认 `qwen-audio-3.1-tts-flash` |
+
+百炼模型固定为 `qwen-audio-3.1-tts-flash`，后台不提供切换：plus 按字符计价，和当前的 token 成本模型不兼容。
 
 读取设置时只返回 `doubao_api_key_configured` / `bailian_api_key_configured`，**不回显明文**；
 提交时留空表示不修改，提交空串（后台的「清除」按钮）才会删除。
@@ -106,7 +107,6 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 | `BAILIAN_API_KEY` | 空（必填） |
 | `BAILIAN_WORKSPACE_ID` | 空（为空时用旧域名） |
 | `BAILIAN_REGION` | `beijing`（`beijing` / `singapore`） |
-| `BAILIAN_TTS_MODEL` | `qwen-audio-3.1-tts-flash` |
 | `BAILIAN_TIMEOUT_SECONDS` | 60（建音色 HTTP） |
 | `BAILIAN_WS_TIMEOUT_SECONDS` | 120（合成 WebSocket） |
 | `BAILIAN_VOICE_SAMPLE_MAX_BYTES` | 10 MB |
@@ -142,7 +142,7 @@ POST /api/v1/voices/{voice_key}/rebuild
 ```
 
 - 音色正常（`status=ok`）时是空操作：不扣费、不调上游
-- 重建会按当前 `BAILIAN_TTS_MODEL` 创建，可用于模型升级
+- 模型固定为 `qwen-audio-3.1-tts-flash`，重建也只会用这个模型
 - 并发重建只会创建一次、扣一次费（行锁 + `create_seq` 幂等引用）
 
 管理规则：
