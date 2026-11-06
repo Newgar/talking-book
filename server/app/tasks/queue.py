@@ -293,6 +293,17 @@ def _split_tts_result(produced: object, text: str) -> TtsResult:
     )
 
 
+def _tts_model_name(choice: str) -> str:
+    """账本里记录的必须是实际使用的模型，不能被 mock 开关覆盖。"""
+    if choice == "bailian":
+        return settings.bailian_tts_model
+    if choice == "doubao":
+        return settings.doubao_audio_model
+    if choice == "mock":
+        return "mock"
+    return settings.newapi_tts_model
+
+
 def _run_tts(
     db: Session, task: Task, payload: dict, api_key: str | None = None
 ) -> dict:
@@ -316,12 +327,7 @@ def _run_tts(
                 db, task.user_id, key
             )
 
-    if choice == "bailian":
-        model_name = settings.bailian_tts_model
-    elif settings.mock_providers:
-        model_name = "mock"
-    else:
-        model_name = settings.newapi_tts_model
+    model_name = _tts_model_name(choice)
 
     def synthesize(job: tuple[int, str, str | None]) -> TtsResult:
         _number, text, voice = job

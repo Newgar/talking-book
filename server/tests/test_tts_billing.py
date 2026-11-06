@@ -6,6 +6,7 @@ import pytest
 
 from helpers import admin_login, grant, headers, register, wait_task
 
+from app.config import settings
 from app.db import SessionLocal
 from app.models import AiUsageLedger
 from app.providers.base import TtsResult
@@ -173,3 +174,28 @@ def test_legacy_bytes_provider_still_settles(client, monkeypatch) -> None:
     assert len(rows) == 1
     assert rows[0].unit == "second"
     assert rows[0].points > 0
+
+
+def test_ledger_records_the_selected_provider_model(client, monkeypatch) -> None:
+    token, auth, _user_id = _auth(client)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider",
+        lambda api_key=None, choice=None: FakeTts(2.0),
+    )
+
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "tts",
+            "payload": {"provider": "doubao", "items": [{"text": "豆包音色"}]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+    assert task["status"] == "done", task
+
+    with SessionLocal() as db:
+        row = db.query(AiUsageLedger).one()
+    # 不能用 new-api 或 mock 的模型名冒充豆包
+    assert row.model == settings.doubao_audio_model
