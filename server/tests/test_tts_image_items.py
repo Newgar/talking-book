@@ -125,7 +125,8 @@ def test_tts_legacy_texts_still_works(client, monkeypatch):
     assert response.status_code == 200, response.text
     finished = wait_task(client, token, response.json()["task_id"])
     assert finished["status"] == "done", finished
-    assert provider.calls == [("你好", "legacy-voice"), ("再见", "legacy-voice")]
+    # 语音并发执行，调用顺序不保证；按文本核对音色映射。
+    assert dict(provider.calls) == {"你好": "legacy-voice", "再见": "legacy-voice"}
     assert [asset["name"] for asset in finished["result"]["assets"]] == [
         "001.wav",
         "002.wav",
@@ -157,11 +158,12 @@ def test_image_size_passthrough(client, monkeypatch):
     assert response.status_code == 200, response.text
     finished = wait_task(client, token, response.json()["task_id"])
     assert finished["status"] == "done", finished
-    assert provider.calls == [
-        ("第一页", "512x512"),
-        ("第二页", "768x768"),
-        ("第三页", "512x512"),
-    ]
+    # 生图并发执行，顺序不保证；按提示词核对尺寸透传。
+    assert dict(provider.calls) == {
+        "第一页": "512x512",
+        "第二页": "768x768",
+        "第三页": "512x512",
+    }
     assert [asset["name"] for asset in finished["result"]["assets"]] == [
         "001.png",
         "002.png",

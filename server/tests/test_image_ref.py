@@ -67,11 +67,13 @@ def test_image_task_passes_reference_bytes(client, monkeypatch):
     assert finished["status"] == "done", finished
     assert len(finished["result"]["assets"]) == 3
     assert len(provider.calls) == 3
-    assert provider.calls[0][0] == raw
-    assert provider.calls[1][0] == b""
-    assert provider.calls[2][0] == raw
-    assert provider.calls[0][1] == "佩奇站在草地上"
-    assert provider.calls[1][2] == "1024x1024"
+    # 生图是并发的，调用顺序不保证；按提示词核对透传内容。
+    by_prompt = {call[1]: call for call in provider.calls}
+    assert by_prompt["佩奇站在草地上"][0] == raw
+    assert by_prompt["佩奇和大象"][0] == b""
+    assert by_prompt["佩奇在河边"][0] == raw
+    assert by_prompt["佩奇站在草地上"][2] == "1024x1024"
+    assert by_prompt["佩奇和大象"][2] == "1024x1024"
 
 
 def test_invalid_base64_fails_task_with_chinese_error(client, monkeypatch):
