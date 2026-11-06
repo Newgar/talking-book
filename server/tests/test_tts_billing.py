@@ -17,7 +17,9 @@ class FakeTts:
         self.seconds = seconds
         self.calls = 0
 
-    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+    def synthesize(
+        self, text: str, voice_ref: str | None = None, references: list | None = None
+    ) -> TtsResult:
         self.calls += 1
         return TtsResult(audio=silent_wav(0.01, 8000), duration_seconds=self.seconds)
 
@@ -25,7 +27,9 @@ class FakeTts:
 class LegacyBytesTts:
     """老契约：只返回 bytes，没有时长。"""
 
-    def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
+    def synthesize(
+        self, text: str, voice_ref: str | None = None, references: list | None = None
+    ) -> bytes:
         return silent_wav(0.01, 8000)
 
 
@@ -77,6 +81,38 @@ def test_tts_settles_by_seconds(client, monkeypatch) -> None:
     assert row.points == 15
     assert float(row.cost_yuan) == pytest.approx(3.0 * 0.01667, rel=1e-6)
     assert float(row.cost_points) == pytest.approx(3.0 * 0.01667 * 100, rel=1e-6)
+
+
+def test_tts_passes_references_to_provider(client, monkeypatch) -> None:
+    token, auth, _user_id = _auth(client)
+
+    class RefTts(FakeTts):
+        def __init__(self) -> None:
+            super().__init__(2.0)
+            self.seen: list[object] = []
+
+        def synthesize(self, text, voice_ref=None, references=None):
+            self.seen.append(references)
+            return super().synthesize(text, voice_ref)
+
+    provider = RefTts()
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+    )
+
+    refs = [{"audio_url": "https://example.com/mom.wav"}]
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "tts",
+            "payload": {"references": refs, "items": [{"text": "第一页"}]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+    assert task["status"] == "done", task
+    assert provider.seen == [refs]
 
 
 def test_tts_uses_configured_concurrency(client, monkeypatch) -> None:

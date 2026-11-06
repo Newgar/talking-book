@@ -46,6 +46,10 @@ class Settings:
     newapi_chat_model: str = "gpt-4o-mini"
     newapi_image_model: str = "gpt-image-1"
     newapi_tts_model: str = "tts-1"
+    doubao_api_key: str = ""
+    doubao_audio_base_url: str = "https://openspeech.bytedance.com"
+    doubao_audio_model: str = "seed-audio-1.0"
+    doubao_timeout_seconds: float = 180.0
     newapi_timeout_seconds: float = 120.0
     newapi_quota_per_unit: float = 500000.0
     newapi_price_per_unit: float = 1.0
@@ -71,6 +75,12 @@ def load_settings() -> Settings:
         newapi_chat_model=os.getenv("NEWAPI_CHAT_MODEL", "gpt-4o-mini"),
         newapi_image_model=os.getenv("NEWAPI_IMAGE_MODEL", "gpt-image-1"),
         newapi_tts_model=os.getenv("NEWAPI_TTS_MODEL", "tts-1"),
+        doubao_api_key=os.getenv("DOUBAO_API_KEY", ""),
+        doubao_audio_base_url=os.getenv(
+            "DOUBAO_AUDIO_BASE_URL", "https://openspeech.bytedance.com"
+        ).rstrip("/"),
+        doubao_audio_model=os.getenv("DOUBAO_AUDIO_MODEL", "seed-audio-1.0"),
+        doubao_timeout_seconds=float(_env_int("DOUBAO_TIMEOUT_SECONDS", 180)),
         newapi_timeout_seconds=float(_env_int("NEWAPI_TIMEOUT_SECONDS", 120)),
         newapi_quota_per_unit=_env_float("NEWAPI_QUOTA_PER_UNIT", 500000.0),
         newapi_price_per_unit=_env_float("NEWAPI_PRICE_PER_UNIT", 1.0),

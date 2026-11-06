@@ -277,7 +277,9 @@ def _run_tts(
 
     def synthesize(job: tuple[int, str, str | None]) -> tuple[bytes, float]:
         _number, text, voice = job
-        return _split_tts_result(provider.synthesize(text, voice), text)
+        return _split_tts_result(
+            provider.synthesize(text, voice, payload.get("references")), text
+        )
 
     workers = system_settings.audio_concurrency(db)
     produced = audio_limit.run_many(synthesize, jobs, workers)

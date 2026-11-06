@@ -11,7 +11,7 @@ class RecordingTtsProvider:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
 
-    def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
+    def synthesize(self, text: str, voice_ref: str | None = None, references: list | None = None) -> bytes:
         self.calls.append((text, voice_ref))
         return silent_wav(1.0, 8000)
 

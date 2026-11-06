@@ -32,9 +32,17 @@ class ImageProvider(ABC):
 
 class TtsProvider(ABC):
     @abstractmethod
-    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+    def synthesize(
+        self,
+        text: str,
+        voice_ref: str | None = None,
+        references: list[dict] | None = None,
+    ) -> TtsResult:
         """把文本合成语音，返回音频二进制与原始时长。
 
         时长用于按秒计费：上游（如 Seed-Audio）返回 ``original_duration`` 时
         必须原样带上；拿不到时返回 0，由调用方按文本估算。
+
+        ``references`` 是厂商原生的参考音频列表，只有直连豆包的实现会用到，
+        其它实现可以忽略。
         """

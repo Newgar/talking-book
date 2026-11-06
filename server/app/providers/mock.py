@@ -132,7 +132,9 @@ class MockImageProvider(ImageProvider):
 
 
 class MockTtsProvider(TtsProvider):
-    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+    def synthesize(
+        self, text: str, voice_ref: str | None = None, references: list[dict] | None = None
+    ) -> TtsResult:
         # 中文朗读约 4.5 字/秒；mock 用它给出可预期的计费时长。
         seconds = max(1.0, len(text.strip()) / 4.5)
         return TtsResult(

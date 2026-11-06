@@ -208,7 +208,9 @@ class NewApiTtsProvider(TtsProvider):
     def __init__(self, api_key: str | None = None) -> None:
         self.api_key = api_key
 
-    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+    def synthesize(
+        self, text: str, voice_ref: str | None = None, references: list[dict] | None = None
+    ) -> TtsResult:
         response = _post(
             "/v1/audio/speech",
             api_key=self.api_key,
