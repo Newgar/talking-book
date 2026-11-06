@@ -111,6 +111,8 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 | `BAILIAN_WS_TIMEOUT_SECONDS` | 120（合成 WebSocket） |
 | `BAILIAN_VOICE_SAMPLE_MAX_BYTES` | 10 MB |
 | `VOICE_DIR` | `data/voices`（参考音频落盘目录，不受任务资源 TTL 清理） |
+| `VOICE_CLEANUP_INTERVAL_SECONDS` | 86400（孤儿音色清理间隔） |
+| `VOICE_CLEANUP_DRY_RUN` | `true`（先只记录不删） |
 
 和豆包的关键差别：
 
@@ -144,6 +146,46 @@ POST /api/v1/voices/{voice_key}/rebuild
 - 音色正常（`status=ok`）时是空操作：不扣费、不调上游
 - 模型固定为 `qwen-audio-3.1-tts-flash`，重建也只会用这个模型
 - 并发重建只会创建一次、扣一次费（行锁 + `create_seq` 幂等引用）
+
+#### 音色预览（新建角色第 3 步）
+
+```
+POST /api/v1/voices/preview
+{ "name_cn": "佩奇", "traits": "爱笑", "ref_audio_b64": "可选" }
+→ { voice_key, voice_prompt, preview_text, preview_audio_b64, seed, charged_points }
+```
+
+- 无参考音频：文本模型生成 `voice_prompt` → 声音设计 `create_voice` → 直接返回试音
+- 有参考音频：复刻 `create_voice` → 再合成标准试音文本
+- 计费：建音色 0.01 + 试音按秒 + 文本 token
+
+```
+POST /api/v1/voices/{voice_key}/preview
+{ "seed": 12345 }   // 可空，空则随机
+→ 同音色重抽，只收合成费
+```
+
+#### 绑定同步与孤儿回收
+
+win_py 在启动、创建角色、删除角色后调用：
+
+```
+POST /api/v1/voices/sync
+{ "voice_keys": ["bv_1", "bv_7"] }
+```
+
+云端按用户整体替换 `bound` 状态。每日任务选出：
+
+```
+bound = 0
+AND status != 'deleted'
+AND voice_id IS NOT NULL
+AND created_at <= now - 1 天
+AND (last_used_at IS NULL OR last_used_at <= now - 3 天)
+```
+
+删除上游音色后把行标成 `status='deleted'`、`deleted_at=now`，**行保留**。
+`VOICE_CLEANUP_DRY_RUN=true` 时只写日志。
 
 管理规则：
 
