@@ -25,7 +25,7 @@ from ..providers import (
     newapi_admin,
     tts_choice,
 )
-from ..providers.base import TtsResult
+from ..providers.base import TtsResult, VoiceGoneError
 from ..providers.newapi import current_usage_collection, start_usage_collection
 from ..orchestrator.outline import generate_outline
 from . import store
@@ -326,12 +326,25 @@ def _run_tts(
     def synthesize(job: tuple[int, str, str | None]) -> TtsResult:
         _number, text, voice = job
         voice_ref = resolved_voices.get(voice, voice) if voice else voice
-        return _split_tts_result(
-            provider.synthesize(text, voice_ref, payload.get("references")), text
-        )
+        try:
+            produced = provider.synthesize(
+                text, voice_ref, payload.get("references")
+            )
+        except ProviderError as exc:
+            if choice == "bailian" and voice and bailian_voices.is_voice_gone(exc):
+                raise VoiceGoneError(str(exc), voice) from exc
+            raise
+        return _split_tts_result(produced, text)
 
     workers = system_settings.audio_concurrency(db)
-    produced = concurrency.run_many(synthesize, jobs, workers)
+    try:
+        produced = concurrency.run_many(synthesize, jobs, workers)
+    except VoiceGoneError as exc:
+        # 主线程里落库；工作线程不碰数据库会话。
+        bailian_voices.mark_voice_missing(db, task.user_id, exc.voice_key)
+        raise ProviderError(
+            f"音色 {exc.voice_key} 已失效，请在音色管理中重建后再试"
+        ) from exc
 
     seconds_total = 0.0
     detail: list[dict] = []

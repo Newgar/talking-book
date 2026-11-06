@@ -419,19 +419,13 @@ def ensure_voice(
 
 def resolve_voice_id(db: Session, user_id: int, voice_key: str) -> str:
     """把用户侧 ``bv_12`` 解析成上游 voice_id，并刷新最近使用时间。"""
-    key = str(voice_key or "").strip()
-    if not key:
+    if not str(voice_key or "").strip():
         raise ProviderError("百炼语音必须指定音色")
-    if not key.startswith("bv_"):
-        raise ProviderError("音色编号格式不正确")
-    try:
-        row_id = int(key[3:])
-    except (TypeError, ValueError) as exc:
-        raise ProviderError("音色编号格式不正确") from exc
-
-    row = db.get(BailianVoice, row_id)
-    if row is None or row.user_id != user_id:
+    row = _row_by_key(db, user_id, voice_key)
+    if row is None:
         raise ProviderError("音色不存在或不属于当前用户")
+    if row.status == "failed":
+        raise ProviderError("音色已失效，请在音色管理中重建后再试")
     if row.status != "ok" or not row.voice_id:
         raise ProviderError("音色尚未就绪，请稍后重试")
     if row.target_model != current_model():
@@ -441,6 +435,46 @@ def resolve_voice_id(db: Session, user_id: int, voice_key: str) -> str:
     row.last_used_at = utcnow()
     db.commit()
     return row.voice_id
+
+
+def _row_by_key(db: Session, user_id: int, voice_key: str) -> BailianVoice | None:
+    key = str(voice_key or "").strip()
+    if not key.startswith("bv_"):
+        return None
+    try:
+        row_id = int(key[3:])
+    except (TypeError, ValueError):
+        return None
+    row = db.get(BailianVoice, row_id)
+    if row is None or row.user_id != user_id:
+        return None
+    return row
+
+
+#: 上游表示“这个 voice_id 不存在”的常见文案。
+_VOICE_GONE_MARKERS = (
+    "voice not found",
+    "voice_not_found",
+    "voice does not exist",
+    "invalid voice",
+    "音色不存在",
+)
+
+
+def is_voice_gone(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in _VOICE_GONE_MARKERS)
+
+
+def mark_voice_missing(db: Session, user_id: int, voice_key: str) -> None:
+    """把失效音色标成 failed，并清零失败计数，允许直接重建。"""
+    row = _row_by_key(db, user_id, voice_key)
+    if row is None:
+        return
+    row.status = "failed"
+    row.attempt = 0
+    row.error = "上游音色已失效，需要重建"
+    db.commit()
 
 
 def _isoformat(value: object) -> str | None:

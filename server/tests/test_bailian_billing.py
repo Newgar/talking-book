@@ -7,10 +7,11 @@ import base64
 import pytest
 from helpers import grant, headers, register, wait_task
 
+from app.billing import credits
 from app.db import SessionLocal
-from app.models import AiUsageLedger
+from app.models import AiUsageLedger, BailianVoice
 from app.providers import bailian_voices
-from app.providers.base import TtsResult
+from app.providers.base import ProviderError, TtsResult
 from app.providers.mock import silent_wav
 
 SAMPLE = base64.b64encode(b"RIFF-billing-sample").decode()
@@ -97,3 +98,57 @@ def test_bailian_tts_settles_by_seconds_and_uses_token_cost(client, monkeypatch)
     assert row.prompt_tokens == 10
     assert row.completion_tokens == 2400
     assert row.request_id == "req-tts-1"
+
+
+class GoneTts:
+    """模拟上游把音色删掉了。"""
+
+    def synthesize(self, text, voice_ref=None, references=None) -> TtsResult:
+        raise ProviderError("voice not found")
+
+
+def test_voice_gone_fails_task_and_marks_voice(client, monkeypatch) -> None:
+    _patch_voice_upstream(monkeypatch)
+    created = register(client)
+    token = created["token"]
+    user_id = created["user"]["id"]
+    auth = headers(token)
+    grant(user_id, 100)
+
+    voice = client.post("/api/v1/voices", headers=auth, json={"sample": SAMPLE})
+    assert voice.status_code == 200, voice.text
+    voice_key = voice.json()["voice"]["voice_key"]
+    before = credits.balance_of(user_id)
+
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider",
+        lambda api_key=None, choice=None: GoneTts(),
+    )
+
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "tts",
+            "payload": {
+                "provider": "bailian",
+                "voice_ref": voice_key,
+                "texts": ["测试音色失效"],
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+
+    assert task["status"] == "failed"
+    assert "重建" in (task["error"] or "")
+
+    with SessionLocal() as db:
+        row = db.get(BailianVoice, int(voice_key[3:]))
+    assert row is not None
+    assert row.status == "failed"
+    # 音色失效不是用户的音频问题，不能占用 3 次创建失败额度
+    assert row.attempt == 0
+
+    # 任务失败全额退款
+    assert credits.balance_of(user_id) == before

@@ -10,6 +10,14 @@ class ProviderError(Exception):
     """上游模型调用失败（消息可直接展示给最终用户）。"""
 
 
+class VoiceGoneError(ProviderError):
+    """上游音色已不存在，需要用本地样本重建。"""
+
+    def __init__(self, message: str, voice_key: str) -> None:
+        super().__init__(message)
+        self.voice_key = voice_key
+
+
 @dataclass(frozen=True)
 class TtsResult:
     """一次语音合成的结果：音频 + 计费所需的原始时长与 token 用量。"""
