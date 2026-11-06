@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { ArtStyle, Character, CharacterOrigin } from '../../shared/types'
+import type {
+  ArtStyle,
+  Character,
+  CharacterAge,
+  CharacterGender,
+  CharacterOrigin,
+  CharacterSpecies
+} from '../../shared/types'
 import {
   characterRefUrl,
   charactersApi,
@@ -9,11 +16,15 @@ import {
   toChineseError
 } from '../api/local'
 import {
+  AGE_OPTIONS,
+  GENDER_OPTIONS,
   REF_ACCEPT,
+  SPECIES_OPTIONS,
   createCharacterId,
   validateCharacterProfile,
   validateReferenceFile
 } from '../lib/characterProfile'
+import type { CharacterProfileInput } from '../lib/characterProfile'
 import { VOICE_ACCEPT, canSaveVoice, validateVoiceFile } from '../lib/characterVoice'
 import { ErrorBanner, Loading } from './ui'
 
@@ -65,7 +76,13 @@ export function CharacterDialog({
   const totalSteps = editing ? 2 : 3
   const [step, setStep] = useState<Step>(1)
   const [nameCn, setNameCn] = useState('')
-  const [traits, setTraits] = useState('')
+  const [speciesType, setSpeciesType] = useState<CharacterSpecies>('humanoid_animal')
+  const [speciesName, setSpeciesName] = useState('')
+  const [gender, setGender] = useState<CharacterGender>('unspecified')
+  const [ageGroup, setAgeGroup] = useState<CharacterAge>('unspecified')
+  const [personality, setPersonality] = useState('')
+  const [appearance, setAppearance] = useState('')
+  const [voiceStyle, setVoiceStyle] = useState('')
   const [originType, setOriginType] = useState<CharacterOrigin>('original')
   const [artStyle, setArtStyle] = useState('')
   const [styles, setStyles] = useState<ArtStyle[]>(FALLBACK_STYLES)
@@ -96,7 +113,13 @@ export function CharacterDialog({
     if (!open) return
     setStep(1)
     setNameCn(character?.name_cn ?? '')
-    setTraits(character?.traits ?? '')
+    setSpeciesType(character?.species_type ?? 'humanoid_animal')
+    setSpeciesName(character?.species_name ?? '')
+    setGender(character?.gender ?? 'unspecified')
+    setAgeGroup(character?.age_group ?? 'unspecified')
+    setPersonality(character?.personality ?? '')
+    setAppearance(character?.appearance ?? '')
+    setVoiceStyle(character?.voice_style ?? '')
     setOriginType(character?.origin_type === 'existing' ? 'existing' : 'original')
     // 默认 3D 画风；真实画风列表返回后会按后端可用项校正。
     setArtStyle(character?.art_style ?? PREFERRED_STYLE)
@@ -156,8 +179,21 @@ export function CharacterDialog({
 
   if (!open) return null
 
+  function profileInput(): CharacterProfileInput {
+    return {
+      nameCn,
+      speciesType,
+      speciesName,
+      gender,
+      ageGroup,
+      personality,
+      appearance,
+      voiceStyle
+    }
+  }
+
   function goNext() {
-    const message = validateCharacterProfile(nameCn, traits)
+    const message = validateCharacterProfile(profileInput())
     if (message) {
       setError(message)
       return
@@ -173,6 +209,12 @@ export function CharacterDialog({
     }
     if (!editing && originType === 'existing' && !refPath) {
       setError('已有角色需要先上传一张参考图')
+      return
+    }
+    const message = validateCharacterProfile(profileInput())
+    if (message) {
+      setStep(1)
+      setError(message)
       return
     }
     setError('')
@@ -251,7 +293,8 @@ export function CharacterDialog({
   }
 
   async function generateVoice() {
-    const profileError = validateCharacterProfile(nameCn, traits)
+    const profile = profileInput()
+    const profileError = validateCharacterProfile(profile)
     if (profileError) {
       setStep(1)
       setError(profileError)
@@ -261,8 +304,16 @@ export function CharacterDialog({
     setError('')
     try {
       const result = await charactersApi.previewVoice({
-        name_cn: nameCn.trim(),
-        traits: traits.trim(),
+        character: {
+          name_cn: profile.nameCn.trim(),
+          species_type: speciesType,
+          species_name: profile.speciesName.trim(),
+          gender,
+          age_group: ageGroup,
+          personality: profile.personality.trim(),
+          appearance: profile.appearance.trim(),
+          voice_style: profile.voiceStyle.trim() || null
+        },
         ...(refAudioB64 ? { ref_audio_b64: refAudioB64 } : {})
       })
       setVoiceKey(result.voice_key)
@@ -294,7 +345,8 @@ export function CharacterDialog({
   }
 
   async function generate() {
-    const profileError = validateCharacterProfile(nameCn, traits)
+    const profile = profileInput()
+    const profileError = validateCharacterProfile(profile)
     if (profileError) {
       setStep(1)
       setError(profileError)
@@ -321,8 +373,14 @@ export function CharacterDialog({
     setError('')
     try {
       const result = await charactersApi.preview({
-        name_cn: nameCn.trim(),
-        traits: traits.trim(),
+        name_cn: profile.nameCn.trim(),
+        species_type: speciesType,
+        species_name: profile.speciesName.trim(),
+        gender,
+        age_group: ageGroup,
+        personality: profile.personality.trim(),
+        appearance: profile.appearance.trim(),
+        voice_style: profile.voiceStyle.trim() || null,
         origin_type: originType,
         art_style: originType === 'original' ? artStyle : null,
         ...(refPath ? { ref_image_path: refPath } : {})
@@ -355,7 +413,8 @@ export function CharacterDialog({
   }
 
   async function save() {
-    const profileError = validateCharacterProfile(nameCn, traits)
+    const profile = profileInput()
+    const profileError = validateCharacterProfile(profile)
     if (profileError) {
       setStep(1)
       setError(profileError)
@@ -386,8 +445,14 @@ export function CharacterDialog({
     setError('')
     try {
       const base = {
-        name_cn: nameCn.trim(),
-        traits: traits.trim(),
+        name_cn: profile.nameCn.trim(),
+        species_type: speciesType,
+        species_name: profile.speciesName.trim(),
+        gender,
+        age_group: ageGroup,
+        personality: profile.personality.trim(),
+        appearance: profile.appearance.trim(),
+        voice_style: profile.voiceStyle.trim() || null,
         ...(originType === 'original' ? { art_style: artStyle } : { art_style: null }),
         ...(refPath ? { ref_images: [refPath] } : {}),
         ...(currentDraft ? { draft_image: currentDraft } : {})
@@ -458,20 +523,101 @@ export function CharacterDialog({
                   onChange={(event) => setNameCn(event.target.value)}
                 />
               </label>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <label className="field">
+                  <span>角色类型 *</span>
+                  <select
+                    value={speciesType}
+                    disabled={busy}
+                    onChange={(event) =>
+                      setSpeciesType(event.target.value as CharacterSpecies)
+                    }
+                  >
+                    {SPECIES_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {speciesType !== 'human' ? (
+                  <label className="field">
+                    <span>具体物种 *</span>
+                    <input
+                      value={speciesName}
+                      maxLength={100}
+                      placeholder="例如：猪 / 兔子 / 龙"
+                      disabled={busy}
+                      onChange={(event) => setSpeciesName(event.target.value)}
+                    />
+                  </label>
+                ) : null}
+                <label className="field">
+                  <span>性别 *</span>
+                  <select
+                    value={gender}
+                    disabled={busy}
+                    onChange={(event) => setGender(event.target.value as CharacterGender)}
+                  >
+                    {GENDER_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>年龄段 *</span>
+                  <select
+                    value={ageGroup}
+                    disabled={busy}
+                    onChange={(event) => setAgeGroup(event.target.value as CharacterAge)}
+                  >
+                    {AGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
               <label className="field">
                 <span>性格 / 特点 *</span>
                 <textarea
-                  value={traits}
+                  value={personality}
                   maxLength={2000}
-                  rows={5}
-                  placeholder="例如：爱笑、喜欢跳泥坑、穿红色连衣裙"
+                  rows={3}
+                  placeholder="例如：爱笑、喜欢跳泥坑"
                   disabled={busy}
-                  onChange={(event) => setTraits(event.target.value)}
+                  onChange={(event) => setPersonality(event.target.value)}
                 />
               </label>
-              <p className="muted small">
-                名字与性格/特点会写进角色卡，生图和音色设计都会用到。
-              </p>
+
+              <label className="field">
+                <span>外形描述 *</span>
+                <textarea
+                  value={appearance}
+                  maxLength={2000}
+                  rows={3}
+                  placeholder="例如：穿红色连衣裙、粉色皮肤、圆耳朵"
+                  disabled={busy}
+                  onChange={(event) => setAppearance(event.target.value)}
+                />
+              </label>
+
+              <label className="field">
+                <span>音色补充（选填）</span>
+                <textarea
+                  value={voiceStyle}
+                  maxLength={500}
+                  rows={2}
+                  placeholder="例如：音调偏高、语速偏快；留空则自动推断"
+                  disabled={busy}
+                  onChange={(event) => setVoiceStyle(event.target.value)}
+                />
+              </label>
             </div>
           ) : step === 2 ? (
             <div className="stack">
@@ -628,7 +774,7 @@ export function CharacterDialog({
           ) : (
             <div className="stack">
               <p className="muted small">
-                不上传参考音频时，会根据名字和特点生成音色；上传后按参考音频复刻。
+                不上传参考音频时，会根据名字、类型、性别、年龄和外形生成音色；上传后按参考音频复刻。
               </p>
 
               <div className="field">

@@ -39,6 +39,27 @@
 - 多设备账号合并、跨账号迁移。
 - 音色跨模型复用。
 
+## 2.1 角色资料字段
+
+`traits` 拆成 `personality` + `appearance`，并新增结构化维度：
+
+| 字段 | 类型 | 必填 | 用途 |
+|---|---|---|---|
+| `name_cn` | string | 是 | 名字 |
+| `species_type` | `human` / `humanoid_animal` / `animal` / `fantasy` / `other` | 是 | 生图、大纲 |
+| `species_name` | string | 非 `human` 时是 | 如“猪”“兔子”“龙” |
+| `gender` | `female` / `male` / `neutral` / `unspecified` | 是 | 生图、音色 |
+| `age_group` | `child` / `teen` / `young_adult` / `middle_aged` / `elderly` / `unspecified` | 是 | 生图、音色 |
+| `personality` | string | 是 | 叙事、表演、音色 |
+| `appearance` | string | 是 | 体型、发型/毛色、服装、配饰、主色 |
+| `voice_style` | string | 否 | 音调、语速、口音、情感 |
+
+三条链路共用：
+
+- 大纲：`normalize_characters` 保留全部字段，LLM 能看到角色设定。
+- 生图：`character_digest` 拼「人形动物·猪，女性，儿童，穿红色连衣裙」作为跨页锚点。
+- 音色：文本模型接收完整资料，不再靠名字猜性别和年龄。
+
 ## 3. 架构与数据流
 
 ```
@@ -110,7 +131,7 @@ win_app (renderer)
 ```
 win_py POST /characters/voice/preview
   → server POST /api/v1/voices/preview
-      1. 文本模型：name + traits → voice_prompt（≤500 字）
+      1. 文本模型：完整角色资料（名字/类型/物种/性别/年龄/外形/性格/音色补充）→ voice_prompt（≤500 字）
       2. 百炼 create_voice：
            model=voice-enrollment
            action=create_voice
@@ -198,7 +219,7 @@ characters/_drafts/voice/<draft_id>.json   # voice_key / voice_prompt / seed / p
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/characters/voice/preview` | 透传云端音色预览；body 含 `name_cn/traits/preview_text/ref_audio_b64?` |
+| POST | `/characters/voice/preview` | 透传云端音色预览；body 含 `character` 对象与 `ref_audio_b64?` |
 | POST | `/characters/voice/reroll` | 透传重抽；body `{voice_key}` |
 | POST | `/characters` | 扩展 `voice_id/voice_prompt/voice_preview/voice_seed` |
 | （内部） | — | 启动、创建/删除角色后调用云端 `POST /voices/sync` |
@@ -217,9 +238,16 @@ characters/_drafts/voice/<draft_id>.json   # voice_key / voice_prompt / seed / p
 
 ```json
 {
-  "name_cn": "佩奇",
-  "traits": "爱笑、喜欢跳泥坑",
-  "preview_text": "你好，很高兴认识你。……",
+  "character": {
+    "name_cn": "佩奇",
+    "species_type": "humanoid_animal",
+    "species_name": "猪",
+    "gender": "female",
+    "age_group": "child",
+    "personality": "爱笑、喜欢跳泥坑",
+    "appearance": "穿红色连衣裙，粉色主色",
+    "voice_style": null
+  },
   "ref_audio_b64": "data:audio/wav;base64,... 或 null"
 }
 ```
@@ -263,7 +291,21 @@ characters/_drafts/voice/<draft_id>.json   # voice_key / voice_prompt / seed / p
 
 ## 7. 数据模型
 
-### 7.1 `characters/<id>/character.json` 新增
+### 7.1 `characters/<id>/character.json`
+
+角色资料（新增/替换）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `species_type` | string | `human` / `humanoid_animal` / `animal` / `fantasy` / `other` |
+| `species_name` | string | 非人类时必填 |
+| `gender` | string | `female` / `male` / `neutral` / `unspecified` |
+| `age_group` | string | `child` / `teen` / `young_adult` / `middle_aged` / `elderly` / `unspecified` |
+| `personality` | string | 性格 / 特点（原 `traits`） |
+| `appearance` | string | 体型、发型/毛色、服装、配饰、主色 |
+| `voice_style` | string \| null | 音色补充 |
+
+音色相关：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -273,6 +315,7 @@ characters/_drafts/voice/<draft_id>.json   # voice_key / voice_prompt / seed / p
 | `voice_seed` | int \| null | 最近一次试音的 seed |
 | `voice_file` | string | 复刻路径的参考音频（已有字段） |
 
+`traits` 不再写入；旧文件读取时映射到 `personality`。
 `voice_preset` 保留，兼容旧角色。
 
 ### 7.2 `bailian_voices` 新增

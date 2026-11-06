@@ -2,10 +2,52 @@ export const MAX_REF_BYTES = 10 * 1024 * 1024
 export const REF_ACCEPT = 'image/png,image/jpeg,image/webp'
 const REF_EXTENSION = /\.(png|jpe?g|webp)$/i
 
-/** 角色弹窗第一步：中文名与性格/特点都必填，不收集英文名。 */
-export function validateCharacterProfile(nameCn: string, traits: string): string {
-  if (!nameCn.trim()) return '请填写角色名字'
-  if (!traits.trim()) return '请填写角色性格或特点'
+export const SPECIES_OPTIONS = [
+  { value: 'humanoid_animal', label: '人形动物' },
+  { value: 'human', label: '人类' },
+  { value: 'animal', label: '动物' },
+  { value: 'fantasy', label: '奇幻角色' },
+  { value: 'other', label: '其他' }
+] as const
+
+export const GENDER_OPTIONS = [
+  { value: 'female', label: '女性' },
+  { value: 'male', label: '男性' },
+  { value: 'neutral', label: '中性' },
+  { value: 'unspecified', label: '不确定' }
+] as const
+
+export const AGE_OPTIONS = [
+  { value: 'child', label: '儿童' },
+  { value: 'teen', label: '青少年' },
+  { value: 'young_adult', label: '青年' },
+  { value: 'middle_aged', label: '中年' },
+  { value: 'elderly', label: '老年' },
+  { value: 'unspecified', label: '不确定' }
+] as const
+
+export interface CharacterProfileInput {
+  nameCn: string
+  speciesType: string
+  speciesName: string
+  gender: string
+  ageGroup: string
+  personality: string
+  appearance: string
+  voiceStyle: string
+}
+
+/** 角色资料必填校验；返回空串表示通过。 */
+export function validateCharacterProfile(profile: CharacterProfileInput): string {
+  if (!profile.nameCn.trim()) return '请填写角色名字'
+  if (!profile.speciesType) return '请选择角色类型'
+  if (profile.speciesType !== 'human' && !profile.speciesName.trim()) {
+    return '请填写具体物种'
+  }
+  if (!profile.gender) return '请选择性别'
+  if (!profile.ageGroup) return '请选择年龄段'
+  if (!profile.personality.trim()) return '请填写角色性格或特点'
+  if (!profile.appearance.trim()) return '请填写角色外形描述'
   return ''
 }
 

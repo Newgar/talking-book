@@ -6,11 +6,35 @@ import {
   validateReferenceFile
 } from './characterProfile'
 
+const PROFILE = {
+  nameCn: '佩奇',
+  speciesType: 'humanoid_animal',
+  speciesName: '猪',
+  gender: 'female',
+  ageGroup: 'child',
+  personality: '活泼、爱跳',
+  appearance: '穿红色连衣裙',
+  voiceStyle: ''
+}
+
 describe('角色弹窗第一步校验', () => {
-  it('名字与性格/特点都必填', () => {
-    expect(validateCharacterProfile('', '活泼')).toBe('请填写角色名字')
-    expect(validateCharacterProfile('佩奇', '   ')).toBe('请填写角色性格或特点')
-    expect(validateCharacterProfile('佩奇', '活泼、爱跳泥坑')).toBe('')
+  it('名字、类型、性别、年龄、性格、外形都必填', () => {
+    expect(validateCharacterProfile({ ...PROFILE, nameCn: '' })).toBe('请填写角色名字')
+    expect(validateCharacterProfile({ ...PROFILE, speciesType: '' })).toBe('请选择角色类型')
+    expect(validateCharacterProfile({ ...PROFILE, speciesName: '' })).toBe('请填写具体物种')
+    expect(validateCharacterProfile({ ...PROFILE, gender: '' })).toBe('请选择性别')
+    expect(validateCharacterProfile({ ...PROFILE, ageGroup: '' })).toBe('请选择年龄段')
+    expect(validateCharacterProfile({ ...PROFILE, personality: '  ' })).toBe(
+      '请填写角色性格或特点'
+    )
+    expect(validateCharacterProfile({ ...PROFILE, appearance: '' })).toBe('请填写角色外形描述')
+    expect(validateCharacterProfile(PROFILE)).toBe('')
+  })
+
+  it('人类不要求填写具体物种', () => {
+    expect(
+      validateCharacterProfile({ ...PROFILE, speciesType: 'human', speciesName: '' })
+    ).toBe('')
   })
 
   it('参考图只接受 png / jpg / webp 且不超过 10MB', () => {

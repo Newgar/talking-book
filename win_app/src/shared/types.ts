@@ -84,13 +84,39 @@ export interface ProjectSummary extends BookMeta {
 }
 
 export type CharacterOrigin = 'original' | 'existing'
+export type CharacterSpecies =
+  | 'human'
+  | 'humanoid_animal'
+  | 'animal'
+  | 'fantasy'
+  | 'other'
+export type CharacterGender = 'female' | 'male' | 'neutral' | 'unspecified'
+export type CharacterAge =
+  | 'child'
+  | 'teen'
+  | 'young_adult'
+  | 'middle_aged'
+  | 'elderly'
+  | 'unspecified'
 
-export interface Character {
-  id: string
+/** 角色的结构化资料：生图与音色共用。 */
+export interface CharacterProfile {
   name_cn: string
+  species_type: CharacterSpecies
+  species_name: string
+  gender: CharacterGender
+  age_group: CharacterAge
+  /** 性格 / 特点，只负责叙事与表演。 */
+  personality: string
+  /** 体型、发型/毛色、服装、配饰、主色。 */
+  appearance: string
+  /** 音调、语速、口音、情感；留空则自动推断。 */
+  voice_style?: string | null
+}
+
+export interface Character extends CharacterProfile {
+  id: string
   name_en: string
-  /** 性格 / 特点；旧数据可能为空。 */
-  traits?: string
   /** original（原创）或 existing（已有角色）。 */
   origin_type?: CharacterOrigin
   /** 画风 id；已有角色可能为空。 */
@@ -113,11 +139,9 @@ export interface Character {
   updated_at: string
 }
 
-export interface CharacterCreatePayload {
+export interface CharacterCreatePayload extends CharacterProfile {
   id?: string
-  name_cn: string
   name_en?: string
-  traits?: string
   origin_type?: CharacterOrigin
   art_style?: string | null
   ref_images?: string[]
@@ -129,18 +153,14 @@ export interface CharacterCreatePayload {
 }
 
 /** 编辑角色时后端只接受这些字段。 */
-export interface CharacterUpdatePayload {
-  name_cn?: string
+export interface CharacterUpdatePayload extends Partial<CharacterProfile> {
   name_en?: string
-  traits?: string
   art_style?: string | null
   ref_images?: string[]
   draft_image?: string | null
 }
 
-export interface CharacterPreviewPayload {
-  name_cn: string
-  traits: string
+export interface CharacterPreviewPayload extends CharacterProfile {
   origin_type: CharacterOrigin
   art_style?: string | null
   /** 已上传到 characters/_drafts 的临时参考图路径。 */
@@ -156,8 +176,7 @@ export interface CharacterPreviewResult {
 
 /** 第 3 步音色预览请求（win_py 转发到云端）。 */
 export interface VoicePreviewPayload {
-  name_cn: string
-  traits: string
+  character: CharacterProfile
   ref_audio_b64?: string
 }
 

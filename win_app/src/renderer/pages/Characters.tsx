@@ -133,7 +133,7 @@ export function Characters() {
                   <div className="character-info">
                     <h3>{character.name_cn}</h3>
                     <p className="character-traits">
-                      {character.traits?.trim() || '还没有填写性格 / 特点'}
+                      {character.personality?.trim() || '还没有填写性格 / 特点'}
                     </p>
                     <div className="meta-row">
                       {character.origin_type ? (

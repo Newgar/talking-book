@@ -361,9 +361,9 @@ export function Wizard() {
                 </strong>
                 <small
                   className="character-selected-traits"
-                  title={character.traits?.trim() || '未填写性格'}
+                  title={character.personality?.trim() || '未填写性格'}
                 >
-                  {character.traits?.trim() || '未填写性格'}
+                  {character.personality?.trim() || '未填写性格'}
                 </small>
               </article>
             )
@@ -761,7 +761,7 @@ export function Wizard() {
                   </span>
                   <span className="character-library-info">
                     <strong>{character.name_cn || '未命名角色'}</strong>
-                    <small>{character.traits?.trim() || '未填写性格'}</small>
+                    <small>{character.personality?.trim() || '未填写性格'}</small>
                   </span>
                 </label>
               )
