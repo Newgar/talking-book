@@ -6,6 +6,8 @@ import type {
   Paged,
   PriceConfig,
   PriceInput,
+  SystemSettings,
+  SystemSettingsInput,
   TemplateMeta,
   UsageEntry,
   UsageStat,
@@ -185,6 +187,25 @@ export function savePrice(payload: PriceInput): Promise<PriceConfig> {
     method: "post",
     data: payload,
   });
+}
+
+/** 系统设置：GET /admin/settings */
+export function fetchSettings(): Promise<SystemSettings> {
+  return request<{ settings: SystemSettings }>({
+    url: "/admin/settings",
+    method: "get",
+  }).then((data) => data.settings);
+}
+
+/** 保存系统设置：PUT /admin/settings（只提交变化的字段） */
+export function saveSettings(
+  payload: SystemSettingsInput,
+): Promise<SystemSettings> {
+  return request<{ settings: SystemSettings }>({
+    url: "/admin/settings",
+    method: "put",
+    data: payload,
+  }).then((data) => data.settings);
 }
 
 /** 画风列表：GET /admin/styles */

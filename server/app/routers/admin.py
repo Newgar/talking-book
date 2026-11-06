@@ -13,7 +13,7 @@ from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from ..accounts import find_admin, seed_admin
-from ..billing import credits
+from ..billing import credits, system_settings
 from ..config import settings
 from ..db import get_db
 from ..models import (
@@ -68,9 +68,16 @@ class CreditAdjustIn(BaseModel):
 
 class PriceIn(BaseModel):
     kind: str = Field(min_length=1, max_length=32)
-    unit: str = Field(default="page", max_length=20)
-    unit_price: int = Field(ge=0, le=100_000)
+    unit: str = Field(default="image", max_length=20)
+    unit_price_yuan: float = Field(ge=0, le=100_000)
     active: bool = True
+
+
+class SettingsIn(BaseModel):
+    points_per_yuan: int | None = Field(default=None, ge=0, le=1_000_000)
+    audio_cost_yuan_per_second: float | None = Field(default=None, ge=0, le=100)
+    audio_concurrency: int | None = Field(default=None, ge=0, le=64)
+    audio_min_seconds: float | None = Field(default=None, ge=0, le=120)
 
 
 class TemplateIn(BaseModel):
@@ -488,17 +495,40 @@ def upsert_price(body: PriceIn, db: Session = Depends(get_db)) -> dict:
         price = Price(
             kind=body.kind,
             unit=body.unit,
-            unit_price=body.unit_price,
+            unit_price_yuan=body.unit_price_yuan,
             active=body.active,
         )
         db.add(price)
     else:
         price.unit = body.unit
-        price.unit_price = body.unit_price
+        price.unit_price_yuan = body.unit_price_yuan
         price.active = body.active
     db.commit()
     db.refresh(price)
     return price_public(price)
+
+
+@protected.get("/settings")
+def get_system_settings(db: Session = Depends(get_db)) -> dict:
+    return {"settings": system_settings.snapshot(db)}
+
+
+@protected.put("/settings")
+def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> dict:
+    try:
+        if body.points_per_yuan is not None:
+            system_settings.set_points_per_yuan(db, body.points_per_yuan)
+        if body.audio_cost_yuan_per_second is not None:
+            system_settings.set_audio_cost_yuan_per_second(
+                db, body.audio_cost_yuan_per_second
+            )
+        if body.audio_concurrency is not None:
+            system_settings.set_audio_concurrency(db, body.audio_concurrency)
+        if body.audio_min_seconds is not None:
+            system_settings.set_audio_min_seconds(db, body.audio_min_seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"settings": system_settings.snapshot(db)}
 
 
 @protected.get("/templates")

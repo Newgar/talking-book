@@ -94,11 +94,12 @@ def test_tts_items_with_voice(client, monkeypatch):
     assert response.status_code == 200, response.text
     finished = wait_task(client, token, response.json()["task_id"])
     assert finished["status"] == "done", finished
-    assert provider.calls == [
-        ("佩奇说你好", "peppa"),
-        ("旁白文本", "narrator"),
-        ("乔治说再见", "george"),
-    ]
+    # 并发合成后调用顺序不保证，按「文本 -> 音色」核对映射。
+    assert dict(provider.calls) == {
+        "佩奇说你好": "peppa",
+        "旁白文本": "narrator",
+        "乔治说再见": "george",
+    }
     assert [asset["name"] for asset in finished["result"]["assets"]] == [
         "001.wav",
         "002.wav",

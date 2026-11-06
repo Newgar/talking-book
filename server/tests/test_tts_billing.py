@@ -1,0 +1,139 @@
+"""语音按秒结算：用量明细要写入秒数、元单价、比例与成本。"""
+
+from __future__ import annotations
+
+import pytest
+
+from helpers import admin_login, grant, headers, register, wait_task
+
+from app.db import SessionLocal
+from app.models import AiUsageLedger
+from app.providers.base import TtsResult
+from app.providers.mock import silent_wav
+
+
+class FakeTts:
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.calls = 0
+
+    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+        self.calls += 1
+        return TtsResult(audio=silent_wav(0.01, 8000), duration_seconds=self.seconds)
+
+
+class LegacyBytesTts:
+    """老契约：只返回 bytes，没有时长。"""
+
+    def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
+        return silent_wav(0.01, 8000)
+
+
+def _auth(client) -> tuple[str, dict[str, str], int]:
+    created = register(client)
+    user_id = created["user"]["id"]
+    assert grant(user_id, 100) == 1100
+    return created["token"], headers(created["token"]), user_id
+
+
+def test_tts_settles_by_seconds(client, monkeypatch) -> None:
+    token, auth, _user_id = _auth(client)
+    provider = FakeTts(3.0)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+    )
+
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "tts",
+            "payload": {
+                "items": [
+                    {"number": 1, "text": "第一页"},
+                    {"number": 2, "text": "第二页"},
+                ]
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+    assert task["status"] == "done", task
+
+    # 2 段 × 3 秒 = 6 秒；6 × 0.05 元/秒 × 100 = 30 积分
+    assert task["result"]["seconds"] == pytest.approx(6.0)
+    assert task["settled"] == 30
+
+    with SessionLocal() as db:
+        rows = db.query(AiUsageLedger).order_by(AiUsageLedger.id).all()
+
+    assert len(rows) == 2
+    row = rows[0]
+    assert row.modality == "tts"
+    assert row.unit == "second"
+    assert float(row.qty) == pytest.approx(3.0)
+    assert float(row.price_yuan) == pytest.approx(0.05)
+    assert row.ratio_snapshot == 100
+    assert row.points == 15
+    assert float(row.cost_yuan) == pytest.approx(3.0 * 0.01667, rel=1e-6)
+    assert float(row.cost_points) == pytest.approx(3.0 * 0.01667 * 100, rel=1e-6)
+
+
+def test_tts_uses_configured_concurrency(client, monkeypatch) -> None:
+    token, auth, _user_id = _auth(client)
+    admin_auth = headers(admin_login(client)["token"])
+    assert (
+        client.put(
+            "/api/v1/admin/settings", headers=admin_auth, json={"audio_concurrency": 3}
+        ).status_code
+        == 200
+    )
+
+    seen: list[int] = []
+
+    def fake_run_many(fn, items, workers=5):
+        seen.append(int(workers))
+        return [fn(item) for item in items]
+
+    monkeypatch.setattr("app.billing.audio_limit.run_many", fake_run_many)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider", lambda api_key=None: FakeTts(2.0)
+    )
+
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "tts",
+            "payload": {
+                "items": [{"text": f"第{i}页"} for i in range(1, 5)],
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+    assert task["status"] == "done", task
+    assert seen == [3]
+
+
+def test_legacy_bytes_provider_still_settles(client, monkeypatch) -> None:
+    token, auth, _user_id = _auth(client)
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider", lambda api_key=None: LegacyBytesTts()
+    )
+
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={"type": "tts", "payload": {"items": [{"text": "没有时长的老实现"}]}},
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+    assert task["status"] == "done", task
+    assert task["result"]["seconds"] > 0
+
+    with SessionLocal() as db:
+        rows = db.query(AiUsageLedger).all()
+    assert len(rows) == 1
+    assert rows[0].unit == "second"
+    assert rows[0].points > 0

@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 
 from ..config import settings
-from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider
+from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider, TtsResult
 
 #: 当前任务收集到的上游调用快照，供结算阶段按 request_id 查真实用量。
 _usage_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar(
@@ -208,7 +208,7 @@ class NewApiTtsProvider(TtsProvider):
     def __init__(self, api_key: str | None = None) -> None:
         self.api_key = api_key
 
-    def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
+    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
         response = _post(
             "/v1/audio/speech",
             api_key=self.api_key,
@@ -227,4 +227,7 @@ class NewApiTtsProvider(TtsProvider):
             model=settings.newapi_tts_model,
             qty=float(len(text)),
         )
-        return response.content
+        # OpenAI 兼容接口不返回时长，按中文朗读速度估算，真实实现（Seed-Audio）
+        # 会用上游的 original_duration 覆盖。
+        seconds = max(0.5, len(text.strip()) / 4.5)
+        return TtsResult(audio=response.content, duration_seconds=round(seconds, 3))

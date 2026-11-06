@@ -99,6 +99,18 @@ def _append_ledger(
     )
 
 
+def _ratio(conn) -> int:
+    """当前积分比例；只在写流水时读取，余额本身始终是积分。"""
+    row = conn.execute(
+        text("SELECT value FROM system_flags WHERE name = 'points_per_yuan'")
+    ).first()
+    try:
+        value = int(float(row[0])) if row is not None else 100
+    except (TypeError, ValueError):
+        value = 100
+    return value if value > 0 else 100
+
+
 def _append_wallet(
     conn,
     user_id: int,
@@ -108,11 +120,15 @@ def _append_wallet(
     note: str,
     ref_task_id: str | None = None,
 ) -> None:
+    ratio = _ratio(conn)
+    amount_yuan = round(amount / ratio, 6)
     conn.execute(
         text(
             "INSERT INTO wallet_txns "
-            "(user_id, type, amount_points, points_after, note, ref_task_id, created_at) "
-            "VALUES (:uid, :type, :amount, :points_after, :note, :ref_task_id, :created_at)"
+            "(user_id, type, amount_points, points_after, note, ref_task_id, "
+            " ratio_snapshot, amount_yuan, created_at) "
+            "VALUES (:uid, :type, :amount, :points_after, :note, :ref_task_id, "
+            " :ratio, :amount_yuan, :created_at)"
         ),
         {
             "uid": user_id,
@@ -121,6 +137,8 @@ def _append_wallet(
             "points_after": points_after,
             "note": note,
             "ref_task_id": ref_task_id,
+            "ratio": ratio,
+            "amount_yuan": amount_yuan,
             "created_at": _now_text(),
         },
     )
@@ -133,14 +151,18 @@ def _append_usage(
     points_after: int,
     usage: dict[str, Any],
 ) -> None:
+    ratio = int(usage.get("ratio_snapshot") or 0) or _ratio(conn)
+    price_yuan = float(usage.get("price_yuan") or usage.get("price_snapshot") or 0)
     conn.execute(
         text(
             "INSERT INTO ai_usage_ledger "
             "(user_id, task_id, modality, model, qty, points, points_after, "
-            " price_snapshot, upstream_quota, prompt_tokens, completion_tokens, "
+            " price_snapshot, price_yuan, ratio_snapshot, cost_yuan, cost_points, "
+            " unit, upstream_quota, prompt_tokens, completion_tokens, "
             " request_id, created_at) "
             "VALUES (:uid, :tid, :modality, :model, :qty, :points, :points_after, "
-            " :price_snapshot, :upstream_quota, :prompt_tokens, :completion_tokens, "
+            " :price_snapshot, :price_yuan, :ratio_snapshot, :cost_yuan, :cost_points, "
+            " :unit, :upstream_quota, :prompt_tokens, :completion_tokens, "
             " :request_id, :created_at)"
         ),
         {
@@ -151,7 +173,12 @@ def _append_usage(
             "qty": float(usage.get("qty") or 0),
             "points": int(usage.get("points") or 0),
             "points_after": points_after,
-            "price_snapshot": float(usage.get("price_snapshot") or 0),
+            "price_snapshot": price_yuan,
+            "price_yuan": price_yuan,
+            "ratio_snapshot": ratio,
+            "cost_yuan": float(usage.get("cost_yuan") or 0),
+            "cost_points": float(usage.get("cost_points") or 0),
+            "unit": str(usage.get("unit") or "")[:12],
             "upstream_quota": (
                 float(usage["upstream_quota"])
                 if usage.get("upstream_quota") is not None

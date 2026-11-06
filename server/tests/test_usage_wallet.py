@@ -82,13 +82,13 @@ def test_usage_ledger_written_after_task(client):
     assert row["task_id"] == finished["task_id"]
     assert row["modality"] == "image"
     assert row["qty"] == 1
-    assert row["points"] == 10
+    assert row["points"] == 12
     assert row["model"] == "mock"
 
     info = client.get("/api/v1/userinfo", headers=auth).json()
     assert info["usage"] == {
-        "today_points": 20,
-        "total_points": 20,
+        "today_points": 24,
+        "total_points": 24,
         "today_calls": 2,
         "total_calls": 2,
     }
@@ -112,13 +112,13 @@ def test_usage_ledger_written_after_task(client):
     assert len(items) == 1
     assert items[0]["modality"] == "image"
     assert items[0]["calls"] == 2
-    assert items[0]["points"] == 20
+    assert items[0]["points"] == 24
 
     listed = client.get("/api/v1/admin/users", headers=admin_auth).json()
     target = next(
         row for row in listed["users"] if row["id"] == created["user"]["id"]
     )
-    assert target["usage_total_points"] == 20
+    assert target["usage_total_points"] == 24
     assert target["usage_total_calls"] == 2
 
 

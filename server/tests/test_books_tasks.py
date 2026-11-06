@@ -26,7 +26,7 @@ def test_outline_mock(client):
     body = response.json()
     assert body["page_count"] == 5
     assert len(body["pages"]) == 5
-    assert body["balance"] == 1075
+    assert body["balance"] == 1080
 
     required = {
         "number",
@@ -83,13 +83,13 @@ def test_image_and_tts_tasks(client):
     )
     assert image_task.status_code == 200, image_task.text
     image_id = image_task.json()["task_id"]
-    assert image_task.json()["reserved"] == 20
+    assert image_task.json()["reserved"] == 24
 
     finished = wait_task(client, created["token"], image_id)
     assert finished["status"] == "done", finished
     assert finished["progress"] == 100
     assert len(finished["result"]["assets"]) == 2
-    assert finished["settled"] == 20
+    assert finished["settled"] == 24
 
     asset = client.get(f"/api/v1/tasks/{image_id}/assets/001.png", headers=auth)
     assert asset.status_code == 200
@@ -118,7 +118,7 @@ def test_image_and_tts_tasks(client):
     kinds = [row["kind"] for row in ledger["ledger"]]
     assert kinds.count("reserve") == 2
     assert kinds.count("settle") == 2
-    assert ledger["balance"] == 1100 - 20 - 16
+    assert ledger["balance"] == 1100 - 24 - 20
 
 
 def test_failed_task_refunds_in_full(client):
@@ -134,7 +134,7 @@ def test_failed_task_refunds_in_full(client):
     )
     assert response.status_code == 200, response.text
     task_id = response.json()["task_id"]
-    assert response.json()["reserved"] == 10
+    assert response.json()["reserved"] == 12
 
     finished = wait_task(client, created["token"], task_id)
     assert finished["status"] == "failed", finished

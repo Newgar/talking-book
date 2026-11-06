@@ -1,0 +1,118 @@
+"""系统设置：积分比例、语音成本价、并发数等（存 system_flags 键值对）。"""
+
+from __future__ import annotations
+
+from sqlalchemy.orm import Session
+
+from ..models import SystemFlag
+
+POINTS_PER_YUAN = "points_per_yuan"
+AUDIO_COST_PER_SECOND = "audio_cost_yuan_per_second"
+AUDIO_CONCURRENCY = "audio_concurrency"
+AUDIO_MIN_SECONDS = "audio_min_seconds"
+
+DEFAULTS: dict[str, str] = {
+    POINTS_PER_YUAN: "100",
+    AUDIO_COST_PER_SECOND: "0.01667",
+    AUDIO_CONCURRENCY: "5",
+    AUDIO_MIN_SECONDS: "2",
+}
+
+
+def _raw(db: Session, name: str) -> str:
+    flag = db.get(SystemFlag, name)
+    if flag is None or not str(flag.value or "").strip():
+        return DEFAULTS.get(name, "")
+    return str(flag.value).strip()
+
+
+def _write(db: Session, name: str, value: object) -> None:
+    flag = db.get(SystemFlag, name)
+    if flag is None:
+        db.add(SystemFlag(name=name, value=str(value)))
+    else:
+        flag.value = str(value)
+    db.commit()
+
+
+def _as_float(raw: str, fallback: float) -> float:
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return fallback
+
+
+# ------------------------------------------------------------------ 积分比例
+
+
+def points_per_yuan(db: Session) -> int:
+    """1 元对应多少积分；只在充值与扣费时刻生效，余额本身是积分。"""
+    value = int(_as_float(_raw(db, POINTS_PER_YUAN), 100))
+    return value if value > 0 else 100
+
+
+def set_points_per_yuan(db: Session, value: int) -> int:
+    value = int(value)
+    if value <= 0:
+        raise ValueError("积分比例必须大于 0")
+    if value > 1_000_000:
+        raise ValueError("积分比例不能超过 1000000")
+    _write(db, POINTS_PER_YUAN, value)
+    return value
+
+
+# ---------------------------------------------------------------- 语音成本价
+
+
+def audio_cost_yuan_per_second(db: Session) -> float:
+    return max(0.0, _as_float(_raw(db, AUDIO_COST_PER_SECOND), 0.01667))
+
+
+def set_audio_cost_yuan_per_second(db: Session, value: float) -> float:
+    value = float(value)
+    if value < 0 or value > 100:
+        raise ValueError("语音成本价必须在 0 到 100 元/秒之间")
+    _write(db, AUDIO_COST_PER_SECOND, round(value, 6))
+    return value
+
+
+# -------------------------------------------------------------------- 并发数
+
+
+def audio_concurrency(db: Session) -> int:
+    value = int(_as_float(_raw(db, AUDIO_CONCURRENCY), 5))
+    return min(64, max(1, value))
+
+
+def set_audio_concurrency(db: Session, value: int) -> int:
+    value = int(value)
+    if value < 1 or value > 64:
+        raise ValueError("语音并发必须在 1 到 64 之间")
+    _write(db, AUDIO_CONCURRENCY, value)
+    return value
+
+
+# ---------------------------------------------------------------- 最小计费秒
+
+
+def audio_min_seconds(db: Session) -> float:
+    value = _as_float(_raw(db, AUDIO_MIN_SECONDS), 2.0)
+    return min(120.0, max(0.0, value))
+
+
+def set_audio_min_seconds(db: Session, value: float) -> float:
+    value = float(value)
+    if value < 0 or value > 120:
+        raise ValueError("最小计费秒数必须在 0 到 120 之间")
+    _write(db, AUDIO_MIN_SECONDS, round(value, 3))
+    return value
+
+
+def snapshot(db: Session) -> dict:
+    """一次性读出全部设置，供后台页面使用。"""
+    return {
+        "points_per_yuan": points_per_yuan(db),
+        "audio_cost_yuan_per_second": audio_cost_yuan_per_second(db),
+        "audio_concurrency": audio_concurrency(db),
+        "audio_min_seconds": audio_min_seconds(db),
+    }

@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from ..billing import credits, usage
+from ..billing import audio_limit, credits, pricing, system_settings, usage
 from ..config import settings
 from ..db import SessionLocal, get_price
 from ..models import Task, TaskStatus, TaskType, User, utcnow
@@ -23,6 +23,7 @@ from ..providers import (
     build_tts_provider,
     newapi_admin,
 )
+from ..providers.base import TtsResult
 from ..providers.newapi import current_usage_collection, start_usage_collection
 from ..orchestrator.outline import generate_outline
 from . import store
@@ -73,12 +74,16 @@ def _decode_ref_image(raw: object, index: int) -> bytes:
     return data
 
 
-def estimate_units(task_type: str, payload: dict) -> int:
+def estimate_units(task_type: str, payload: dict) -> float:
     if task_type == TaskType.OUTLINE:
         try:
-            return max(1, int(payload.get("page_count") or DEFAULT_PAGE_COUNT))
+            pages = max(1, int(payload.get("page_count") or DEFAULT_PAGE_COUNT))
         except (TypeError, ValueError):
-            return DEFAULT_PAGE_COUNT
+            pages = DEFAULT_PAGE_COUNT
+        # 文本按千 token 计价：每页约 0.8 千 token（含提示词开销）。
+        return round(pages * 0.8, 3)
+    if task_type == TaskType.PROMPT:
+        return 0.5
     if task_type == TaskType.IMAGE:
         pages = payload.get("pages")
         if isinstance(pages, list) and pages:
@@ -88,21 +93,29 @@ def estimate_units(task_type: str, payload: dict) -> int:
         except (TypeError, ValueError):
             return 1
     if task_type == TaskType.TTS:
+        texts: list[str] = []
         items = payload.get("items")
         if isinstance(items, list) and items:
-            return len(items)
-        texts = payload.get("texts")
-        if isinstance(texts, list) and texts:
-            return len(texts)
-        return 1
+            texts = [
+                str(item.get("text") or "") for item in items if isinstance(item, dict)
+            ]
+        else:
+            raw = payload.get("texts")
+            if isinstance(raw, list) and raw:
+                texts = [str(text or "") for text in raw]
+            else:
+                texts = [str(payload.get("text") or "")]
+        chars = sum(len(text.strip()) for text in texts)
+        # 中文朗读约 4.5 字/秒，预扣按预估秒数。
+        return round(max(1.0, chars / 4.5), 1)
     return 1
 
 
-def estimate_cost(db: Session, task_type: str, payload: dict) -> tuple[int, int, int]:
-    """返回 (单位数, 单价, 预估总价)。"""
-    units = estimate_units(task_type, payload)
-    _unit, unit_price = get_price(db, task_type)
-    return units, unit_price, units * unit_price
+def estimate_cost(db: Session, task_type: str, payload: dict) -> tuple[float, float, int]:
+    """返回 (预估用量, 元单价, 预估扣费积分)。"""
+    qty = estimate_units(task_type, payload)
+    quote = pricing.quote(db, pricing.price_kind(task_type), qty)
+    return quote["qty"], quote["price_yuan"], int(quote["points"])
 
 
 def prepare_task(db: Session, user_id: int, task_type: str, payload: dict) -> tuple[Task, int]:
@@ -232,6 +245,23 @@ def _tts_jobs(payload: dict) -> list[tuple[int, str, str | None]]:
     return [(index + 1, str(text), default_voice) for index, text in enumerate(texts)]
 
 
+def _split_tts_result(produced: object, text: str) -> tuple[bytes, float]:
+    """兼容两种 provider 契约：
+
+    - ``TtsResult``：带上游返回的原始时长，直接用于按秒计费；
+    - 老实现只返回 bytes：按中文朗读速度估算，避免账单为 0。
+    """
+    if isinstance(produced, TtsResult):
+        audio = produced.audio
+        seconds = max(0.0, float(produced.duration_seconds or 0))
+    else:
+        audio = bytes(produced)  # type: ignore[arg-type]
+        seconds = 0.0
+    if seconds <= 0:
+        seconds = max(0.5, len(text.strip()) / 4.5)
+    return audio, round(seconds, 3)
+
+
 def _run_tts(
     db: Session, task: Task, payload: dict, api_key: str | None = None
 ) -> dict:
@@ -241,17 +271,38 @@ def _run_tts(
         raise ProviderError("缺少需要合成的文本")
     assets: list[dict] = []
     total = len(jobs)
-    for index, (number, text, voice) in enumerate(jobs):
-        if _cancelled(db, task.id):
-            return {"assets": assets, "cancelled": True}
+    for index, (_number, text, _voice) in enumerate(jobs):
         if not text.strip():
             raise ProviderError(f"第 {index + 1} 段文本为空")
-        data = provider.synthesize(text, voice)
+
+    def synthesize(job: tuple[int, str, str | None]) -> tuple[bytes, float]:
+        _number, text, voice = job
+        return _split_tts_result(provider.synthesize(text, voice), text)
+
+    workers = system_settings.audio_concurrency(db)
+    produced = audio_limit.run_many(synthesize, jobs, workers)
+
+    seconds_total = 0.0
+    detail: list[dict] = []
+    for index, ((number, text, _voice), (data, seconds)) in enumerate(
+        zip(jobs, produced)
+    ):
+        if _cancelled(db, task.id):
+            return {"assets": assets, "cancelled": True}
+        seconds_total += seconds
+        detail.append(
+            {"number": number, "seconds": seconds, "chars": len(text.strip())}
+        )
         name = f"{number:03d}.wav"
         store.write_asset(task.id, name, data)
         assets.append(_asset_public(name, len(data), "audio/wav"))
         _set_progress(db, task, 10 + int(80 * (index + 1) / total))
-    return {"assets": assets, "segments": total}
+    return {
+        "assets": assets,
+        "segments": total,
+        "seconds": round(seconds_total, 3),
+        "segments_detail": detail,
+    }
 
 
 def _run_prompt(db: Session, task: Task, payload: dict) -> dict:
@@ -277,6 +328,25 @@ def _actual_units(task_type: str, payload: dict, result: dict) -> int:
         if assets:
             return len(assets)
     return estimate_units(task_type, payload)
+
+
+def _tts_usage_entry(quote: dict) -> dict:
+    return {
+        "modality": "tts",
+        "model": "mock" if settings.mock_providers else settings.newapi_tts_model,
+        "qty": quote["qty"],
+        "unit": quote["unit"],
+        "points": quote["points"],
+        "price_snapshot": quote["price_yuan"],
+        "price_yuan": quote["price_yuan"],
+        "ratio_snapshot": quote["ratio"],
+        "cost_yuan": quote["cost_yuan"],
+        "cost_points": quote["cost_points"],
+        "upstream_quota": None,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "request_id": None,
+    }
 
 
 def execute_task(task_id: str) -> None:
@@ -318,16 +388,30 @@ def execute_task(task_id: str) -> None:
             if result.get("cancelled") or _cancelled(db, task_id):
                 return
 
-            units = _actual_units(task.type, payload, result)
-            _unit, unit_price = get_price(db, task.type)
             reserved = int(task.reserved or 0)
-            actual, usage_entries = usage.resolve_usage(
-                sink,
-                task_type=task.type,
-                units=units,
-                unit_price=unit_price,
-                reserved=reserved,
-            )
+            if task.type == TaskType.TTS:
+                # 语音按上游返回的原始秒数逐段结算，不走 new-api 的 quota。
+                detail = result.get("segments_detail") or [
+                    {"seconds": float(result.get("seconds") or 0)}
+                ]
+                usage_entries = []
+                actual = 0
+                for item in detail:
+                    quote = pricing.quote(
+                        db, "audio", float(item.get("seconds") or 0)
+                    )
+                    actual += int(quote["points"])
+                    usage_entries.append(_tts_usage_entry(quote))
+            else:
+                units = _actual_units(task.type, payload, result)
+                _unit, unit_price = get_price(db, task.type)
+                actual, usage_entries = usage.resolve_usage(
+                    sink,
+                    task_type=task.type,
+                    units=units,
+                    unit_price=unit_price,
+                    reserved=reserved,
+                )
             user_id = task.user_id
             outcome = db.execute(
                 update(Task)
@@ -402,7 +486,6 @@ class TaskQueue:
             try:
                 await asyncio.to_thread(execute_task, task_id)
             except asyncio.CancelledError:
-                self._queue.task_done()
                 raise
             except Exception:  # noqa: BLE001 - 单任务异常不能拖垮 worker
                 logger.exception("任务 %s 队列执行异常", task_id)

@@ -38,8 +38,15 @@ export interface UsageEntry {
   modality: string;
   model?: string | null;
   qty: number;
+  unit?: string | null;
   points: number;
   points_after?: number | null;
+  price_yuan?: number | null;
+  ratio_snapshot?: number | null;
+  cost_yuan?: number | null;
+  cost_points?: number | null;
+  margin_points?: number | null;
+  margin_yuan?: number | null;
   upstream_quota?: number | null;
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
@@ -70,16 +77,26 @@ export interface PriceConfig {
   id?: number;
   kind: string;
   unit: string;
-  unit_price: number;
+  unit_price_yuan: number;
   active: boolean;
 }
 
 export interface PriceInput {
   kind: string;
   unit: string;
-  unit_price: number;
+  unit_price_yuan: number;
   active: boolean;
 }
+
+/** 系统设置：定价与语音服务的全局参数。 */
+export interface SystemSettings {
+  points_per_yuan: number;
+  audio_cost_yuan_per_second: number;
+  audio_concurrency: number;
+  audio_min_seconds: number;
+}
+
+export type SystemSettingsInput = Partial<SystemSettings>;
 
 export interface ArtStyle {
   id: string;

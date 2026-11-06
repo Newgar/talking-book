@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 
 class ProviderError(Exception):
     """上游模型调用失败（消息可直接展示给最终用户）。"""
+
+
+@dataclass(frozen=True)
+class TtsResult:
+    """一次语音合成的结果：音频 + 计费所需的原始时长。"""
+
+    audio: bytes
+    duration_seconds: float = 0.0
 
 
 class ChatProvider(ABC):
@@ -23,5 +32,9 @@ class ImageProvider(ABC):
 
 class TtsProvider(ABC):
     @abstractmethod
-    def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
-        """把文本合成语音，返回音频二进制。"""
+    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+        """把文本合成语音，返回音频二进制与原始时长。
+
+        时长用于按秒计费：上游（如 Seed-Audio）返回 ``original_duration`` 时
+        必须原样带上；拿不到时返回 0，由调用方按文本估算。
+        """

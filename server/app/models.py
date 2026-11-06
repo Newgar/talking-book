@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     Index,
     Integer,
     Numeric,
@@ -64,6 +65,8 @@ class WalletTxn(Base):
     points_after: Mapped[int] = mapped_column(Integer, nullable=False)
     note: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     ref_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ratio_snapshot: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    amount_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
@@ -90,6 +93,11 @@ class AiUsageLedger(Base):
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    unit: Mapped[str] = mapped_column(String(12), default="", nullable=False)
+    price_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    ratio_snapshot: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cost_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cost_points: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
@@ -145,7 +153,8 @@ class Price(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     kind: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
     unit: Mapped[str] = mapped_column(String(20), default="page", nullable=False)
-    unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unit_price_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -239,6 +248,8 @@ def wallet_txn_public(txn: WalletTxn) -> dict:
         "type": txn.type,
         "amount_points": txn.amount_points,
         "points_after": txn.points_after,
+        "amount_yuan": float(txn.amount_yuan or 0),
+        "ratio_snapshot": int(txn.ratio_snapshot or 0),
         "note": txn.note,
         "ref_task_id": txn.ref_task_id,
         "created_at": txn.created_at.isoformat(timespec="seconds") + "Z",
@@ -246,6 +257,8 @@ def wallet_txn_public(txn: WalletTxn) -> dict:
 
 
 def usage_public(entry: AiUsageLedger) -> dict:
+    points = entry.points
+    cost_points = float(entry.cost_points or 0)
     return {
         "id": entry.id,
         "user_id": entry.user_id,
@@ -253,9 +266,21 @@ def usage_public(entry: AiUsageLedger) -> dict:
         "modality": entry.modality,
         "model": entry.model,
         "qty": float(entry.qty or 0),
-        "points": entry.points,
+        "unit": entry.unit or "",
+        "points": points,
         "points_after": entry.points_after,
         "price_snapshot": float(entry.price_snapshot or 0),
+        "price_yuan": float(entry.price_yuan or 0),
+        "ratio_snapshot": int(entry.ratio_snapshot or 0),
+        "cost_yuan": float(entry.cost_yuan or 0),
+        "cost_points": cost_points,
+        "margin_points": round(points - cost_points, 4),
+        "margin_yuan": round(
+            (points - cost_points) / entry.ratio_snapshot
+            if (entry.ratio_snapshot or 0) > 0
+            else 0.0,
+            6,
+        ),
         "upstream_quota": (
             float(entry.upstream_quota) if entry.upstream_quota is not None else None
         ),
@@ -298,6 +323,7 @@ def price_public(price: Price) -> dict:
     return {
         "kind": price.kind,
         "unit": price.unit,
+        "unit_price_yuan": float(price.unit_price_yuan or 0),
         "unit_price": price.unit_price,
         "active": price.active,
     }

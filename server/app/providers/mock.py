@@ -6,7 +6,7 @@ import json
 import struct
 import zlib
 
-from .base import ChatProvider, ImageProvider, TtsProvider
+from .base import ChatProvider, ImageProvider, TtsProvider, TtsResult
 
 _ANIMALS: list[tuple[str, str]] = [
     ("大象", "Elephant"),
@@ -132,5 +132,10 @@ class MockImageProvider(ImageProvider):
 
 
 class MockTtsProvider(TtsProvider):
-    def synthesize(self, text: str, voice_ref: str | None = None) -> bytes:
-        return silent_wav(1.0, 8000)
+    def synthesize(self, text: str, voice_ref: str | None = None) -> TtsResult:
+        # 中文朗读约 4.5 字/秒；mock 用它给出可预期的计费时长。
+        seconds = max(1.0, len(text.strip()) / 4.5)
+        return TtsResult(
+            audio=silent_wav(round(seconds, 2), 8000),
+            duration_seconds=round(seconds, 3),
+        )

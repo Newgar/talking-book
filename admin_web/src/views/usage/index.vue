@@ -110,11 +110,24 @@
             <span class="mono">{{ row.model || "—" }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="数量" width="96" align="right">
-          <template #default="{ row }">{{ formatQty(row.qty) }}</template>
+        <el-table-column label="数量" width="110" align="right">
+          <template #default="{ row }">
+            {{ formatQty(row.qty) }}
+            <span class="cell-sub">{{ unitLabel(row.unit) }}</span>
+          </template>
         </el-table-column>
-        <el-table-column label="积分" width="96" align="right">
+        <el-table-column label="单价（元）" width="120" align="right">
+          <template #default="{ row }">
+            <span class="mono">{{ formatYuan(row.price_yuan) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="扣积分" width="96" align="right">
           <template #default="{ row }">{{ formatInt(row.points) }}</template>
+        </el-table-column>
+        <el-table-column label="成本（元）" width="120" align="right">
+          <template #default="{ row }">
+            <span class="mono">{{ formatYuan(row.cost_yuan) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="Tokens（输入 / 输出）" width="180" align="right">
           <template #default="{ row }">
@@ -242,6 +255,22 @@ function formatInt(value?: number | null): string {
 
 function formatQty(value?: number | null): string {
   return Number(value ?? 0).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+}
+
+const UNIT_LABELS: Record<string, string> = {
+  image: "张",
+  ktoken: "千 token",
+  second: "秒",
+};
+
+function unitLabel(unit?: string | null): string {
+  if (!unit) return "";
+  return UNIT_LABELS[unit] ?? unit;
+}
+
+function formatYuan(value?: number | null): string {
+  const number = Number(value ?? 0);
+  return number ? number.toFixed(4) : "—";
 }
 
 function formatDate(value?: string | null): string {

@@ -60,6 +60,6 @@ def test_tts_uses_configured_voice(monkeypatch) -> None:
     monkeypatch.setattr(newapi, "_post", fake_post)
     audio = newapi.NewApiTtsProvider().synthesize("你好", "peppa")
 
-    assert audio.startswith(b"RIFF")
+    assert audio.audio.startswith(b"RIFF")
     assert calls[0]["json"]["voice"] == "peppa"
     assert calls[0]["json"]["input"] == "你好"

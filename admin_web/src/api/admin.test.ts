@@ -12,11 +12,13 @@ import {
   buildWalletPath,
   createStyle,
   fetchPrices,
+  fetchSettings,
   fetchStyles,
   fetchUsage,
   fetchUsers,
   login,
   savePrice,
+  saveSettings,
 } from "./admin";
 import { buildErrorMessage } from "@/utils/http-error";
 
@@ -89,7 +91,9 @@ describe("admin api", () => {
 
   it("价格列表走 GET /admin/prices 并解包 prices", async () => {
     mockedRequest.mockResolvedValueOnce({
-      prices: [{ id: 1, kind: "outline", unit: "page", unit_price: 2, active: true }],
+      prices: [
+        { id: 1, kind: "audio", unit: "second", unit_price_yuan: 0.05, active: true },
+      ],
     });
 
     const result = await fetchPrices();
@@ -98,25 +102,62 @@ describe("admin api", () => {
       url: "/admin/prices",
       method: "get",
     });
-    expect(result[0]?.kind).toBe("outline");
-    expect(result[0]?.unit_price).toBe(2);
+    expect(result[0]?.kind).toBe("audio");
+    expect(result[0]?.unit_price_yuan).toBe(0.05);
   });
 
   it("保存价格走 POST /admin/prices", async () => {
     mockedRequest.mockResolvedValueOnce({
       id: 1,
-      kind: "outline",
-      unit: "page",
-      unit_price: 3,
+      kind: "audio",
+      unit: "second",
+      unit_price_yuan: 0.08,
       active: false,
     });
 
-    await savePrice({ kind: "outline", unit: "page", unit_price: 3, active: false });
+    await savePrice({
+      kind: "audio",
+      unit: "second",
+      unit_price_yuan: 0.08,
+      active: false,
+    });
 
     expect(mockedRequest).toHaveBeenCalledWith({
       url: "/admin/prices",
       method: "post",
-      data: { kind: "outline", unit: "page", unit_price: 3, active: false },
+      data: { kind: "audio", unit: "second", unit_price_yuan: 0.08, active: false },
+    });
+  });
+
+  it("系统设置走 GET /admin/settings 并解包 settings", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      settings: {
+        points_per_yuan: 100,
+        audio_cost_yuan_per_second: 0.01667,
+        audio_concurrency: 5,
+        audio_min_seconds: 2,
+      },
+    });
+
+    const result = await fetchSettings();
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/settings",
+      method: "get",
+    });
+    expect(result.audio_concurrency).toBe(5);
+    expect(result.points_per_yuan).toBe(100);
+  });
+
+  it("保存系统设置走 PUT /admin/settings", async () => {
+    mockedRequest.mockResolvedValueOnce({ settings: { points_per_yuan: 30 } });
+
+    await saveSettings({ points_per_yuan: 30, audio_concurrency: 8 });
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/settings",
+      method: "put",
+      data: { points_per_yuan: 30, audio_concurrency: 8 },
     });
   });
 

@@ -98,10 +98,15 @@ def test_admin_requires_role(client):
     custom_price = client.post(
         "/api/v1/admin/prices",
         headers=headers(normal["token"]),
-        json={"kind": "custom-test", "unit": "call", "unit_price": 3, "active": True},
+        json={
+            "kind": "custom-test",
+            "unit": "call",
+            "unit_price_yuan": 3,
+            "active": True,
+        },
     )
     assert custom_price.status_code == 200
-    assert custom_price.json()["unit_price"] == 3
+    assert custom_price.json()["unit_price_yuan"] == 3
 
     template = client.post(
         "/api/v1/admin/templates",
@@ -123,8 +128,8 @@ def test_prices_visible_to_user(client):
     response = client.get("/api/v1/prices", headers=headers(created["token"]))
     assert response.status_code == 200
     kinds = {item["kind"] for item in response.json()["prices"]}
-    assert {"outline", "image", "tts", "prompt"} <= kinds
-    assert all(item["unit_price"] >= 0 for item in response.json()["prices"])
+    assert {"image", "text", "audio"} <= kinds
+    assert all(item["unit_price_yuan"] >= 0 for item in response.json()["prices"])
 
 
 def test_cancel_refunds_reserved(client):

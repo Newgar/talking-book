@@ -92,22 +92,45 @@ def migrate_sqlite() -> None:
         "pending_points": "NUMERIC(18, 6) NOT NULL DEFAULT 0",
         "is_disabled": "BOOLEAN NOT NULL DEFAULT 0",
     }
+    table_additions = {
+        "prices": {
+            "unit_price_yuan": "FLOAT NOT NULL DEFAULT 0",
+            "unit_price": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "ai_usage_ledger": {
+            "unit": "VARCHAR(12) NOT NULL DEFAULT ''",
+            "price_yuan": "FLOAT NOT NULL DEFAULT 0",
+            "ratio_snapshot": "INTEGER NOT NULL DEFAULT 0",
+            "cost_yuan": "FLOAT NOT NULL DEFAULT 0",
+            "cost_points": "FLOAT NOT NULL DEFAULT 0",
+        },
+        "wallet_txns": {
+            "ratio_snapshot": "INTEGER NOT NULL DEFAULT 0",
+            "amount_yuan": "FLOAT NOT NULL DEFAULT 0",
+        },
+    }
     with engine.begin() as conn:
         columns = _sqlite_columns(conn, "users")
-        if not columns:
-            return
-        added_points = "points_balance" not in columns
-        for name, ddl in additions.items():
-            if name not in columns:
-                conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
-        conn.exec_driver_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_device_id "
-            "ON users (device_id)"
-        )
-        if added_points and "balance" in columns:
+        if columns:
+            added_points = "points_balance" not in columns
+            for name, ddl in additions.items():
+                if name not in columns:
+                    conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
             conn.exec_driver_sql(
-                "UPDATE users SET points_balance = balance WHERE points_balance = 0"
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_device_id "
+                "ON users (device_id)"
             )
+            if added_points and "balance" in columns:
+                conn.exec_driver_sql(
+                    "UPDATE users SET points_balance = balance WHERE points_balance = 0"
+                )
+        for table, extra in table_additions.items():
+            present = _sqlite_columns(conn, table)
+            if not present:
+                continue
+            for name, ddl in extra.items():
+                if name not in present:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
 def seed_defaults() -> None:
@@ -125,11 +148,11 @@ def seed_defaults() -> None:
         ("flat", "平面", "flat 2D vector illustration, bold outlines, solid colors", 2),
     ]
     default_prices = {
-        "outline": ("page", 5),
-        "image": ("page", 10),
-        "tts": ("page", 8),
-        "prompt": ("call", 2),
+        "image": ("image", 0.12),
+        "text": ("ktoken", 0.05),
+        "audio": ("second", 0.05),
     }
+    legacy_kinds = {"outline", "prompt", "tts"}
     with SessionLocal() as db:
         for style_id, name, prompt, sort in default_styles:
             if db.get(ArtStyle, style_id) is None:
@@ -142,10 +165,31 @@ def seed_defaults() -> None:
                         sort=sort,
                     )
                 )
-        existing = {p.kind for p in db.scalars(select(Price)).all()}
-        for kind, (unit, unit_price) in default_prices.items():
-            if kind not in existing:
-                db.add(Price(kind=kind, unit=unit, unit_price=unit_price, active=True))
+        existing = {p.kind: p for p in db.scalars(select(Price)).all()}
+        flag = db.get(SystemFlag, "points_per_yuan")
+        try:
+            ratio = int(flag.value) if flag is not None else 100
+        except (TypeError, ValueError):
+            ratio = 100
+        if ratio <= 0:
+            ratio = 100
+        for kind, (unit, yuan) in default_prices.items():
+            row = existing.get(kind)
+            if row is None:
+                db.add(Price(kind=kind, unit=unit, unit_price_yuan=yuan, active=True))
+                continue
+            row.unit = unit
+            row.active = True
+            if not row.unit_price_yuan:
+                # 老库只有积分价：按当前比例折算成元。
+                legacy_points = int(row.unit_price or 0)
+                row.unit_price_yuan = (
+                    round(legacy_points / ratio, 6) if legacy_points > 0 else yuan
+                )
+        for kind in legacy_kinds:
+            row = existing.get(kind)
+            if row is not None:
+                row.active = False
         if db.get(TemplateMeta, "peppa-zoo") is None:
             db.add(
                 TemplateMeta(
@@ -159,6 +203,15 @@ def seed_defaults() -> None:
             )
         if db.get(SystemFlag, "bootstrap_admin") is None:
             db.add(SystemFlag(name="bootstrap_admin", value=""))
+        default_flags = {
+            "points_per_yuan": "100",
+            "audio_cost_yuan_per_second": "0.01667",
+            "audio_concurrency": "5",
+            "audio_min_seconds": "2",
+        }
+        for name, value in default_flags.items():
+            if db.get(SystemFlag, name) is None:
+                db.add(SystemFlag(name=name, value=value))
         seed_admin(db)
         db.commit()
 
@@ -171,12 +224,16 @@ def get_db():
         db.close()
 
 
-def get_price(db: Session, kind: str) -> tuple[str, int]:
-    """返回 (单位, 单价)；未配置时回退到内置默认值。"""
+def get_price(db: Session, kind: str) -> tuple[str, float]:
+    """返回 (计量单位, 用户单价元)；未配置时回退到内置默认值。"""
     from .models import Price
 
     price = db.scalar(select(Price).where(Price.kind == kind, Price.active.is_(True)))
     if price is not None:
-        return price.unit, price.unit_price
-    fallback = {"outline": ("page", 5), "image": ("page", 10), "tts": ("page", 8), "prompt": ("call", 2)}
-    return fallback.get(kind, ("call", 1))
+        return price.unit, float(price.unit_price_yuan or 0)
+    fallback = {
+        "image": ("image", 0.12),
+        "text": ("ktoken", 0.006),
+        "audio": ("second", 0.05),
+    }
+    return fallback.get(kind, ("call", 0.0))

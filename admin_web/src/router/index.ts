@@ -86,6 +86,11 @@ export const constantRoutes: RouteRecordRaw[] = [
     icon: "setting",
     keepAlive: true,
   }),
+  pageRoute("/settings", "Settings", () => import("@/views/settings/index.vue"), {
+    title: "系统设置",
+    icon: "system",
+    keepAlive: true,
+  }),
   pageRoute("/styles", "Styles", () => import("@/views/styles/index.vue"), {
     title: "画风管理",
     icon: "ai",
