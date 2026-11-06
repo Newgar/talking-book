@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from helpers import admin_login, grant, headers, register, wait_task
@@ -199,3 +201,38 @@ def test_ledger_records_the_selected_provider_model(client, monkeypatch) -> None
         row = db.query(AiUsageLedger).one()
     # 不能用 new-api 或 mock 的模型名冒充豆包
     assert row.model == settings.doubao_audio_model
+
+
+def test_external_tts_does_not_require_a_newapi_token(client, monkeypatch) -> None:
+    """只用豆包/百炼时，不应该因为没配 new-api 而失败。"""
+    token, auth, _user_id = _auth(client)
+    monkeypatch.setattr(
+        "app.tasks.queue.settings",
+        dataclasses.replace(settings, mock_providers=False),
+    )
+    called: list[int] = []
+
+    def fail_ensure(user, db):
+        called.append(user.id)
+        raise AssertionError("直连语音不应初始化 new-api 令牌")
+
+    monkeypatch.setattr(
+        "app.tasks.queue.newapi_admin.ensure_user_token", fail_ensure
+    )
+    monkeypatch.setattr(
+        "app.tasks.queue.build_tts_provider",
+        lambda api_key=None, choice=None: FakeTts(2.0),
+    )
+
+    response = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "tts",
+            "payload": {"provider": "doubao", "items": [{"text": "直连语音"}]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    task = wait_task(client, token, response.json()["task_id"])
+    assert task["status"] == "done", task
+    assert called == []

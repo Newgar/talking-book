@@ -446,7 +446,12 @@ def execute_task(task_id: str) -> None:
         try:
             payload: dict[str, Any] = json.loads(task.payload_json or "{}")
             api_key: str | None = None
-            if not settings.mock_providers:
+            needs_newapi = not settings.mock_providers
+            if needs_newapi and task.type == TaskType.TTS:
+                # 直连豆包/百炼不需要 new-api 令牌；没有 new-api 也能单独跑语音。
+                if tts_choice(payload) in {"doubao", "bailian"}:
+                    needs_newapi = False
+            if needs_newapi:
                 user = db.get(User, task.user_id)
                 if user is None:
                     raise ProviderError("用户不存在")
