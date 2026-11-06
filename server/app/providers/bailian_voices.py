@@ -13,10 +13,12 @@ import logging
 import os
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -454,6 +456,197 @@ def _row_by_key(db: Session, user_id: int, voice_key: str) -> BailianVoice | Non
 def find_voice(db: Session, user_id: int, voice_key: str) -> BailianVoice | None:
     """按用户侧 ``bv_12`` 查找并校验归属。"""
     return _row_by_key(db, user_id, voice_key)
+
+
+def design_voice(
+    db: Session, user_id: int, voice_prompt: str, preview_text: str
+) -> tuple[BailianVoice, bytes]:
+    """用文字描述创建音色，返回 ``(行, 试音音频)``。"""
+    prompt = (voice_prompt or "").strip()
+    text = (preview_text or "").strip()
+    if not prompt:
+        raise ProviderError("音色描述不能为空")
+    if not text:
+        raise ProviderError("试音文本不能为空")
+
+    digest = hashlib.sha256(
+        f"design:{uuid.uuid4().hex}:{time.time_ns()}".encode()
+    ).hexdigest()
+    row = BailianVoice(
+        user_id=user_id,
+        fingerprint=digest,
+        target_model=DEFAULT_TARGET_MODEL,
+        status="creating",
+        sample_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        voice_prompt=prompt[:500],
+        attempt=0,
+        create_cost_yuan=0.0,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.prefix = _prefix_for(row)
+    db.commit()
+
+    try:
+        status, body = _post(
+            base_url(),
+            headers(),
+            {
+                "model": _ENROLLMENT_MODEL,
+                "input": {
+                    "action": "create_voice",
+                    "target_model": DEFAULT_TARGET_MODEL,
+                    "prefix": row.prefix,
+                    "voice_prompt": row.voice_prompt,
+                    "preview_text": text,
+                    "language_hints": ["zh"],
+                },
+            },
+            float(settings.bailian_timeout_seconds),
+        )
+    except (httpx.TimeoutException, httpx.TransportError) as exc:
+        row.status = "failed"
+        row.attempt = int(row.attempt or 0) + 1
+        row.error = "音色设计超时"
+        db.commit()
+        raise ProviderError("音色设计超时，请重试") from exc
+
+    if status >= 400:
+        message = _message(body)
+        row.status = "failed"
+        row.attempt = int(row.attempt or 0) + 1
+        row.error = message[:300]
+        db.commit()
+        raise ProviderError(f"音色设计失败：{message}")
+
+    output = body.get("output") if isinstance(body.get("output"), dict) else {}
+    voice_id = str(output.get("voice_id") or "").strip()
+    preview = output.get("preview_audio")
+    encoded = str(preview.get("data") or "") if isinstance(preview, dict) else ""
+
+    if not voice_id:
+        row.status = "failed"
+        row.attempt = int(row.attempt or 0) + 1
+        row.error = "上游未返回音色编号"
+        db.commit()
+        raise ProviderError("音色设计失败：上游未返回音色编号")
+    if not encoded:
+        row.status = "failed"
+        row.attempt = int(row.attempt or 0) + 1
+        row.error = "上游未返回试音音频"
+        db.commit()
+        raise ProviderError("音色设计失败：上游未返回试音音频")
+    try:
+        audio = base64.b64decode(encoded, validate=False)
+    except (binascii.Error, ValueError) as exc:
+        row.status = "failed"
+        row.attempt = int(row.attempt or 0) + 1
+        row.error = "上游返回的试音音频无效"
+        db.commit()
+        raise ProviderError("音色设计失败：上游返回的试音音频无效") from exc
+
+    row.voice_id = voice_id
+    row.request_id = str(body.get("request_id") or "").strip() or None
+    row.create_cost_yuan = system_settings.voice_create_cost_yuan(db)
+    row.create_seq = int(row.create_seq or 0) + 1
+    row.status = "creating"
+    row.error = None
+    row.last_used_at = utcnow()
+    db.commit()
+
+    return _poll_until_ready(db, row), audio
+
+
+def delete_voice(voice_id: str) -> None:
+    """删除上游音色；上游已不存在时视为成功。"""
+    voice = str(voice_id or "").strip()
+    if not voice:
+        return
+    status, body = _post(
+        base_url(),
+        headers(),
+        {
+            "model": _ENROLLMENT_MODEL,
+            "input": {"action": "delete_voice", "voice_id": voice},
+        },
+        float(settings.bailian_timeout_seconds),
+    )
+    if status >= 400:
+        message = _message(body)
+        lowered = message.lower()
+        if status == 404 or "not found" in lowered or "不存在" in message:
+            return
+        raise ProviderError(f"删除音色失败：{message}")
+
+
+def sync_bindings(db: Session, user_id: int, voice_keys: list[str]) -> dict[str, int]:
+    """用客户端上报的集合整体替换该用户的绑定状态。"""
+    wanted = {
+        str(key).strip()
+        for key in voice_keys or []
+        if str(key or "").strip().startswith("bv_")
+    }
+    rows = db.scalars(
+        select(BailianVoice).where(BailianVoice.user_id == user_id)
+    ).all()
+    bound = 0
+    for row in rows:
+        key = f"bv_{row.id}"
+        if key in wanted and row.status != "deleted":
+            row.bound = True
+            row.bound_at = utcnow()
+            bound += 1
+        else:
+            row.bound = False
+    db.commit()
+    return {"bound": bound, "unbound": max(0, len(rows) - bound)}
+
+
+def cleanup_orphans(
+    db: Session, *, dry_run: bool, now: datetime | None = None
+) -> dict[str, int | bool]:
+    """删除未被绑定、创建满 1 天且 3 天未使用的音色。"""
+    current = now or utcnow()
+    rows = db.scalars(
+        select(BailianVoice).where(
+            BailianVoice.status != "deleted",
+            BailianVoice.bound.is_(False),
+            BailianVoice.voice_id.is_not(None),
+            BailianVoice.voice_id != "",
+            BailianVoice.created_at <= current - timedelta(days=1),
+            or_(
+                BailianVoice.last_used_at.is_(None),
+                BailianVoice.last_used_at <= current - timedelta(days=3),
+            ),
+        )
+    ).all()
+
+    deleted = 0
+    failed = 0
+    for row in rows:
+        if dry_run:
+            logger.info(
+                "voice cleanup dry-run: 将删除 %s（user=%s）", row.voice_id, row.user_id
+            )
+            continue
+        try:
+            delete_voice(row.voice_id or "")
+        except ProviderError as exc:
+            failed += 1
+            logger.warning("voice cleanup 删除 %s 失败：%s", row.voice_id, exc)
+            continue
+        row.status = "deleted"
+        row.deleted_at = current
+        db.commit()
+        deleted += 1
+
+    return {
+        "candidates": len(rows),
+        "deleted": deleted,
+        "failed": failed,
+        "dry_run": dry_run,
+    }
 
 
 #: 上游表示“这个 voice_id 不存在”的常见文案。

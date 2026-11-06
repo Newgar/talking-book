@@ -115,6 +115,10 @@ def migrate_sqlite() -> None:
         },
         "bailian_voices": {
             "create_seq": "INTEGER NOT NULL DEFAULT 0",
+            "voice_prompt": "TEXT",
+            "bound": "BOOLEAN NOT NULL DEFAULT 0",
+            "bound_at": "DATETIME",
+            "deleted_at": "DATETIME",
         },
     }
     with engine.begin() as conn:

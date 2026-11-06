@@ -114,6 +114,8 @@ class BailianTtsProvider(TtsProvider):
         text: str,
         voice_ref: str | None = None,
         references: list[dict[str, Any]] | None = None,
+        *,
+        seed: int | None = None,
     ) -> TtsResult:
         prompt = (text or "").strip()
         if not prompt:
@@ -139,6 +141,19 @@ class BailianTtsProvider(TtsProvider):
         request_id: str | None = None
 
         try:
+            parameters: dict[str, Any] = {
+                "text_type": "PlainText",
+                "voice": voice,
+                "format": "wav",
+                "sample_rate": 24000,
+                "volume": 50,
+                "rate": 1.0,
+                "pitch": 1.0,
+                "language_hints": ["zh"],
+                "enable_ssml": False,
+            }
+            if seed is not None:
+                parameters["seed"] = int(seed)
             self._send(
                 socket,
                 {
@@ -148,17 +163,7 @@ class BailianTtsProvider(TtsProvider):
                         "task": "tts",
                         "function": "SpeechSynthesizer",
                         "model": self.model,
-                        "parameters": {
-                            "text_type": "PlainText",
-                            "voice": voice,
-                            "format": "wav",
-                            "sample_rate": 24000,
-                            "volume": 50,
-                            "rate": 1.0,
-                            "pitch": 1.0,
-                            "language_hints": ["zh"],
-                            "enable_ssml": False,
-                        },
+                        "parameters": parameters,
                         "input": {},
                     },
                 },

@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import init_db
+from . import voice_cleanup
 from .routers import admin, books, credits, device, me, styles, tasks, voices
 from .tasks import store
 from .tasks.queue import task_queue
@@ -28,6 +29,15 @@ async def _cleanup_loop() -> None:
             logger.exception("临时资源清理失败")
 
 
+async def _voice_cleanup_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(voice_cleanup.run_once)
+        except Exception:  # noqa: BLE001 - 清理失败不能影响服务
+            logger.exception("音色清理失败")
+        await asyncio.sleep(max(60, settings.voice_cleanup_interval_seconds))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -36,14 +46,16 @@ async def lifespan(_app: FastAPI):
         logger.info("启动清理过期临时资源：%s 个", removed)
     await task_queue.start()
     cleaner = asyncio.create_task(_cleanup_loop(), name="asset-cleaner")
+    voice_cleaner = asyncio.create_task(_voice_cleanup_loop(), name="voice-cleaner")
     try:
         yield
     finally:
-        cleaner.cancel()
-        try:
-            await cleaner
-        except asyncio.CancelledError:
-            pass
+        for task in (cleaner, voice_cleaner):
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         await task_queue.stop()
 
 

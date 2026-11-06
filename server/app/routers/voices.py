@@ -5,17 +5,21 @@
 
 from __future__ import annotations
 
+import base64
 import math
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import voice_preview
 from ..billing import credits, system_settings
-from ..db import get_db
+from ..config import settings
+from ..db import get_db, get_price
 from ..models import BailianVoice, User
-from ..providers import bailian_voices
+from ..providers import bailian_voices, build_chat_provider, newapi_admin
 from ..providers.base import ProviderError
 from ..security import get_current_user
 
@@ -29,6 +33,20 @@ class VoiceIn(BaseModel):
 
 class RebuildIn(BaseModel):
     sample: str | None = None
+
+
+class PreviewIn(BaseModel):
+    name_cn: str = Field(min_length=1, max_length=100)
+    traits: str = Field(default="", max_length=2000)
+    ref_audio_b64: str | None = None
+
+
+class RerollIn(BaseModel):
+    seed: int | None = Field(default=None, ge=0, le=65535)
+
+
+class SyncIn(BaseModel):
+    voice_keys: list[str] = Field(default_factory=list, max_length=5000)
 
 
 def _existing(
@@ -223,6 +241,258 @@ def rebuild_voice(
         "charged": charged,
         "balance": credits.balance_of(user.id),
     }
+
+
+def _points(db: Session, yuan: float) -> int:
+    ratio = system_settings.points_per_yuan(db)
+    return max(0, int(math.ceil(max(0.0, yuan) * ratio - 1e-9)))
+
+
+def _preview_entry(
+    modality: str,
+    model: str,
+    qty: float,
+    unit: str,
+    points: int,
+    price_yuan: float,
+    cost_yuan: float,
+    ratio: int,
+    *,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+) -> dict:
+    return {
+        "modality": modality,
+        "model": model,
+        "qty": qty,
+        "unit": unit,
+        "points": points,
+        "price_snapshot": price_yuan,
+        "price_yuan": price_yuan,
+        "ratio_snapshot": ratio,
+        "cost_yuan": cost_yuan,
+        "cost_points": cost_yuan * ratio,
+        "upstream_quota": None,
+        "prompt_tokens": int(prompt_tokens or 0),
+        "completion_tokens": int(completion_tokens or 0),
+        "request_id": None,
+    }
+
+
+def _synth_cost(db: Session, input_tokens: int, output_tokens: int) -> float:
+    return (
+        int(input_tokens) * system_settings.bailian_tts_input_yuan_per_mtoken(db)
+        + int(output_tokens) * system_settings.bailian_tts_output_yuan_per_mtoken(db)
+    ) / 1_000_000
+
+
+def _chat_for(db: Session, user: User):
+    """文本模型只在 server 侧构建；mock 模式直接用兜底描述。"""
+    if settings.mock_providers:
+        return None
+    try:
+        newapi_admin.ensure_user_token(user, db)
+        return build_chat_provider(api_key=user.newapi_token_key)
+    except Exception:  # noqa: BLE001 - 模型不可用不能阻断建音色
+        return None
+
+
+def _refund_quietly(user_id: int, reference: str, reason: str) -> None:
+    try:
+        credits.refund(user_id, reference, reason)
+    except credits.CreditError:
+        pass
+
+
+@router.post("/preview")
+def preview_voice(
+    body: PreviewIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    ratio = system_settings.points_per_yuan(db)
+    voice_cost = system_settings.voice_create_cost_yuan(db)
+    _unit, audio_price = get_price(db, "audio")
+    _text_unit, text_price = get_price(db, "text")
+    min_seconds = system_settings.audio_min_seconds(db)
+    est_seconds = max(min_seconds, len(voice_preview.PREVIEW_TEXT) / 4.5)
+
+    reserved = (
+        _points(db, voice_cost)
+        + _points(db, est_seconds * audio_price)
+        + _points(db, 0.001 * text_price)
+    )
+    reference = f"voicepreview:{uuid.uuid4().hex}"
+    if reserved > 0:
+        try:
+            credits.reserve(user.id, reserved, reference, "音色预览")
+        except credits.InsufficientCredits as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from exc
+        except credits.CreditError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    ref_audio = None
+    if body.ref_audio_b64:
+        try:
+            ref_audio = bailian_voices.decode_sample(body.ref_audio_b64)
+        except ProviderError as exc:
+            if reserved > 0:
+                _refund_quietly(user.id, reference, "音色预览参数错误退款")
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        outcome = voice_preview.generate(
+            db,
+            user.id,
+            body.name_cn.strip(),
+            body.traits.strip(),
+            ref_audio,
+            chat=_chat_for(db, user),
+        )
+    except ProviderError as exc:
+        if reserved > 0:
+            _refund_quietly(user.id, reference, "音色预览失败退款")
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception:
+        if reserved > 0:
+            _refund_quietly(user.id, reference, "音色预览失败退款")
+        raise
+
+    voice_points = _points(db, voice_cost) if outcome["created"] else 0
+    synth_points = (
+        _points(db, max(float(outcome["seconds"]), min_seconds) * audio_price)
+        if ref_audio
+        else 0
+    )
+    text_prompt_tokens = int(outcome["chat_prompt_tokens"])
+    text_completion_tokens = int(outcome["chat_completion_tokens"])
+    text_cost = (text_prompt_tokens + text_completion_tokens) * text_price / 1_000_000
+    text_points = _points(db, text_cost)
+    actual = voice_points + synth_points + text_points
+
+    usage: list[dict] = []
+    if voice_points:
+        usage.append(
+            _preview_entry(
+                "tts", "voice-enrollment", 1, "voice", voice_points,
+                voice_cost, voice_cost, ratio,
+            )
+        )
+    if synth_points:
+        usage.append(
+            _preview_entry(
+                "tts", bailian_voices.current_model(), float(outcome["seconds"]),
+                "second", synth_points, audio_price,
+                _synth_cost(db, outcome["input_tokens"], outcome["output_tokens"]),
+                ratio,
+                prompt_tokens=outcome["input_tokens"],
+                completion_tokens=outcome["output_tokens"],
+            )
+        )
+    if text_points:
+        usage.append(
+            _preview_entry(
+                "text", settings.newapi_chat_model,
+                (text_prompt_tokens + text_completion_tokens) / 1_000_000,
+                "mtoken", text_points, text_price, text_cost, ratio,
+                prompt_tokens=text_prompt_tokens,
+                completion_tokens=text_completion_tokens,
+            )
+        )
+
+    if reserved > 0:
+        try:
+            credits.settle(user.id, reference, actual, "音色预览", usage=usage)
+        except credits.CreditError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "voice_key": outcome["voice_key"],
+        "voice_prompt": outcome["voice_prompt"],
+        "preview_text": voice_preview.PREVIEW_TEXT,
+        "preview_audio_b64": base64.b64encode(outcome["audio"]).decode("ascii"),
+        "seed": outcome["seed"],
+        "charged_points": actual,
+        "balance": credits.balance_of(user.id),
+    }
+
+
+@router.post("/{voice_key}/preview")
+def reroll_voice(
+    voice_key: str,
+    body: RerollIn | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    row = bailian_voices.find_voice(db, user.id, voice_key)
+    if row is None:
+        raise HTTPException(status_code=404, detail="音色不存在或不属于当前用户")
+    if row.status != "ok" or not row.voice_id:
+        raise HTTPException(status_code=400, detail="音色尚未就绪或已失效，请重建")
+
+    ratio = system_settings.points_per_yuan(db)
+    _unit, audio_price = get_price(db, "audio")
+    min_seconds = system_settings.audio_min_seconds(db)
+    est_seconds = max(min_seconds, len(voice_preview.PREVIEW_TEXT) / 4.5)
+    reserved = _points(db, est_seconds * audio_price)
+    reference = f"voicepreview:{uuid.uuid4().hex}"
+    if reserved > 0:
+        try:
+            credits.reserve(user.id, reserved, reference, "音色重抽")
+        except credits.InsufficientCredits as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from exc
+        except credits.CreditError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        result = voice_preview.reroll(
+            db, user.id, voice_key, seed=body.seed if body else None
+        )
+    except ProviderError as exc:
+        if reserved > 0:
+            _refund_quietly(user.id, reference, "音色重抽失败退款")
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    actual = _points(db, max(float(result["seconds"]), min_seconds) * audio_price)
+    if reserved > 0:
+        try:
+            credits.settle(
+                user.id,
+                reference,
+                actual,
+                "音色重抽",
+                usage=[
+                    _preview_entry(
+                        "tts", bailian_voices.current_model(), float(result["seconds"]),
+                        "second", actual, audio_price,
+                        _synth_cost(db, result["input_tokens"], result["output_tokens"]),
+                        ratio,
+                        prompt_tokens=result["input_tokens"],
+                        completion_tokens=result["output_tokens"],
+                    )
+                ],
+            )
+        except credits.CreditError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "voice_key": voice_key,
+        "voice_prompt": None,
+        "preview_text": voice_preview.PREVIEW_TEXT,
+        "preview_audio_b64": base64.b64encode(result["preview_audio"]).decode("ascii"),
+        "seed": result["seed"],
+        "charged_points": actual,
+        "balance": credits.balance_of(user.id),
+    }
+
+
+@router.post("/sync")
+def sync_voices(
+    body: SyncIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    return bailian_voices.sync_bindings(db, user.id, body.voice_keys)
 
 
 @router.get("")

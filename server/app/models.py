@@ -204,6 +204,7 @@ class BailianVoice(Base):
     target_model: Mapped[str] = mapped_column(String(64), nullable=False)
     prefix: Mapped[str | None] = mapped_column(String(10), nullable=True)
     voice_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    voice_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="creating", nullable=False)
     sample_path: Mapped[str | None] = mapped_column(String(300), nullable=True)
     sample_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -213,6 +214,10 @@ class BailianVoice(Base):
     create_cost_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # 是否被角色引用；由 win_py 的全量同步维护。
+    bound: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    bound_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow, nullable=False

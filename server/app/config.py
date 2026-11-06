@@ -56,6 +56,8 @@ class Settings:
     bailian_timeout_seconds: float = 60.0
     bailian_ws_timeout_seconds: float = 120.0
     bailian_voice_sample_max_bytes: int = 10 * 1024 * 1024
+    voice_cleanup_interval_seconds: int = 86400
+    voice_cleanup_dry_run: bool = True
     newapi_timeout_seconds: float = 120.0
     newapi_quota_per_unit: float = 500000.0
     newapi_price_per_unit: float = 1.0
@@ -96,6 +98,10 @@ def load_settings() -> Settings:
         bailian_voice_sample_max_bytes=_env_int(
             "BAILIAN_VOICE_SAMPLE_MAX_BYTES", 10 * 1024 * 1024
         ),
+        voice_cleanup_interval_seconds=_env_int(
+            "VOICE_CLEANUP_INTERVAL_SECONDS", 86400
+        ),
+        voice_cleanup_dry_run=_env_bool("VOICE_CLEANUP_DRY_RUN", True),
         newapi_timeout_seconds=float(_env_int("NEWAPI_TIMEOUT_SECONDS", 120)),
         newapi_quota_per_unit=_env_float("NEWAPI_QUOTA_PER_UNIT", 500000.0),
         newapi_price_per_unit=_env_float("NEWAPI_PRICE_PER_UNIT", 1.0),
