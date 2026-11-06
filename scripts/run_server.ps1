@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 # 由 start_dev.ps1 在独立窗口里调用，显示云端 API 的实时日志
-param([int]$Port = 18080)
+param([int]$Port = 18080, [switch]$NoReload)
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -28,9 +28,24 @@ $env:MACHINE_SALT = if ($env:MACHINE_SALT) { $env:MACHINE_SALT } else { 'dev-mac
 $env:PYTHONUNBUFFERED = '1'
 
 $venvPython = Join-Path $Root '.venv\Scripts\python.exe'
-Set-Location (Join-Path $Root 'server')
+$appDir = Join-Path $Root 'server'
+Set-Location $appDir
 
 Write-Host "[server] http://127.0.0.1:$Port/docs" -ForegroundColor Cyan
 Write-Host "[server] Ctrl+C 停止；关闭窗口即结束服务" -ForegroundColor DarkGray
 
-& $venvPython -u -m uvicorn app.main:app --host 127.0.0.1 --port $Port
+$uvicornArgs = @(
+    '-u', '-m', 'uvicorn', 'app.main:app',
+    '--host', '127.0.0.1', '--port', "$Port"
+)
+if (-not $NoReload) {
+    # 只监听 app 包：data/、templates/ 的写入不应触发重启
+    $uvicornArgs += @(
+        '--reload',
+        '--reload-dir', (Join-Path $appDir 'app'),
+        '--reload-delay', '0.5'
+    )
+    Write-Host "[server] 热更新已开启（监听 server\app）" -ForegroundColor DarkGray
+}
+
+& $venvPython @uvicornArgs

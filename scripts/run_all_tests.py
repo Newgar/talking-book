@@ -22,6 +22,7 @@ PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 
 PYTHON_SUITES = [
     ("shared", [PYTHON, "-m", "pytest", "shared/tests", "-q"]),
+    ("scripts", [PYTHON, "-m", "pytest", "scripts/tests", "-q"]),
     ("server", [PYTHON, "-m", "pytest", "server/tests", "-q"]),
     ("win_py", [PYTHON, "-m", "pytest", "win_py/tests", "-q"]),
 ]
