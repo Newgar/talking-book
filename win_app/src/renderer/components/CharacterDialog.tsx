@@ -20,6 +20,7 @@ import {
   GENDER_OPTIONS,
   REF_ACCEPT,
   SPECIES_OPTIONS,
+  characterImageMode,
   createCharacterId,
   validateCharacterProfile,
   validateReferenceFile
@@ -31,7 +32,13 @@ import { ErrorBanner, Loading } from './ui'
 const FALLBACK_STYLES: ArtStyle[] = [
   { id: '3d', name: '3D' },
   { id: 'modern', name: '现代' },
-  { id: 'flat', name: '平面' }
+  { id: 'flat', name: '平面' },
+  { id: 'watercolor', name: '水彩' },
+  { id: 'storybook', name: '手绘绘本' },
+  { id: 'ink', name: '国风' },
+  { id: 'comic', name: '卡通描边' },
+  { id: 'clay', name: '黏土' },
+  { id: 'oil', name: '油画' }
 ]
 
 const PREFERRED_STYLE = '3d'
@@ -203,13 +210,15 @@ export function CharacterDialog({
   }
 
   function goVoice() {
-    if (!editing && !currentDraft) {
-      setError('请先生成并选择角色形象')
-      return
-    }
-    if (!editing && originType === 'existing' && !refPath) {
-      setError('已有角色需要先上传一张参考图')
-      return
+    if (!editing) {
+      if (originType === 'existing' && !refPath) {
+        setError('请先上传角色形象图')
+        return
+      }
+      if (!currentDraft) {
+        setError(missingImageMessage())
+        return
+      }
     }
     const message = validateCharacterProfile(profileInput())
     if (message) {
@@ -219,6 +228,21 @@ export function CharacterDialog({
     }
     setError('')
     setStep(3)
+  }
+
+  /** 缺图提示按角色来源区分：已有角色只需上传，原创角色需要生图。 */
+  function missingImageMessage(): string {
+    return originType === 'existing' ? '请先上传角色形象图' : '请先生成并选择角色形象'
+  }
+
+  function handleOriginChange(value: CharacterOrigin) {
+    setOriginType(value)
+    setCurrentDraft('')
+    setNewDraft('')
+    setError('')
+    if (value === 'existing' && refPath) {
+      setCurrentDraft(refPath)
+    }
   }
 
   async function handleRefChange(file: File | undefined) {
@@ -234,6 +258,11 @@ export function CharacterDialog({
       const result = await charactersApi.uploadTempRef(file)
       setRefPath(result.path)
       setRefName(file.name)
+      if (characterImageMode(originType) === 'upload') {
+        // 已有角色：上传图直接作为角色形象，不走生图。
+        setCurrentDraft(result.path)
+        setNewDraft('')
+      }
     } catch (uploadError) {
       setRefPath('')
       setRefName('')
@@ -244,6 +273,10 @@ export function CharacterDialog({
   }
 
   function clearRef() {
+    if (currentDraft === refPath) {
+      setCurrentDraft('')
+      setNewDraft('')
+    }
     setRefPath('')
     setRefName('')
   }
@@ -345,19 +378,15 @@ export function CharacterDialog({
   }
 
   async function generate() {
+    if (characterImageMode(originType) === 'upload') {
+      setError('已有角色直接使用上传图片，无需生成')
+      return
+    }
     const profile = profileInput()
     const profileError = validateCharacterProfile(profile)
     if (profileError) {
       setStep(1)
       setError(profileError)
-      return
-    }
-    if (originType === 'existing' && !refPath) {
-      setError(
-        editing
-          ? '重新生成已有角色形象需要先上传一张参考图'
-          : '已有角色需要先上传一张参考图'
-      )
       return
     }
     if (originType === 'original' && !artStyle) {
@@ -424,13 +453,15 @@ export function CharacterDialog({
       setError('请先在「当前图 / 新图」中选择一张')
       return
     }
-    if (!editing && !currentDraft) {
-      setError('请先生成并选择角色形象')
-      return
-    }
-    if (!editing && originType === 'existing' && !refPath) {
-      setError('已有角色需要先上传一张参考图')
-      return
+    if (!editing) {
+      if (originType === 'existing' && !refPath) {
+        setError('请先上传角色形象图')
+        return
+      }
+      if (!currentDraft) {
+        setError(missingImageMessage())
+        return
+      }
     }
     if (!editing && originType === 'original' && !artStyle) {
       setError('原创角色必须选择画风')
@@ -624,8 +655,10 @@ export function CharacterDialog({
               {editing ? (
                 <p className="muted small">
                   角色来源：
-                  {originType === 'existing' ? '已有角色（参考图生成）' : '原创角色'}
-                  。可重新上传参考图并生成新头像。
+                  {originType === 'existing' ? '已有角色' : '原创角色'}。
+                  {originType === 'existing'
+                    ? '上传新图会直接替换角色形象。'
+                    : '可重新上传参考图并生成新形象。'}
                 </p>
               ) : (
                 <div className="source-options" role="radiogroup" aria-label="角色来源">
@@ -638,11 +671,11 @@ export function CharacterDialog({
                       value="existing"
                       checked={originType === 'existing'}
                       disabled={busy}
-                      onChange={() => setOriginType('existing')}
+                      onChange={() => handleOriginChange('existing')}
                     />
                     <span>
                       <strong>已有角色</strong>
-                      <small>上传一张参考图，按图生成角色形象</small>
+                      <small>上传一张图直接作为角色形象，不需要生图</small>
                     </span>
                   </label>
                   <label
@@ -654,7 +687,7 @@ export function CharacterDialog({
                       value="original"
                       checked={originType === 'original'}
                       disabled={busy}
-                      onChange={() => setOriginType('original')}
+                      onChange={() => handleOriginChange('original')}
                     />
                     <span>
                       <strong>原创角色</strong>
@@ -684,11 +717,19 @@ export function CharacterDialog({
 
               <div className="field">
                 <span>
-                  参考图{originType === 'existing' ? ' *' : '（选填）'}
+                  {originType === 'existing' ? '角色形象图 *' : '参考图（选填）'}
                 </span>
                 <div className="ref-upload-row">
                   <label className={`button button-small${busy ? ' disabled' : ''}`}>
-                    {refUploading ? '上传中…' : refPath ? '更换参考图' : '上传参考图'}
+                    {refUploading
+                      ? '上传中…'
+                      : refPath
+                        ? originType === 'existing'
+                          ? '更换角色图'
+                          : '更换参考图'
+                        : originType === 'existing'
+                          ? '上传角色图'
+                          : '上传参考图'}
                     <input
                       type="file"
                       accept={REF_ACCEPT}
@@ -708,15 +749,24 @@ export function CharacterDialog({
                       disabled={busy}
                       onClick={clearRef}
                     >
-                      删除参考图
+                      {originType === 'existing' ? '删除角色图' : '删除参考图'}
                     </button>
                   ) : null}
                   <span className="muted small">
                     {refName || '支持 png / jpg / webp，不超过 10MB'}
                   </span>
                 </div>
+                {originType === 'existing' ? (
+                  <p className="muted small">
+                    请上传只有该角色一人、没有其他人物、背景简洁的图片；这张图会直接作为角色形象和生图参考。
+                  </p>
+                ) : null}
                 {refPath ? (
-                  <img className="ref-preview" src={draftAssetUrl(refPath)} alt="参考图预览" />
+                  <img
+                    className="ref-preview"
+                    src={draftAssetUrl(refPath)}
+                    alt={originType === 'existing' ? '角色形象图预览' : '参考图预览'}
+                  />
                 ) : null}
               </div>
 
@@ -757,19 +807,23 @@ export function CharacterDialog({
                 </div>
               ) : currentDraft ? (
                 <div className="draft-card">
-                  <div className="draft-card-title">当前图（已选择）</div>
+                  <div className="draft-card-title">
+                    {originType === 'existing' ? '角色形象图（上传）' : '当前图（已选择）'}
+                  </div>
                   <img src={draftAssetUrl(currentDraft)} alt="当前角色图" />
                 </div>
               ) : null}
 
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() => void generate()}
-              >
-                {generating ? '生成中…' : currentDraft ? '重新生成' : '生成角色形象'}
-              </button>
+              {originType === 'original' ? (
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() => void generate()}
+                >
+                  {generating ? '生成中…' : currentDraft ? '重新生成' : '生成角色形象'}
+                </button>
+              ) : null}
             </div>
           ) : (
             <div className="stack">

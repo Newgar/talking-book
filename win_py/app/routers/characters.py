@@ -20,9 +20,51 @@ styles_router = APIRouter(tags=["characters"])
 logger = logging.getLogger(__name__)
 
 LOCAL_STYLES = [
-    {"id": "3d", "name": "3D"},
-    {"id": "modern", "name": "现代"},
-    {"id": "flat", "name": "平面"},
+    {
+        "id": "3d",
+        "name": "3D",
+        "prompt": "3D cartoon character, soft shading, clean render",
+    },
+    {
+        "id": "modern",
+        "name": "现代",
+        "prompt": "modern flat illustration, clean shapes, subtle gradients",
+    },
+    {
+        "id": "flat",
+        "name": "平面",
+        "prompt": "flat 2D vector illustration, bold outlines, solid colors",
+    },
+    {
+        "id": "watercolor",
+        "name": "水彩",
+        "prompt": "soft watercolor illustration, translucent washes, visible paper texture, gentle edges",
+    },
+    {
+        "id": "storybook",
+        "name": "手绘绘本",
+        "prompt": "hand-drawn children's storybook illustration, warm palette, soft pencil and gouache texture",
+    },
+    {
+        "id": "ink",
+        "name": "国风",
+        "prompt": "Chinese ink-wash illustration, elegant brush strokes, rice paper texture, muted traditional palette",
+    },
+    {
+        "id": "comic",
+        "name": "卡通描边",
+        "prompt": "comic-style illustration, bold clean outlines, vibrant flat colors, dynamic shapes",
+    },
+    {
+        "id": "clay",
+        "name": "黏土",
+        "prompt": "claymation style, soft clay texture, rounded handmade shapes, studio lighting",
+    },
+    {
+        "id": "oil",
+        "name": "油画",
+        "prompt": "oil painting illustration, rich textured brush strokes, warm layered colors",
+    },
 ]
 
 

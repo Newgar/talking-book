@@ -23,4 +23,8 @@ def list_styles(
         .where(ArtStyle.active.is_(True))
         .order_by(ArtStyle.sort, ArtStyle.id)
     ).all()
-    return {"styles": [{"id": row.id, "name": row.name} for row in rows]}
+    return {
+        "styles": [
+            {"id": row.id, "name": row.name, "prompt": row.prompt} for row in rows
+        ]
+    }

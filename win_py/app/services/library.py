@@ -33,6 +33,7 @@ from .character_profile import (
     normalize_profile,
     validate_profile,
 )
+from .character_sheet import build_character_sheet_prompt
 from .store import (
     WINDOWS_BAD_CHARS,
     atomic_write_bytes,
@@ -723,15 +724,23 @@ class CharacterLibrary:
 
         ref_b64 = self._preview_ref_b64(ref_image)
         style_prompt = self._style_prompt(client, style)
-        prompt = ", ".join(
-            item
-            for item in (
-                style_prompt,
-                *image_phrases(profile),
-                PREVIEW_PROMPT_SUFFIX,
+        if origin_type == "original":
+            # 原创角色只出一张「多视角角色参考表」。
+            subject = "，".join(
+                [f"角色名：{_text(name_cn)}", *image_phrases(profile)]
             )
-            if item
-        )
+            prompt = build_character_sheet_prompt(subject, style_prompt)
+        else:
+            # 已有角色保留单图预览能力（前端不再调用，接口能力保留）。
+            prompt = ", ".join(
+                item
+                for item in (
+                    style_prompt,
+                    *image_phrases(profile),
+                    PREVIEW_PROMPT_SUFFIX,
+                )
+                if item
+            )
         page: dict[str, Any] = {"number": 1, "image_prompt": prompt}
         if ref_b64:
             page["ref_image_b64"] = ref_b64

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_REF_BYTES,
+  characterImageMode,
   createCharacterId,
   validateCharacterProfile,
   validateReferenceFile
@@ -51,5 +52,15 @@ describe('角色弹窗第一步校验', () => {
     const id = createCharacterId(1700000000000, 0.1234)
     expect(id).toMatch(/^[a-z0-9][a-z0-9-]*$/)
     expect(id.length).toBeLessThanOrEqual(64)
+  })
+})
+
+describe('角色第 2 步图片来源', () => {
+  it('已有角色直接使用上传图，不需要生图', () => {
+    expect(characterImageMode('existing')).toBe('upload')
+  })
+
+  it('原创角色需要生图', () => {
+    expect(characterImageMode('original')).toBe('generate')
   })
 })

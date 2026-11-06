@@ -8,6 +8,36 @@ DEFAULT_STYLES = {
     "3d": ("3D", "3D cartoon character, soft shading, clean render", 0),
     "modern": ("现代", "modern flat illustration, clean shapes, subtle gradients", 1),
     "flat": ("平面", "flat 2D vector illustration, bold outlines, solid colors", 2),
+    "watercolor": (
+        "水彩",
+        "soft watercolor illustration, translucent washes, visible paper texture, gentle edges",
+        3,
+    ),
+    "storybook": (
+        "手绘绘本",
+        "hand-drawn children's storybook illustration, warm palette, soft pencil and gouache texture",
+        4,
+    ),
+    "ink": (
+        "国风",
+        "Chinese ink-wash illustration, elegant brush strokes, rice paper texture, muted traditional palette",
+        5,
+    ),
+    "comic": (
+        "卡通描边",
+        "comic-style illustration, bold clean outlines, vibrant flat colors, dynamic shapes",
+        6,
+    ),
+    "clay": (
+        "黏土",
+        "claymation style, soft clay texture, rounded handmade shapes, studio lighting",
+        7,
+    ),
+    "oil": (
+        "油画",
+        "oil painting illustration, rich textured brush strokes, warm layered colors",
+        8,
+    ),
 }
 
 
@@ -29,7 +59,7 @@ def test_default_styles_seeded_and_public_list(client):
     response = client.get("/api/v1/admin/styles", headers=admin_auth)
     assert response.status_code == 200, response.text
     styles = response.json()["styles"]
-    assert len(styles) == 3
+    assert len(styles) == 9
     by_id = {item["id"]: item for item in styles}
     assert set(by_id) == set(DEFAULT_STYLES)
     for style_id, (name, prompt, sort) in DEFAULT_STYLES.items():
@@ -43,9 +73,10 @@ def test_default_styles_seeded_and_public_list(client):
     public = client.get("/api/v1/styles", headers=user_auth)
     assert public.status_code == 200, public.text
     assert public.json()["styles"] == [
-        {"id": "3d", "name": "3D"},
-        {"id": "modern", "name": "现代"},
-        {"id": "flat", "name": "平面"},
+        {"id": style_id, "name": name, "prompt": prompt}
+        for style_id, (name, prompt, _sort) in sorted(
+            DEFAULT_STYLES.items(), key=lambda item: item[1][2]
+        )
     ]
 
     # 公共接口必须带 Bearer 登录。
@@ -125,7 +156,8 @@ def test_admin_styles_crud_and_soft_delete(client):
             "styles"
         ]
     }
-    assert len(listed) == 6
+    # 9 个默认画风 + 新建的 oil-paint / 中文 slug（watercolor 为默认画风，走 upsert）。
+    assert len(listed) == 11
     assert listed["watercolor"]["prompt"] == "updated watercolor prompt"
     public_ids = [
         item["id"]

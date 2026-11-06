@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 
@@ -224,6 +225,8 @@ def test_image_job_lands_assets(client, local_app) -> None:
     assert task_type == "image"
     assert [page["number"] for page in payload["pages"]] == [1, 2]
     assert all(page["size"] == "1024x1024" for page in payload["pages"])
+    # 默认角色（库里没有形象图）不带参考图。
+    assert all("ref_image_b64" not in page for page in payload["pages"])
 
     project_dir = local_app.state.data_dir / "books" / project_id
     assert (project_dir / "pages" / "001.png").read_bytes() == b"fake-png-1"
@@ -356,6 +359,68 @@ def test_job_fails_when_cloud_task_fails(client, local_app) -> None:
 
 
 # --------------------------------------------------------------------------- 角色参考图
+
+
+def test_image_job_sends_character_ref_image(client, local_app) -> None:
+    image_bytes = b"\x89PNG-character-avatar"
+    uploaded = client.post(
+        "/characters/ref-temp",
+        files={"file": ("avatar.png", image_bytes, "image/png")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    draft = uploaded.json()["path"]
+
+    created = client.post(
+        "/characters",
+        json={
+            "id": "peppa",
+            "name_cn": "佩奇",
+            "name_en": "Peppa",
+            "species_type": "humanoid_animal",
+            "species_name": "猪",
+            "gender": "female",
+            "age_group": "child",
+            "personality": "活泼、爱跳",
+            "appearance": "穿红色连衣裙",
+            "origin_type": "original",
+            "art_style": "3d",
+            "draft_image": draft,
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["avatar"] == "avatar.png"
+
+    project = create_project(
+        client,
+        3,
+        [{"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"}],
+    )
+    project_id = project["meta"]["id"]
+    fake = use_fake(
+        local_app,
+        FakeCloud(assets={"001.png": b"1", "002.png": b"2"}),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [1, 2]},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    expected = base64.b64encode(image_bytes).decode("ascii")
+    assert [page["number"] for page in payload["pages"]] == [1, 2]
+    # 每页按 character_id 带上角色唯一形象图。
+    assert [page["ref_image_b64"] for page in payload["pages"]] == [expected, expected]
+
+
+def test_character_ref_b64_returns_none_for_missing_character(local_app) -> None:
+    from app.services.generation import _character_ref_b64
+
+    assert _character_ref_b64(local_app.state, "nobody") is None
 
 
 def test_character_ref_upload(client, local_app) -> None:

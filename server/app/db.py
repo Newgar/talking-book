@@ -158,6 +158,42 @@ def seed_defaults() -> None:
             1,
         ),
         ("flat", "平面", "flat 2D vector illustration, bold outlines, solid colors", 2),
+        (
+            "watercolor",
+            "水彩",
+            "soft watercolor illustration, translucent washes, visible paper texture, gentle edges",
+            3,
+        ),
+        (
+            "storybook",
+            "手绘绘本",
+            "hand-drawn children's storybook illustration, warm palette, soft pencil and gouache texture",
+            4,
+        ),
+        (
+            "ink",
+            "国风",
+            "Chinese ink-wash illustration, elegant brush strokes, rice paper texture, muted traditional palette",
+            5,
+        ),
+        (
+            "comic",
+            "卡通描边",
+            "comic-style illustration, bold clean outlines, vibrant flat colors, dynamic shapes",
+            6,
+        ),
+        (
+            "clay",
+            "黏土",
+            "claymation style, soft clay texture, rounded handmade shapes, studio lighting",
+            7,
+        ),
+        (
+            "oil",
+            "油画",
+            "oil painting illustration, rich textured brush strokes, warm layered colors",
+            8,
+        ),
     ]
     default_prices = {
         "image": ("image", 0.12),

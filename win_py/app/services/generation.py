@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 import threading
 import time
@@ -25,6 +26,7 @@ from .cloud import CloudClient, read_session
 from .store import (
     WINDOWS_BAD_CHARS,
     atomic_write_bytes,
+    resolve_in_root,
 )
 
 IMAGE_SIZE = "1024x1024"
@@ -33,6 +35,7 @@ POLL_INTERVAL_SECONDS = 0.5
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 AUDIO_SUFFIXES = {".wav", ".mp3"}
 TASK_STATUS_VALUES = {"pending", "running", "done", "failed"}
+MAX_CHARACTER_REF_BYTES = 10 * 1024 * 1024
 
 # 同一项目的图片/音频任务可能并行，保存 book.json 时必须串行化读改写。
 _BOOK_SAVE_LOCK = threading.RLock()
@@ -439,6 +442,66 @@ def _save_image(
         store.save_book(project_id, book)
 
 
+def _read_character_image_b64(directory: Path, relative: str) -> str | None:
+    """读取角色目录内的形象图；越界、缺失、空文件或超限都返回 None。"""
+    text = _text(relative, 260)
+    if not text:
+        return None
+    try:
+        path = resolve_in_root(directory, text, "角色形象图")
+    except (PathSecurityError, ValidationError):
+        return None
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size <= 0 or size > MAX_CHARACTER_REF_BYTES:
+        return None
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return None
+    if not content or len(content) > MAX_CHARACTER_REF_BYTES:
+        return None
+    return base64.b64encode(content).decode("ascii")
+
+
+def _character_ref_b64(app_state: Any, character_id: str) -> str | None:
+    """角色唯一形象图 → base64；优先 avatar，缺失时回退 ref_images[0]。"""
+    cid = _text(character_id, 64)
+    if not cid or not re.fullmatch(models.SLUG_PATTERN, cid):
+        return None
+    library = getattr(app_state, "characters", None)
+    if library is None:
+        return None
+    try:
+        directory = library.character_dir(cid)
+        if not directory.is_dir():
+            return None
+        data = library.get(cid)
+    except (NotFoundError, ValidationError, PathSecurityError):
+        return None
+    except Exception:  # noqa: BLE001 - 读角色失败只跳过参考图
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    avatar = _text(data.get("avatar"), 260)
+    if avatar:
+        encoded = _read_character_image_b64(directory, avatar)
+        if encoded:
+            return encoded
+
+    refs = data.get("ref_images")
+    if isinstance(refs, list) and refs:
+        first = refs[0]
+        if isinstance(first, str):
+            return _read_character_image_b64(directory, first)
+    return None
+
+
 def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: str) -> None:
     jobs = app_state.jobs
     jobs.start(job_id, "正在准备图片任务")
@@ -449,6 +512,7 @@ def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
         book = store.get_project(project_id)
         pages = _page_map(book)
         payload_pages: list[dict[str, Any]] = []
+        ref_cache: dict[str, str | None] = {}
         for number in numbers:
             page = pages.get(number)
             if page is None:
@@ -457,9 +521,24 @@ def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
             prompt = _text(page.get("image_prompt"), 4000) or _text(
                 page.get("visual_description"), 2000
             )
-            payload_pages.append(
-                {"number": number, "image_prompt": prompt, "size": IMAGE_SIZE}
-            )
+            item: dict[str, Any] = {
+                "number": number,
+                "image_prompt": prompt,
+                "size": IMAGE_SIZE,
+            }
+            character_id = _text(page.get("character_id"), 64)
+            if character_id:
+                if character_id not in ref_cache:
+                    try:
+                        ref_cache[character_id] = _character_ref_b64(
+                            app_state, character_id
+                        )
+                    except Exception:  # noqa: BLE001 - 读图失败不能中断生图
+                        ref_cache[character_id] = None
+                ref_b64 = ref_cache[character_id]
+                if ref_b64:
+                    item["ref_image_b64"] = ref_b64
+            payload_pages.append(item)
 
         pending = [int(item["number"]) for item in payload_pages]
         if not pending:

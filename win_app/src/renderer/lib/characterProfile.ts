@@ -1,3 +1,5 @@
+import type { CharacterOrigin } from '../../shared/types'
+
 export const MAX_REF_BYTES = 10 * 1024 * 1024
 export const REF_ACCEPT = 'image/png,image/jpeg,image/webp'
 const REF_EXTENSION = /\.(png|jpe?g|webp)$/i
@@ -70,4 +72,9 @@ export function createCharacterId(now = Date.now(), random = Math.random()): str
     .toString(36)
     .padStart(4, '0')
   return `char-${stamp}-${suffix}`
+}
+
+/** 第 2 步：已有角色直接使用上传图；原创角色需要生图。 */
+export function characterImageMode(origin: CharacterOrigin): 'upload' | 'generate' {
+  return origin === 'existing' ? 'upload' : 'generate'
 }

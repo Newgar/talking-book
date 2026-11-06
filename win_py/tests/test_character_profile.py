@@ -171,6 +171,59 @@ def test_preview_success_writes_draft(client, local_app) -> None:
     assert page["ref_image_b64"] == base64.b64encode(b"\x89PNG-ref").decode("ascii")
 
 
+def test_preview_original_uses_character_sheet_prompt(client, local_app) -> None:
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            styles=[
+                {
+                    "id": "watercolor",
+                    "name": "水彩",
+                    "prompt": "soft watercolor illustration, paper texture",
+                }
+            ],
+            assets={"001.png": b"\x89PNG-sheet"},
+        ),
+    )
+
+    response = client.post(
+        "/characters/preview",
+        json={
+            "name_cn": "佩奇",
+            **profile(personality="爱笑", appearance="穿红裙子、爱跳泥坑"),
+            "origin_type": "original",
+            "art_style": "watercolor",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["image"].startswith("characters/_drafts/")
+
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    page = payload["pages"][0]
+    prompt = page["image_prompt"]
+    # 多视角角色参考表的硬约束（按最终英文版式用词断言）。
+    for keyword in (
+        "multi-panel",
+        "FRONT VIEW",
+        "SIDE VIEW",
+        "BACK VIEW",
+        "white background",
+        "no text",
+        "no labels",
+        "no captions",
+    ):
+        assert keyword in prompt, keyword
+    assert "角色名：佩奇" in prompt
+    assert "人形动物·猪" in prompt
+    assert "爱跳泥坑" in prompt
+    # 画风 prompt 来自 /styles，不允许写死。
+    assert "soft watercolor illustration, paper texture" in prompt
+    # 原创角色只生成多视角参考表，不带上参考图。
+    assert "ref_image_b64" not in page
+
+
 def test_preview_cloud_failure_is_chinese(client, local_app) -> None:
     use_fake(
         local_app,
@@ -255,7 +308,19 @@ def test_styles_falls_back_when_cloud_fails(client, local_app) -> None:
     use_fake(local_app, FakeCloud(styles_error=CloudError("云端不可达", 502)))
     response = client.get("/styles")
     assert response.status_code == 200, response.text
-    assert [item["id"] for item in response.json()] == ["3d", "modern", "flat"]
+    assert [item["id"] for item in response.json()] == [
+        "3d",
+        "modern",
+        "flat",
+        "watercolor",
+        "storybook",
+        "ink",
+        "comic",
+        "clay",
+        "oil",
+    ]
+    # 兜底画风也要带 prompt，云端不可达时仍能拼出画风提示词。
+    assert all(item.get("prompt") for item in response.json())
 
 
 def test_styles_prefers_cloud(client, local_app) -> None:
