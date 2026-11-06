@@ -109,6 +109,9 @@ def migrate_sqlite() -> None:
             "ratio_snapshot": "INTEGER NOT NULL DEFAULT 0",
             "amount_yuan": "FLOAT NOT NULL DEFAULT 0",
         },
+        "bailian_voices": {
+            "create_seq": "INTEGER NOT NULL DEFAULT 0",
+        },
     }
     with engine.begin() as conn:
         columns = _sqlite_columns(conn, "users")

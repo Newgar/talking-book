@@ -21,22 +21,24 @@ from ..security import get_current_user
 
 router = APIRouter(prefix="/voices", tags=["voices"])
 
-TARGET_MODEL = bailian_voices.DEFAULT_TARGET_MODEL
-
 
 class VoiceIn(BaseModel):
     sample: str = Field(min_length=1)
     provider: str = Field(default="bailian", max_length=32)
 
 
+class RebuildIn(BaseModel):
+    sample: str | None = None
+
+
 def _existing(
-    db: Session, user_id: int, digest: str
+    db: Session, user_id: int, digest: str, target_model: str
 ) -> BailianVoice | None:
     return db.scalar(
         select(BailianVoice).where(
             BailianVoice.user_id == user_id,
             BailianVoice.fingerprint == digest,
-            BailianVoice.target_model == TARGET_MODEL,
+            BailianVoice.target_model == target_model,
         )
     )
 
@@ -88,7 +90,8 @@ def create_voice(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     digest = bailian_voices.fingerprint(user.id, sample)
-    existing = _existing(db, user.id, digest)
+    target_model = bailian_voices.current_model()
+    existing = _existing(db, user.id, digest, target_model)
     attempt = int(existing.attempt or 0) if existing is not None else 0
     reference = f"voice:{digest[:16]}:{attempt}"
 
@@ -110,7 +113,7 @@ def create_voice(
 
     try:
         row, created = bailian_voices.ensure_voice(
-            db, user.id, sample, TARGET_MODEL
+            db, user.id, sample, target_model
         )
     except ProviderError as exc:
         if reserved:
@@ -146,6 +149,74 @@ def create_voice(
                 credits.refund(user.id, reference, "音色已存在，退还预扣")
             except credits.CreditError:
                 pass
+
+    return {
+        "voice": bailian_voices.voice_public(row),
+        "charged": charged,
+        "balance": credits.balance_of(user.id),
+    }
+
+
+@router.post("/{voice_key}/rebuild")
+def rebuild_voice(
+    voice_key: str,
+    body: RebuildIn | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    row = bailian_voices.find_voice(db, user.id, voice_key)
+    if row is None:
+        raise HTTPException(status_code=404, detail="音色不存在或不属于当前用户")
+
+    sample = None
+    if body is not None and body.sample:
+        try:
+            sample = bailian_voices.decode_sample(body.sample)
+        except ProviderError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    cost_yuan = system_settings.voice_create_cost_yuan(db)
+    ratio = system_settings.points_per_yuan(db)
+    points = max(0, int(math.ceil(cost_yuan * ratio - 1e-9)))
+    holder: dict[str, str] = {}
+
+    def charge(target_row: BailianVoice) -> None:
+        if points <= 0:
+            return
+        reference = f"voice:{target_row.id}:{target_row.create_seq}"
+        try:
+            credits.reserve(user.id, points, reference, "音色重建")
+        except credits.InsufficientCredits as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from exc
+        except credits.CreditError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        holder["reference"] = reference
+
+    try:
+        row, created = bailian_voices.rebuild_voice(
+            db, user.id, voice_key, sample, before_create=charge
+        )
+    except ProviderError as exc:
+        if holder.get("reference"):
+            try:
+                credits.refund(user.id, holder["reference"], "音色重建失败退款")
+            except credits.CreditError:
+                pass
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    charged = 0
+    if created and holder.get("reference"):
+        try:
+            credits.settle(
+                user.id,
+                holder["reference"],
+                points,
+                "音色重建",
+                usage=[_usage_entry(points, cost_yuan, ratio)],
+            )
+        except credits.CreditError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        charged = points
 
     return {
         "voice": bailian_voices.voice_public(row),

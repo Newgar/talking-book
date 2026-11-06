@@ -12,7 +12,7 @@ import hashlib
 import logging
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from sqlalchemy import select
@@ -451,6 +451,11 @@ def _row_by_key(db: Session, user_id: int, voice_key: str) -> BailianVoice | Non
     return row
 
 
+def find_voice(db: Session, user_id: int, voice_key: str) -> BailianVoice | None:
+    """按用户侧 ``bv_12`` 查找并校验归属。"""
+    return _row_by_key(db, user_id, voice_key)
+
+
 #: 上游表示“这个 voice_id 不存在”的常见文案。
 _VOICE_GONE_MARKERS = (
     "voice not found",
@@ -475,6 +480,72 @@ def mark_voice_missing(db: Session, user_id: int, voice_key: str) -> None:
     row.attempt = 0
     row.error = "上游音色已失效，需要重建"
     db.commit()
+
+
+def rebuild_voice(
+    db: Session,
+    user_id: int,
+    voice_key: str,
+    sample: bytes | None = None,
+    before_create: Callable[[BailianVoice], None] | None = None,
+) -> tuple[BailianVoice, bool]:
+    """用已保存的样本（或新样本）重建音色。
+
+    ``before_create`` 在真正调用上游之前、行锁内执行，路由用它做预扣；
+    这样扣费与创建一一对应，并发重建也不会重复扣。
+    """
+    if not str(voice_key or "").strip():
+        raise ProviderError("百炼语音必须指定音色")
+    row = _row_by_key(db, user_id, voice_key)
+    if row is None:
+        raise ProviderError("音色不存在或不属于当前用户")
+
+    start_seq = int(row.create_seq or 0)
+    lock = _lock_for(f"row:{row.id}")
+    with lock:
+        db.refresh(row)
+        # 另一个请求已经重建过：不重复创建、不重复扣费。
+        if int(row.create_seq or 0) != start_seq:
+            return row, False
+        if row.status == "ok" and row.voice_id:
+            return row, False
+
+        data = sample
+        if not data:
+            try:
+                data = voice_store.read(row.sample_path)
+            except voice_store.VoiceSampleError as exc:
+                raise ProviderError("缺少参考音频，请重新上传后再重建") from exc
+        if not data:
+            raise ProviderError("缺少参考音频，请重新上传后再重建")
+
+        digest = fingerprint(user_id, data)
+        target = current_model()
+        if digest != row.fingerprint or target != row.target_model:
+            other = _find(db, user_id, digest, target)
+            if other is not None and other.id != row.id:
+                raise ProviderError("该音频已对应另一个音色，请直接使用那个音色")
+
+        row.fingerprint = digest
+        row.target_model = target
+        row.sample_sha256 = hashlib.sha256(data).hexdigest()
+        try:
+            suffix = _EXT_BY_MIME.get(_mime_of(data), ".bin")
+            row.sample_path = voice_store.save(user_id, data, suffix)
+        except (OSError, voice_store.VoiceSampleError) as exc:
+            logger.warning("音色 %s 重建时落盘失败：%s", row.id, exc)
+
+        row.voice_id = None
+        row.prefix = None
+        row.status = "failed"
+        row.attempt = 0
+        row.error = None
+        row.create_seq = int(row.create_seq or 0) + 1
+        if before_create is not None:
+            before_create(row)
+        db.commit()
+
+        return _create_and_poll(db, row, data, target)
 
 
 def _isoformat(value: object) -> str | None:

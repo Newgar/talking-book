@@ -91,6 +91,7 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 | `BAILIAN_TIMEOUT_SECONDS` | 60（建音色 HTTP） |
 | `BAILIAN_WS_TIMEOUT_SECONDS` | 120（合成 WebSocket） |
 | `BAILIAN_VOICE_SAMPLE_MAX_BYTES` | 10 MB |
+| `VOICE_DIR` | `data/voices`（参考音频落盘目录，不受任务资源 TTL 清理） |
 
 和豆包的关键差别：
 
@@ -109,6 +110,22 @@ POST /api/v1/voices
 
 `GET /api/v1/voices` 返回当前用户的音色列表。
 
+参考音频在创建成功后会落盘到 `VOICE_DIR/<user_id>/<sha256>.<ext>`，用于上游音色失效后的重建；
+落盘失败只记日志，已创建的音色仍然可用，只是无法自动重建。
+
+合成时如果上游返回「音色不存在」类错误，服务端会把该音色标为 `failed`（失败计数清零），
+任务失败并退款，同时提示用户重建。
+
+```
+POST /api/v1/voices/{voice_key}/rebuild
+{ "sample": "可选；不传则用已落盘的样本" }
+→ { "voice": {...}, "charged": 1, "balance": 900 }
+```
+
+- 音色正常（`status=ok`）时是空操作：不扣费、不调上游
+- 重建会按当前 `BAILIAN_TTS_MODEL` 创建，可用于模型升级
+- 并发重建只会创建一次、扣一次费（行锁 + `create_seq` 幂等引用）
+
 管理规则：
 
 | 规则 | 说明 |
@@ -118,7 +135,8 @@ POST /api/v1/voices
 | 收费 | 只有真正触发上游创建才收 `voice_create_cost_yuan`（默认 0.01 元） |
 | 不删除 | 音色只增不减；数量没有硬上限，每次创建 0.01 元（超出免费额度后按量计费） |
 | 超时 | 创建超时用 `prefix` 反查认领孤儿音色，避免重复扣费 |
-| 模型绑定 | 音色绑定 `target_model`；换模型必须重建 |
+| 模型绑定 | 音色绑定 `target_model`；换模型必须重建（`/rebuild` 会自动切到当前模型） |
+| 失效 | 上游音色丢失时标记 `failed`，用落盘样本重建 |
 
 合成时 `payload.voice_ref` 传 `bv_<id>`，服务端在主线程解析成上游 `voice_id` 后再并发合成。
 

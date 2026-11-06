@@ -208,6 +208,8 @@ class BailianVoice(Base):
     sample_path: Mapped[str | None] = mapped_column(String(300), nullable=True)
     sample_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # 每成功发起一次上游创建就 +1；重建时用作扣费幂等引用。
+    create_seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     create_cost_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
