@@ -30,7 +30,7 @@ from .routers import (
     tasks,
     templates,
 )
-from .services import bootstrap
+from .services import bootstrap, voice_sync
 from .services.jobs import JobManager
 from .services.library import CharacterLibrary
 from .services.store import LibraryStore, SettingsStore, load_or_create_token
@@ -150,6 +150,11 @@ def create_app(
                 logger.warning("自动开户未完成：%s", result.get("error"))
         except Exception as exc:  # noqa: BLE001 - 启动阶段不能因账号失败而崩溃
             logger.warning("自动开户异常：%s", exc)
+
+        try:
+            await asyncio.to_thread(voice_sync.sync, app.state)
+        except Exception:  # noqa: BLE001 - 同步失败不影响本地功能
+            logger.warning("启动同步音色绑定失败", exc_info=True)
 
         # 常驻进程里 token 会到期：定时检查，过期才联网换新。
         interval = (

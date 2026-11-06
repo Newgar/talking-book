@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import logging
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, File, Request, UploadFile
 
 from .. import models
-from ..errors import PayloadTooLargeError, ValidationError
+from ..errors import CloudError, PayloadTooLargeError, ValidationError
+from ..services import voice_sync
 from ..services.cloud import CloudClient, read_session
 from ..services.library import MAX_REF_BYTES, MAX_VOICE_BYTES
 
 router = APIRouter(prefix="/characters", tags=["characters"])
 styles_router = APIRouter(tags=["characters"])
+
+logger = logging.getLogger(__name__)
 
 LOCAL_STYLES = [
     {"id": "3d", "name": "3D"},
@@ -50,7 +57,7 @@ def list_characters(request: Request) -> list[dict[str, Any]]:
 
 @router.post("", status_code=201)
 def create_character(payload: models.CharacterIn, request: Request) -> dict[str, Any]:
-    return _library(request).create(
+    saved = _library(request).create(
         name_cn=payload.name_cn,
         name_en=payload.name_en,
         character_id=payload.id,
@@ -61,7 +68,13 @@ def create_character(payload: models.CharacterIn, request: Request) -> dict[str,
         avatar=payload.avatar,
         ref_images=payload.ref_images,
         draft_image=payload.draft_image,
+        voice_id=payload.voice_id,
+        voice_prompt=payload.voice_prompt,
+        voice_preview=payload.voice_preview,
+        voice_seed=payload.voice_seed,
     )
+    _sync_voice_bindings(request)
+    return saved
 
 
 @router.post("/preview")
@@ -111,6 +124,70 @@ def list_styles(request: Request) -> list[dict[str, Any]]:
     return [dict(item) for item in LOCAL_STYLES]
 
 
+def _sync_voice_bindings(request: Request) -> None:
+    """把本机角色引用的音色同步到云端；失败只记日志，不影响主流程。"""
+    try:
+        voice_sync.sync(request.app.state)
+    except Exception:  # noqa: BLE001 - 同步失败不能阻断角色操作
+        logger.warning("同步音色绑定失败", exc_info=True)
+
+
+def _save_voice_preview(request: Request, result: dict[str, Any]) -> dict[str, Any]:
+    encoded = str(result.get("preview_audio_b64") or "")
+    if not encoded:
+        raise CloudError("云端没有返回试音音频", 502)
+    try:
+        audio = base64.b64decode(encoded, validate=False)
+    except (binascii.Error, ValueError) as exc:
+        raise CloudError("云端返回的试音音频无效", 502) from exc
+    if not audio:
+        raise CloudError("云端返回的试音音频为空", 502)
+
+    draft_id = uuid.uuid4().hex
+    meta = {
+        "voice_key": result.get("voice_key"),
+        "voice_prompt": result.get("voice_prompt"),
+        "preview_text": result.get("preview_text"),
+        "seed": result.get("seed"),
+    }
+    saved = _library(request).save_voice_draft(draft_id, audio, meta)
+    return {
+        "voice_key": result.get("voice_key"),
+        "voice_prompt": result.get("voice_prompt"),
+        "preview_text": result.get("preview_text"),
+        "seed": result.get("seed"),
+        "charged_points": result.get("charged_points"),
+        "audio_path": saved["audio_path"],
+        "draft_id": saved["draft_id"],
+    }
+
+
+@router.post("/voice/preview")
+def preview_voice(payload: models.VoicePreviewIn, request: Request) -> dict[str, Any]:
+    client = _cloud_client(request)
+    try:
+        body: dict[str, Any] = {
+            "name_cn": payload.name_cn,
+            "traits": payload.traits,
+        }
+        if payload.ref_audio_b64:
+            body["ref_audio_b64"] = payload.ref_audio_b64
+        result = client.preview_voice(body)
+    finally:
+        _close(client)
+    return _save_voice_preview(request, result)
+
+
+@router.post("/voice/reroll")
+def reroll_voice(payload: models.VoiceRerollIn, request: Request) -> dict[str, Any]:
+    client = _cloud_client(request)
+    try:
+        result = client.reroll_voice(payload.voice_key, payload.seed)
+    finally:
+        _close(client)
+    return _save_voice_preview(request, result)
+
+
 @router.get("/{character_id}")
 def get_character(character_id: str, request: Request) -> dict[str, Any]:
     return _library(request).get(character_id)
@@ -128,6 +205,7 @@ def update_character(
 @router.delete("/{character_id}")
 def delete_character(character_id: str, request: Request) -> dict[str, bool]:
     _library(request).delete(character_id)
+    _sync_voice_bindings(request)
     return {"ok": True}
 
 

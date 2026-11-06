@@ -210,6 +210,20 @@ class CloudClient:
     def create_task(self, task_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "tasks", json={"type": task_type, "payload": payload})
 
+    def preview_voice(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._json("POST", "voices/preview", json=payload)
+
+    def reroll_voice(self, voice_key: str, seed: int | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {} if seed is None else {"seed": int(seed)}
+        return self._json(
+            "POST", f"voices/{quote(voice_key, safe='')}/preview", json=body
+        )
+
+    def sync_voices(self, voice_keys: list[str]) -> dict[str, Any]:
+        return self._json(
+            "POST", "voices/sync", json={"voice_keys": [str(key) for key in voice_keys]}
+        )
+
     def image_task(self, pages: list[dict[str, Any]]) -> dict[str, Any]:
         """构造 image 任务；pages 可带 ref_image_b64 作为参考图。"""
         return self.create_task("image", {"pages": pages})

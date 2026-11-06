@@ -80,9 +80,24 @@ class CharacterIn(ApiModel):
     origin_type: str | None = Field(default=None, max_length=20)
     art_style: str | None = Field(default=None, max_length=64)
     voice_preset: str | None = Field(default=None, max_length=100)
+    voice_id: str | None = Field(default=None, max_length=100)
+    voice_prompt: str | None = Field(default=None, max_length=500)
+    voice_preview: str | None = Field(default=None, max_length=260)
+    voice_seed: int | None = Field(default=None, ge=0, le=65535)
     avatar: str = Field(default="", max_length=260)
     ref_images: list[str] | None = Field(default=None, max_length=30)
     draft_image: str | None = Field(default=None, max_length=260)
+
+
+class VoicePreviewIn(ApiModel):
+    name_cn: str = Field(min_length=1, max_length=100)
+    traits: str = Field(default="", max_length=2000)
+    ref_audio_b64: str | None = Field(default=None, max_length=30_000_000)
+
+
+class VoiceRerollIn(ApiModel):
+    voice_key: str = Field(min_length=1, max_length=100)
+    seed: int | None = Field(default=None, ge=0, le=65535)
 
 
 class CharacterUpdate(ApiModel):

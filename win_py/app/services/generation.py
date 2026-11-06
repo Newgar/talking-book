@@ -518,6 +518,9 @@ def _voice_for(app_state: Any, character_id: str) -> str:
     except (NotFoundError, ValidationError):
         data = None
     if isinstance(data, dict):
+        voice_id = data.get("voice_id")
+        if isinstance(voice_id, str) and voice_id.strip():
+            return voice_id.strip()
         preset = data.get("voice_preset")
         if isinstance(preset, str) and preset.strip():
             return preset.strip()

@@ -51,6 +51,10 @@ def _normalize_character(data: dict[str, Any]) -> dict[str, Any]:
     data["origin_type"] = origin if origin in ORIGIN_TYPES else "original"
     data.setdefault("art_style", None)
     data.setdefault("voice_preset", None)
+    data.setdefault("voice_id", "")
+    data.setdefault("voice_prompt", None)
+    data.setdefault("voice_preview", None)
+    data.setdefault("voice_seed", None)
     avatar = data.get("avatar")
     data["avatar"] = avatar if isinstance(avatar, str) else ""
     refs = data.get("ref_images")
@@ -217,6 +221,10 @@ class CharacterLibrary:
         avatar: str = "",
         ref_images: list[str] | None = None,
         draft_image: str | None = None,
+        voice_id: str | None = None,
+        voice_prompt: str | None = None,
+        voice_preview: str | None = None,
+        voice_seed: int | None = None,
     ) -> dict[str, Any]:
         # 旧版请求只带 name_cn/name_en（历史桌面端和旧测试），按旧格式放行。
         legacy = (
@@ -252,6 +260,12 @@ class CharacterLibrary:
             self.resolve_draft(draft_image, "角色头像草稿") if draft_image else None
         )
         ref_sources = [self._resolve_new_ref(value) for value in (ref_images or [])]
+        preview_source = (
+            self.resolve_voice_draft(voice_preview) if voice_preview else None
+        )
+        voice_key = _text(voice_id, 100)
+        if voice_key and not re.fullmatch(r"bv_\d+", voice_key):
+            raise ValidationError("音色编号格式不正确")
 
         directory.mkdir(parents=True)
         try:
@@ -259,6 +273,11 @@ class CharacterLibrary:
             voice_dir = directory / "voice"
             ref_dir.mkdir()
             voice_dir.mkdir()
+
+            preview_relative: str | None = None
+            if preview_source is not None:
+                atomic_write_bytes(voice_dir / "preview.wav", preview_source.read_bytes())
+                preview_relative = "voice/preview.wav"
 
             stored_refs: list[str] = []
             for source in ref_sources:
@@ -284,8 +303,11 @@ class CharacterLibrary:
                 "origin_type": origin_type,
                 "art_style": style,
                 "voice_file": "",
-                "voice_id": "",
+                "voice_id": voice_key,
                 "voice_preset": voice_preset,
+                "voice_prompt": _text(voice_prompt, 500) or None,
+                "voice_preview": preview_relative,
+                "voice_seed": int(voice_seed) if voice_seed is not None else None,
                 "avatar": avatar_name,
                 "ref_images": stored_refs,
                 "created_at": timestamp,
@@ -506,6 +528,42 @@ class CharacterLibrary:
         atomic_write_bytes(target, content)
         relative = f"characters/_drafts/{name}"
         return {"path": relative, "ref_image": relative, "image": relative}
+
+    def save_voice_draft(
+        self, draft_id: str, content: bytes, meta: dict[str, Any]
+    ) -> dict[str, Any]:
+        """保存试音草稿：characters/_drafts/voice/<draft_id>.wav + .json。"""
+        if not content:
+            raise ValidationError("试音音频不能为空")
+        directory = (self.drafts_dir(create=True) / "voice").resolve()
+        directory.mkdir(parents=True, exist_ok=True)
+        target = (directory / f"{draft_id}.wav").resolve()
+        if target.parent != directory:
+            raise PathSecurityError("试音草稿路径越出了 voice 目录")
+        atomic_write_bytes(target, content)
+        atomic_write_json(directory / f"{draft_id}.json", meta)
+        return {
+            "draft_id": draft_id,
+            "audio_path": f"characters/_drafts/voice/{target.name}",
+        }
+
+    def resolve_voice_draft(self, value: str) -> Path:
+        """把 characters/_drafts/voice/<file> 解析成真实路径。"""
+        text = _text(value).replace("\\", "/")
+        if not text:
+            raise ValidationError("试音草稿不能为空")
+        if text.startswith("characters/"):
+            candidate = resolve_in_root(self.root, text, "试音草稿")
+        else:
+            candidate = resolve_in_root(self.characters_root, text, "试音草稿")
+        directory = (self.drafts_dir() / "voice").resolve()
+        if candidate.parent != directory:
+            raise PathSecurityError("试音草稿必须位于 characters/_drafts/voice 目录")
+        if candidate.suffix.lower() != ".wav":
+            raise ValidationError("试音草稿只支持 wav 格式")
+        if not candidate.is_file():
+            raise ValidationError(f"试音草稿不存在：{value}")
+        return candidate
 
     def _style_prompt(self, client: Any, art_style: str | None) -> str:
         if not _text(art_style):
