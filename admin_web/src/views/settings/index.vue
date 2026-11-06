@@ -46,6 +46,83 @@
           <span class="form-hint">元/秒（豆包刊例 1 元/分钟 ≈ 0.01667）</span>
         </el-form-item>
 
+        <el-divider content-position="left">语音出口</el-divider>
+
+        <el-form-item label="当前出口">
+          <el-select v-model="form.tts_provider" style="width: 240px">
+            <el-option label="不联网（mock）" value="mock" />
+            <el-option label="豆包 Seed-Audio" value="doubao" />
+            <el-option label="百炼 Qwen-Audio-TTS" value="bailian" />
+            <el-option label="new-api 中转" value="newapi" />
+          </el-select>
+          <span class="form-hint">保存后立即生效，不需要重启服务</span>
+        </el-form-item>
+
+        <el-form-item label="豆包 API Key">
+          <el-input
+            v-model="form.doubao_api_key"
+            type="password"
+            show-password
+            style="width: 320px"
+            :placeholder="
+              form.doubao_api_key_configured ? '已配置，留空不修改' : '未配置'
+            "
+          />
+          <el-button
+            v-if="form.doubao_api_key_configured"
+            link
+            type="danger"
+            @click="clearKey('doubao')"
+          >
+            清除
+          </el-button>
+        </el-form-item>
+
+        <el-form-item label="百炼 API Key">
+          <el-input
+            v-model="form.bailian_api_key"
+            type="password"
+            show-password
+            style="width: 320px"
+            :placeholder="
+              form.bailian_api_key_configured ? '已配置，留空不修改' : '未配置'
+            "
+          />
+          <el-button
+            v-if="form.bailian_api_key_configured"
+            link
+            type="danger"
+            @click="clearKey('bailian')"
+          >
+            清除
+          </el-button>
+        </el-form-item>
+
+        <el-form-item label="百炼业务空间">
+          <el-input
+            v-model="form.bailian_workspace_id"
+            maxlength="128"
+            style="width: 320px"
+            placeholder="llm-xxxx，可留空"
+          />
+        </el-form-item>
+
+        <el-form-item label="百炼地域">
+          <el-select v-model="form.bailian_region" style="width: 240px">
+            <el-option label="华北2（北京）" value="beijing" />
+            <el-option label="新加坡" value="singapore" />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="百炼模型">
+          <el-input
+            v-model="form.bailian_tts_model"
+            maxlength="64"
+            style="width: 320px"
+            placeholder="qwen-audio-3.1-tts-flash"
+          />
+        </el-form-item>
+
         <el-divider content-position="left">语音服务</el-divider>
 
         <el-form-item label="最大并发">
@@ -141,7 +218,10 @@
 import { ElMessage, ElMessageBox } from "element-plus";
 import { fetchSettings, saveSettings } from "@/api/admin";
 import { errorMessage } from "@/utils/http-error";
-import type { SystemSettings } from "@/api/admin/types";
+import type {
+  SystemSettings,
+  SystemSettingsInput,
+} from "@/api/admin/types";
 
 defineOptions({ name: "Settings" });
 
@@ -158,7 +238,35 @@ const form = reactive<SystemSettings>({
   voice_create_cost_yuan: 0.01,
   bailian_tts_input_yuan_per_mtoken: 1.5,
   bailian_tts_output_yuan_per_mtoken: 12,
+  tts_provider: "mock",
+  doubao_api_key_configured: false,
+  bailian_api_key_configured: false,
+  bailian_workspace_id: "",
+  bailian_region: "beijing",
+  bailian_tts_model: "qwen-audio-3.1-tts-flash",
+  doubao_api_key: "",
+  bailian_api_key: "",
 });
+
+const clearDoubaoKey = ref(false);
+const clearBailianKey = ref(false);
+
+function clearKey(which: "doubao" | "bailian"): void {
+  if (which === "doubao") {
+    form.doubao_api_key = "";
+    clearDoubaoKey.value = true;
+  } else {
+    form.bailian_api_key = "";
+    clearBailianKey.value = true;
+  }
+}
+
+function resetSecretFields(): void {
+  form.doubao_api_key = "";
+  form.bailian_api_key = "";
+  clearDoubaoKey.value = false;
+  clearBailianKey.value = false;
+}
 
 const ratioChanged = computed(
   () => origin.value !== null && form.points_per_yuan !== origin.value.points_per_yuan,
@@ -182,6 +290,7 @@ async function load(): Promise<void> {
   try {
     const settings = await fetchSettings();
     Object.assign(form, settings);
+    resetSecretFields();
     origin.value = { ...settings };
   } catch (error) {
     loadError.value = `系统设置加载失败：${errorMessage(error)}`;
@@ -208,7 +317,7 @@ async function submit(): Promise<void> {
 
   saving.value = true;
   try {
-    const settings = await saveSettings({
+    const payload: SystemSettingsInput = {
       points_per_yuan: form.points_per_yuan,
       audio_cost_yuan_per_second: form.audio_cost_yuan_per_second,
       audio_concurrency: form.audio_concurrency,
@@ -217,8 +326,26 @@ async function submit(): Promise<void> {
       voice_create_cost_yuan: form.voice_create_cost_yuan,
       bailian_tts_input_yuan_per_mtoken: form.bailian_tts_input_yuan_per_mtoken,
       bailian_tts_output_yuan_per_mtoken: form.bailian_tts_output_yuan_per_mtoken,
-    });
+      tts_provider: form.tts_provider,
+      bailian_workspace_id: form.bailian_workspace_id,
+      bailian_region: form.bailian_region,
+      bailian_tts_model: form.bailian_tts_model,
+    };
+    // 密钥：未填写且未点清除时不提交，避免把已保存的 Key 冲掉。
+    if (clearDoubaoKey.value) {
+      payload.doubao_api_key = "";
+    } else if (form.doubao_api_key) {
+      payload.doubao_api_key = form.doubao_api_key;
+    }
+    if (clearBailianKey.value) {
+      payload.bailian_api_key = "";
+    } else if (form.bailian_api_key) {
+      payload.bailian_api_key = form.bailian_api_key;
+    }
+
+    const settings = await saveSettings(payload);
     Object.assign(form, settings);
+    resetSecretFields();
     origin.value = { ...settings };
     ElMessage.success("设置已保存");
   } catch (error) {

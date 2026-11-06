@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..models import SystemFlag
 
 POINTS_PER_YUAN = "points_per_yuan"
@@ -14,6 +17,20 @@ IMAGE_CONCURRENCY = "image_concurrency"
 VOICE_CREATE_COST_YUAN = "voice_create_cost_yuan"
 BAILIAN_INPUT_PER_MTOKEN = "bailian_tts_input_yuan_per_mtoken"
 BAILIAN_OUTPUT_PER_MTOKEN = "bailian_tts_output_yuan_per_mtoken"
+
+#: 语音出口与密钥：后台可改，写入后立即同步到进程环境。
+TTS_PROVIDER = "tts_provider"
+DOUBAO_API_KEY = "doubao_api_key"
+BAILIAN_API_KEY = "bailian_api_key"
+BAILIAN_WORKSPACE_ID = "bailian_workspace_id"
+BAILIAN_REGION = "bailian_region"
+BAILIAN_TTS_MODEL = "bailian_tts_model"
+
+_TTS_PROVIDERS = ("mock", "newapi", "doubao", "bailian")
+_BAILIAN_REGIONS = ("beijing", "singapore")
+
+#: 由本模块写入过的环境变量，清空时要能一起撤掉。
+_APPLIED_ENV: set[str] = set()
 
 DEFAULTS: dict[str, str] = {
     POINTS_PER_YUAN: "100",
@@ -171,8 +188,122 @@ def set_bailian_tts_output_yuan_per_mtoken(db: Session, value: float) -> float:
     return value
 
 
+# ------------------------------------------------------------ 语音出口与密钥
+
+
+def _db_text(db: Session, name: str) -> str:
+    flag = db.get(SystemFlag, name)
+    return str(flag.value or "").strip() if flag is not None else ""
+
+
+def _apply_env(name: str, value: str) -> None:
+    """把数据库里的值同步到进程环境；空值只撤销我们此前写入的值。"""
+    if value:
+        os.environ[name] = value
+        _APPLIED_ENV.add(name)
+    elif name in _APPLIED_ENV:
+        os.environ.pop(name, None)
+        _APPLIED_ENV.discard(name)
+
+
+def _write_secret(db: Session, name: str, env_name: str, value: object) -> str:
+    text = str(value or "").strip()
+    _write(db, name, text)
+    _apply_env(env_name, text)
+    return text
+
+
+def tts_provider(db: Session) -> str:
+    value = _db_text(db, TTS_PROVIDER).lower()
+    if value in _TTS_PROVIDERS:
+        return value
+    env = (os.getenv("TTS_PROVIDER") or "").strip().lower()
+    if env in _TTS_PROVIDERS:
+        return env
+    return "mock" if settings.mock_providers else "newapi"
+
+
+def set_tts_provider(db: Session, value: str) -> str:
+    choice = str(value or "").strip().lower()
+    if choice not in _TTS_PROVIDERS:
+        raise ValueError("语音出口必须是 mock/newapi/doubao/bailian")
+    _write(db, TTS_PROVIDER, choice)
+    _apply_env("TTS_PROVIDER", choice)
+    return choice
+
+
+def doubao_api_key(db: Session) -> str:
+    return _db_text(db, DOUBAO_API_KEY) or (settings.doubao_api_key or "").strip()
+
+
+def set_doubao_api_key(db: Session, value: str) -> str:
+    return _write_secret(db, DOUBAO_API_KEY, "DOUBAO_API_KEY", value)
+
+
+def bailian_api_key(db: Session) -> str:
+    return _db_text(db, BAILIAN_API_KEY) or (settings.bailian_api_key or "").strip()
+
+
+def set_bailian_api_key(db: Session, value: str) -> str:
+    return _write_secret(db, BAILIAN_API_KEY, "BAILIAN_API_KEY", value)
+
+
+def bailian_workspace_id(db: Session) -> str:
+    return _db_text(db, BAILIAN_WORKSPACE_ID) or (
+        settings.bailian_workspace_id or ""
+    ).strip()
+
+
+def set_bailian_workspace_id(db: Session, value: str) -> str:
+    text = str(value or "").strip()
+    if len(text) > 128:
+        raise ValueError("业务空间 ID 不能超过 128 个字符")
+    _write(db, BAILIAN_WORKSPACE_ID, text)
+    _apply_env("BAILIAN_WORKSPACE_ID", text)
+    return text
+
+
+def bailian_region(db: Session) -> str:
+    value = (_db_text(db, BAILIAN_REGION) or settings.bailian_region or "beijing").lower()
+    return value if value in _BAILIAN_REGIONS else "beijing"
+
+
+def set_bailian_region(db: Session, value: str) -> str:
+    region = str(value or "").strip().lower()
+    if region not in _BAILIAN_REGIONS:
+        raise ValueError("百炼地域必须是 beijing 或 singapore")
+    _write(db, BAILIAN_REGION, region)
+    _apply_env("BAILIAN_REGION", region)
+    return region
+
+
+def bailian_tts_model(db: Session) -> str:
+    return _db_text(db, BAILIAN_TTS_MODEL) or (
+        settings.bailian_tts_model or "qwen-audio-3.1-tts-flash"
+    ).strip()
+
+
+def set_bailian_tts_model(db: Session, value: str) -> str:
+    model = str(value or "").strip()
+    if not model or len(model) > 64:
+        raise ValueError("百炼语音模型不能为空且不能超过 64 个字符")
+    _write(db, BAILIAN_TTS_MODEL, model)
+    _apply_env("BAILIAN_TTS_MODEL", model)
+    return model
+
+
+def apply_to_env(db: Session) -> None:
+    """启动时把数据库里显式配置过的语音设置同步到环境变量。"""
+    _apply_env("TTS_PROVIDER", _db_text(db, TTS_PROVIDER))
+    _apply_env("DOUBAO_API_KEY", _db_text(db, DOUBAO_API_KEY))
+    _apply_env("BAILIAN_API_KEY", _db_text(db, BAILIAN_API_KEY))
+    _apply_env("BAILIAN_WORKSPACE_ID", _db_text(db, BAILIAN_WORKSPACE_ID))
+    _apply_env("BAILIAN_REGION", _db_text(db, BAILIAN_REGION))
+    _apply_env("BAILIAN_TTS_MODEL", _db_text(db, BAILIAN_TTS_MODEL))
+
+
 def snapshot(db: Session) -> dict:
-    """一次性读出全部设置，供后台页面使用。"""
+    """一次性读出全部设置，供后台页面使用。密钥只返回「是否已配置」。"""
     return {
         "points_per_yuan": points_per_yuan(db),
         "audio_cost_yuan_per_second": audio_cost_yuan_per_second(db),
@@ -182,4 +313,10 @@ def snapshot(db: Session) -> dict:
         "voice_create_cost_yuan": voice_create_cost_yuan(db),
         "bailian_tts_input_yuan_per_mtoken": bailian_tts_input_yuan_per_mtoken(db),
         "bailian_tts_output_yuan_per_mtoken": bailian_tts_output_yuan_per_mtoken(db),
+        "tts_provider": tts_provider(db),
+        "doubao_api_key_configured": bool(doubao_api_key(db)),
+        "bailian_api_key_configured": bool(bailian_api_key(db)),
+        "bailian_workspace_id": bailian_workspace_id(db),
+        "bailian_region": bailian_region(db),
+        "bailian_tts_model": bailian_tts_model(db),
     }

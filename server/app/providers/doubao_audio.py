@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import os
 import uuid
 from typing import Any
 
@@ -53,7 +54,11 @@ class DoubaoAudioTtsProvider(TtsProvider):
         model: str | None = None,
         timeout: float | None = None,
     ) -> None:
-        self.api_key = (api_key if api_key is not None else settings.doubao_api_key).strip()
+        self.api_key = (
+            api_key
+            if api_key is not None
+            else (os.getenv("DOUBAO_API_KEY") or settings.doubao_api_key)
+        ).strip()
         self.base_url = (base_url or settings.doubao_audio_base_url).rstrip("/")
         self.model = model or settings.doubao_audio_model
         self.timeout = float(timeout or settings.doubao_timeout_seconds)

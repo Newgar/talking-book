@@ -86,6 +86,13 @@ class SettingsIn(BaseModel):
     bailian_tts_output_yuan_per_mtoken: float | None = Field(
         default=None, ge=0, le=100_000
     )
+    tts_provider: str | None = None
+    # None/缺省 = 不修改；"" = 清除；其它 = 覆盖
+    doubao_api_key: str | None = None
+    bailian_api_key: str | None = None
+    bailian_workspace_id: str | None = None
+    bailian_region: str | None = None
+    bailian_tts_model: str | None = None
 
 
 class TemplateIn(BaseModel):
@@ -553,6 +560,19 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             system_settings.set_bailian_tts_output_yuan_per_mtoken(
                 db, body.bailian_tts_output_yuan_per_mtoken
             )
+        if body.tts_provider is not None:
+            system_settings.set_tts_provider(db, body.tts_provider)
+        # 密钥区分「未提交」与「提交空串」：前者保留，后者清除。
+        if "doubao_api_key" in body.model_fields_set:
+            system_settings.set_doubao_api_key(db, body.doubao_api_key or "")
+        if "bailian_api_key" in body.model_fields_set:
+            system_settings.set_bailian_api_key(db, body.bailian_api_key or "")
+        if body.bailian_workspace_id is not None:
+            system_settings.set_bailian_workspace_id(db, body.bailian_workspace_id)
+        if body.bailian_region is not None:
+            system_settings.set_bailian_region(db, body.bailian_region)
+        if body.bailian_tts_model is not None:
+            system_settings.set_bailian_tts_model(db, body.bailian_tts_model)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"settings": system_settings.snapshot(db)}

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import uuid
 import wave
 from typing import Any
@@ -64,9 +65,13 @@ class BailianTtsProvider(TtsProvider):
         timeout: float | None = None,
     ) -> None:
         self.api_key = (
-            api_key if api_key is not None else settings.bailian_api_key
+            api_key
+            if api_key is not None
+            else (os.getenv("BAILIAN_API_KEY") or settings.bailian_api_key)
         ).strip()
-        self.model = model or settings.bailian_tts_model
+        self.model = model or (
+            os.getenv("BAILIAN_TTS_MODEL") or settings.bailian_tts_model
+        )
         self.timeout = float(timeout or settings.bailian_ws_timeout_seconds)
 
     def synthesize(

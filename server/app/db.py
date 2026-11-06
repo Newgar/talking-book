@@ -61,11 +61,15 @@ def ensure_storage() -> None:
 
 def init_db() -> None:
     from . import models  # noqa: F401  确保模型已注册
+    from .billing import system_settings
 
     ensure_storage()
     Base.metadata.create_all(bind=engine)
     migrate_sqlite()
     seed_defaults()
+    # 后台存在库里的语音出口与密钥，启动时同步到进程环境。
+    with SessionLocal() as db:
+        system_settings.apply_to_env(db)
 
 
 def _sqlite_columns(conn, table: str) -> set[str]:

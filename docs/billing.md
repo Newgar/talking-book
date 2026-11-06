@@ -63,8 +63,27 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 
 ## 语音出口
 
-`TTS_PROVIDER=mock|newapi|doubao|bailian`（未设置时按 `MOCK_PROVIDERS` 决定）。
-单个任务可用 `payload.provider` 覆盖，优先级：**payload > 环境变量 > mock 开关**。
+后台「系统设置 → 语音出口」可以直接切换并保存，**写入数据库后立即生效，不需要重启**：
+`mock | newapi | doubao | bailian`。环境变量 `TTS_PROVIDER` 仍可作为兜底默认值。
+
+单个任务可用 `payload.provider` 覆盖，优先级：
+
+**payload > 数据库 > 环境变量 > mock 开关**
+
+后台同时可以保存这些配置（同样写库并立即生效）：
+
+| 键 | 说明 |
+|---|---|
+| `doubao_api_key` | 豆包 API Key |
+| `bailian_api_key` | 百炼 API Key |
+| `bailian_workspace_id` | 业务空间 ID，可空 |
+| `bailian_region` | `beijing` / `singapore` |
+| `bailian_tts_model` | 默认 `qwen-audio-3.1-tts-flash` |
+
+读取设置时只返回 `doubao_api_key_configured` / `bailian_api_key_configured`，**不回显明文**；
+提交时留空表示不修改，提交空串（后台的「清除」按钮）才会删除。
+
+> 密钥以明文存入 `system_flags`，数据库文件需要按敏感数据保护。
 
 ### 豆包直连（Seed-Audio 1.0）
 

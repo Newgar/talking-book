@@ -98,6 +98,15 @@ export interface SystemSettings {
   voice_create_cost_yuan: number;
   bailian_tts_input_yuan_per_mtoken: number;
   bailian_tts_output_yuan_per_mtoken: number;
+  tts_provider: string;
+  doubao_api_key_configured: boolean;
+  bailian_api_key_configured: boolean;
+  bailian_workspace_id: string;
+  bailian_region: string;
+  bailian_tts_model: string;
+  /** 只写不读：留空表示不修改，提交空串表示清除 */
+  doubao_api_key?: string;
+  bailian_api_key?: string;
 }
 
 export type SystemSettingsInput = Partial<SystemSettings>;

@@ -10,6 +10,7 @@ import base64
 import binascii
 import hashlib
 import logging
+import os
 import threading
 import time
 from typing import Any, Callable
@@ -57,8 +58,8 @@ def _lock_for(key: str) -> threading.Lock:
 
 
 def _host(scheme: str) -> str:
-    region = (settings.bailian_region or "beijing").strip().lower()
-    workspace = (settings.bailian_workspace_id or "").strip()
+    region = (os.getenv("BAILIAN_REGION") or settings.bailian_region or "beijing").strip().lower()
+    workspace = (os.getenv("BAILIAN_WORKSPACE_ID") or settings.bailian_workspace_id or "").strip()
     if region == "singapore":
         if workspace:
             return f"{scheme}://{workspace}.ap-southeast-1.maas.aliyuncs.com"
@@ -77,7 +78,7 @@ def ws_url() -> str:
 
 
 def headers() -> dict[str, str]:
-    key = (settings.bailian_api_key or "").strip()
+    key = (os.getenv("BAILIAN_API_KEY") or settings.bailian_api_key or "").strip()
     return {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
@@ -86,7 +87,9 @@ def headers() -> dict[str, str]:
 
 def current_model() -> str:
     """当前用于合成和音色注册的百炼模型。"""
-    model = (settings.bailian_tts_model or "").strip()
+    model = (
+        os.getenv("BAILIAN_TTS_MODEL") or settings.bailian_tts_model or ""
+    ).strip()
     return model or DEFAULT_TARGET_MODEL
 
 
