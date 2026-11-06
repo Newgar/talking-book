@@ -150,6 +150,40 @@ def test_valid_token_reuses_session_without_network(monkeypatch, tmp_path) -> No
     assert fake.registrations == []
 
 
+def test_background_loop_refreshes_token_without_restart(monkeypatch, tmp_path) -> None:
+    """进程常驻时 token 到期，后台任务要自己换，不能等用户重启。"""
+    _patch_device(monkeypatch, DEVICE_A)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _write_session_file(data_dir, _jwt(3600))  # 启动时有效，因此启动不联网
+
+    fake = FakeCloud(token="tok-background")
+    app = create_app(
+        data_dir=data_dir,
+        token="local-test-token",
+        cloud_base_url="http://cloud.test/api/v1",
+        session_refresh_seconds=0.05,
+    )
+    app.state.cloud_client_factory = lambda: fake
+
+    with TestClient(app):
+        assert fake.registrations == []
+
+        # 模拟"运行中 token 到期"
+        monkeypatch.setattr(bootstrap, "token_is_stale", lambda _token: True)
+
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            token = json.loads((data_dir / "session.json").read_text("utf-8"))["token"]
+            if token == "tok-background":
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("后台任务没有刷新到期 token")
+
+    assert [item[0] for item in fake.registrations] == [DEVICE_A]
+
+
 def test_device_change_triggers_register(monkeypatch, tmp_path) -> None:
     _patch_device(monkeypatch, DEVICE_A)
     bootstrap.ensure_device_session(

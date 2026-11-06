@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -29,7 +30,7 @@ from .routers import (
     tasks,
     templates,
 )
-from .services.bootstrap import ensure_device_session
+from .services import bootstrap
 from .services.jobs import JobManager
 from .services.library import CharacterLibrary
 from .services.store import LibraryStore, SettingsStore, load_or_create_token
@@ -39,6 +40,37 @@ logger = logging.getLogger(__name__)
 WIN_PY = Path(__file__).resolve().parents[1]
 PROGRAM_ROOT = WIN_PY.parent
 DEFAULT_PORT = 8765
+
+#: 后台检查云端凭证的间隔；到期才联网，有效期内不发请求。
+SESSION_REFRESH_INTERVAL_SECONDS = 1800.0
+
+
+def _refresh_session_if_stale(application: FastAPI) -> None:
+    data_dir = application.state.data_dir
+    if not bootstrap.session_needs_refresh(data_dir):
+        return
+    cloud_base = application.state.settings.get()["cloud_base_url"]
+    result = bootstrap.ensure_device_session(
+        data_dir,
+        cloud_base,
+        client_factory=getattr(application.state, "cloud_client_factory", None),
+        # force：跳过进程内的失败缓存，否则一次网络抖动会让后台永远不再重试。
+        force=True,
+    )
+    if result.get("ok"):
+        logger.info("后台已刷新云端凭证")
+    else:
+        logger.warning("后台刷新云端凭证失败：%s", result.get("error"))
+
+
+async def _session_refresh_loop(application: FastAPI, interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(_refresh_session_if_stale, application)
+        except Exception:  # noqa: BLE001 - 后台任务不能因此退出
+            logger.warning("后台刷新云端凭证异常", exc_info=True)
+
 
 
 def default_data_dir() -> Path:
@@ -92,6 +124,7 @@ def create_app(
     token: str | None = None,
     template_root: str | Path | None = None,
     cloud_base_url: str | None = None,
+    session_refresh_seconds: float | None = None,
 ) -> FastAPI:
     data_path = Path(data_dir).resolve() if data_dir is not None else default_data_dir()
     templates_path = (
@@ -108,7 +141,7 @@ def create_app(
         # 本地项目、导出等离线功能不受影响。
         try:
             cloud_base = app.state.settings.get()["cloud_base_url"]
-            result = ensure_device_session(
+            result = bootstrap.ensure_device_session(
                 data_path,
                 cloud_base,
                 client_factory=getattr(app.state, "cloud_client_factory", None),
@@ -117,7 +150,27 @@ def create_app(
                 logger.warning("自动开户未完成：%s", result.get("error"))
         except Exception as exc:  # noqa: BLE001 - 启动阶段不能因账号失败而崩溃
             logger.warning("自动开户异常：%s", exc)
-        yield
+
+        # 常驻进程里 token 会到期：定时检查，过期才联网换新。
+        interval = (
+            SESSION_REFRESH_INTERVAL_SECONDS
+            if session_refresh_seconds is None
+            else float(session_refresh_seconds)
+        )
+        refresher = (
+            asyncio.create_task(_session_refresh_loop(app, interval), name="session-refresh")
+            if interval > 0
+            else None
+        )
+        try:
+            yield
+        finally:
+            if refresher is not None:
+                refresher.cancel()
+                try:
+                    await refresher
+                except asyncio.CancelledError:
+                    pass
 
     application = FastAPI(
         title="点读书本地服务",

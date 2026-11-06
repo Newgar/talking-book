@@ -49,6 +49,12 @@ def token_is_stale(token: str) -> bool:
     return expires_at <= time.time() + TOKEN_REFRESH_SKEW_SECONDS
 
 
+def session_needs_refresh(data_dir: str | Path) -> bool:
+    """本机是否需要换 token：没 token，或 token 已过期/即将过期。"""
+    token = read_session(Path(data_dir)).get("token")
+    return not token or token_is_stale(str(token))
+
+
 
 def reset_failure_cache() -> None:
     """清空开户失败缓存（测试或网络恢复后主动重试用）。"""
