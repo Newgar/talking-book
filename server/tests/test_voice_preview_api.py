@@ -17,6 +17,21 @@ from app.providers.mock import silent_wav
 
 PREVIEW = voice_preview.PREVIEW_TEXT
 
+CHARACTER = {
+    "name_cn": "佩奇",
+    "species_type": "humanoid_animal",
+    "species_name": "猪",
+    "gender": "female",
+    "age_group": "child",
+    "personality": "爱笑、喜欢跳泥坑",
+    "appearance": "穿红色连衣裙",
+    "voice_style": None,
+}
+
+
+def _payload(**overrides):
+    return {"character": {**CHARACTER, **overrides}}
+
 
 def _patch_design(monkeypatch) -> None:
     wav = silent_wav(2.0, 24000)
@@ -81,7 +96,7 @@ def test_preview_design_charges_voice_and_text(client, monkeypatch) -> None:
     response = client.post(
         "/api/v1/voices/preview",
         headers=auth,
-        json={"name_cn": "佩奇", "traits": "爱笑、喜欢跳泥坑"},
+        json=_payload(),
     )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -112,8 +127,7 @@ def test_preview_clone_charges_voice_and_seconds(client, monkeypatch) -> None:
         "/api/v1/voices/preview",
         headers=auth,
         json={
-            "name_cn": "佩奇",
-            "traits": "爱笑",
+            **_payload(),
             "ref_audio_b64": sample,
         },
     )
@@ -139,7 +153,7 @@ def test_reroll_charges_only_synthesis(client, monkeypatch) -> None:
     created = client.post(
         "/api/v1/voices/preview",
         headers=auth,
-        json={"name_cn": "佩奇", "traits": "爱笑"},
+        json=_payload(),
     )
     assert created.status_code == 200, created.text
     key = created.json()["voice_key"]
@@ -160,7 +174,7 @@ def test_reroll_charges_only_synthesis(client, monkeypatch) -> None:
 
 def test_preview_requires_login(client) -> None:
     response = client.post(
-        "/api/v1/voices/preview", json={"name_cn": "佩奇", "traits": "爱笑"}
+        "/api/v1/voices/preview", json=_payload()
     )
     assert response.status_code == 401
 
@@ -170,7 +184,7 @@ def test_preview_rejects_empty_name(client) -> None:
     response = client.post(
         "/api/v1/voices/preview",
         headers=auth,
-        json={"name_cn": "", "traits": "爱笑"},
+        json=_payload(name_cn=""),
     )
     assert response.status_code == 422
 
@@ -181,7 +195,7 @@ def test_reroll_rejects_other_users_voice(client, monkeypatch) -> None:
     created = client.post(
         "/api/v1/voices/preview",
         headers=auth,
-        json={"name_cn": "佩奇", "traits": "爱笑"},
+        json=_payload(),
     )
     key = created.json()["voice_key"]
 

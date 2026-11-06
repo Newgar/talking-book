@@ -72,11 +72,20 @@ class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class CharacterIn(ApiModel):
-    id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
+class CharacterProfileIn(ApiModel):
     name_cn: str = Field(min_length=1, max_length=100)
+    species_type: str = Field(default="other", max_length=20)
+    species_name: str = Field(default="", max_length=100)
+    gender: str = Field(default="unspecified", max_length=20)
+    age_group: str = Field(default="unspecified", max_length=20)
+    personality: str = Field(default="", max_length=2000)
+    appearance: str = Field(default="", max_length=2000)
+    voice_style: str | None = Field(default=None, max_length=500)
+
+
+class CharacterIn(CharacterProfileIn):
+    id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
     name_en: str = Field(default="", max_length=100)
-    traits: str = Field(default="", max_length=2000)
     origin_type: str | None = Field(default=None, max_length=20)
     art_style: str | None = Field(default=None, max_length=64)
     voice_preset: str | None = Field(default=None, max_length=100)
@@ -89,34 +98,38 @@ class CharacterIn(ApiModel):
     draft_image: str | None = Field(default=None, max_length=260)
 
 
+class CharacterUpdate(ApiModel):
+    name_cn: str | None = Field(default=None, min_length=1, max_length=100)
+    name_en: str | None = Field(default=None, max_length=100)
+    species_type: str | None = Field(default=None, max_length=20)
+    species_name: str | None = Field(default=None, max_length=100)
+    gender: str | None = Field(default=None, max_length=20)
+    age_group: str | None = Field(default=None, max_length=20)
+    personality: str | None = Field(default=None, max_length=2000)
+    appearance: str | None = Field(default=None, max_length=2000)
+    voice_style: str | None = Field(default=None, max_length=500)
+    art_style: str | None = Field(default=None, max_length=64)
+    voice_id: str | None = Field(default=None, max_length=100)
+    voice_preset: str | None = Field(default=None, max_length=100)
+    ref_images: list[str] | None = Field(default=None, max_length=30)
+    draft_image: str | None = Field(default=None, max_length=260)
+
+
+class CharacterPreviewIn(CharacterProfileIn):
+    origin_type: str = Field(default="original", max_length=20)
+    art_style: str | None = Field(default=None, max_length=64)
+    ref_image_path: str | None = Field(default=None, max_length=500)
+    ref_image: str | None = Field(default=None, max_length=2_000_000)
+
+
 class VoicePreviewIn(ApiModel):
-    name_cn: str = Field(min_length=1, max_length=100)
-    traits: str = Field(default="", max_length=2000)
+    character: CharacterProfileIn
     ref_audio_b64: str | None = Field(default=None, max_length=30_000_000)
 
 
 class VoiceRerollIn(ApiModel):
     voice_key: str = Field(min_length=1, max_length=100)
     seed: int | None = Field(default=None, ge=0, le=65535)
-
-
-class CharacterUpdate(ApiModel):
-    name_cn: str | None = Field(default=None, min_length=1, max_length=100)
-    name_en: str | None = Field(default=None, max_length=100)
-    traits: str | None = Field(default=None, max_length=2000)
-    art_style: str | None = Field(default=None, max_length=64)
-    voice_preset: str | None = Field(default=None, max_length=100)
-    ref_images: list[str] | None = Field(default=None, max_length=30)
-    draft_image: str | None = Field(default=None, max_length=260)
-
-
-class CharacterPreviewIn(ApiModel):
-    name_cn: str = Field(default="", max_length=100)
-    traits: str = Field(default="", max_length=2000)
-    origin_type: str = Field(default="original", max_length=20)
-    art_style: str | None = Field(default=None, max_length=64)
-    ref_image_path: str | None = Field(default=None, max_length=500)
-    ref_image: str | None = Field(default=None, max_length=2_000_000)
 
 
 class ProjectCreate(ApiModel):

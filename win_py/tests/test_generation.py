@@ -426,6 +426,14 @@ def test_voice_preset_crud_and_legacy_file(client, local_app) -> None:
             "name_cn": "猪爸爸",
             "name_en": "Daddy Pig",
             "voice_preset": "male_low",
+            "species_type": "humanoid_animal",
+            "species_name": "猪",
+            "gender": "male",
+            "age_group": "middle_aged",
+            "personality": "温和、爱讲笑话",
+            "appearance": "穿蓝色衬衫",
+            "origin_type": "original",
+            "art_style": "3d",
         },
     )
     assert response.status_code == 201, response.text

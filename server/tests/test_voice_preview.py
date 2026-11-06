@@ -14,6 +14,17 @@ from app.providers.mock import silent_wav
 
 PREVIEW = voice_preview.PREVIEW_TEXT
 
+CHARACTER = {
+    "name_cn": "佩奇",
+    "species_type": "humanoid_animal",
+    "species_name": "猪",
+    "gender": "female",
+    "age_group": "child",
+    "personality": "爱笑、喜欢跳泥坑",
+    "appearance": "穿红色连衣裙",
+    "voice_style": None,
+}
+
 
 def _scripted_post(create: tuple[int, dict], queries: list[tuple[int, dict]] | None = None):
     calls: list[dict] = []
@@ -93,17 +104,17 @@ class _BoomChat:
 
 
 def test_build_voice_prompt_truncates_to_500(client) -> None:
-    prompt = voice_preview.build_voice_prompt(_Chat("声" * 800), "佩奇", "爱笑")
+    prompt = voice_preview.build_voice_prompt(_Chat("声" * 800), CHARACTER)
     assert len(prompt) == 500
 
 
 def test_build_voice_prompt_falls_back(client) -> None:
     assert (
-        voice_preview.build_voice_prompt(_BoomChat(), "佩奇", "爱笑")
+        voice_preview.build_voice_prompt(_BoomChat(), CHARACTER)
         == voice_preview.FALLBACK_PROMPT
     )
     assert (
-        voice_preview.build_voice_prompt(_Chat("   "), "佩奇", "爱笑")
+        voice_preview.build_voice_prompt(_Chat("   "), CHARACTER)
         == voice_preview.FALLBACK_PROMPT
     )
 

@@ -6,7 +6,19 @@ import json
 def test_character_crud_and_voice(client, local_app) -> None:
     response = client.post(
         "/characters",
-        json={"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
+        json={
+            "id": "peppa",
+            "name_cn": "佩奇",
+            "name_en": "Peppa",
+            "species_type": "humanoid_animal",
+            "species_name": "猪",
+            "gender": "female",
+            "age_group": "child",
+            "personality": "爱笑、喜欢跳泥坑",
+            "appearance": "穿红色连衣裙",
+            "origin_type": "original",
+            "art_style": "3d",
+        },
     )
     assert response.status_code == 201, response.text
     assert response.json()["id"] == "peppa"

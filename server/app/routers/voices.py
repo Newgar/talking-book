@@ -10,12 +10,13 @@ import math
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import voice_preview
 from ..billing import credits, system_settings
+from ..character_profile import AGE_GROUPS, GENDERS, SPECIES_TYPES
 from ..config import settings
 from ..db import get_db, get_price
 from ..models import BailianVoice, User
@@ -35,9 +36,31 @@ class RebuildIn(BaseModel):
     sample: str | None = None
 
 
-class PreviewIn(BaseModel):
+class CharacterProfileIn(BaseModel):
     name_cn: str = Field(min_length=1, max_length=100)
-    traits: str = Field(default="", max_length=2000)
+    species_type: str = Field(max_length=20)
+    species_name: str = Field(default="", max_length=100)
+    gender: str = Field(max_length=20)
+    age_group: str = Field(max_length=20)
+    personality: str = Field(min_length=1, max_length=2000)
+    appearance: str = Field(min_length=1, max_length=2000)
+    voice_style: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _check(self) -> "CharacterProfileIn":
+        if self.species_type not in SPECIES_TYPES:
+            raise ValueError("角色类型不合法")
+        if self.gender not in GENDERS:
+            raise ValueError("性别不合法")
+        if self.age_group not in AGE_GROUPS:
+            raise ValueError("年龄段不合法")
+        if self.species_type != "human" and not self.species_name.strip():
+            raise ValueError("非人类角色需要填写具体物种")
+        return self
+
+
+class PreviewIn(BaseModel):
+    character: CharacterProfileIn
     ref_audio_b64: str | None = None
 
 
@@ -344,8 +367,7 @@ def preview_voice(
         outcome = voice_preview.generate(
             db,
             user.id,
-            body.name_cn.strip(),
-            body.traits.strip(),
+            body.character.model_dump(),
             ref_audio,
             chat=_chat_for(db, user),
         )

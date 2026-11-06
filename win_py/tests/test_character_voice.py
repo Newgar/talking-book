@@ -9,6 +9,17 @@ from app.services import generation, voice_sync
 AUDIO = b"RIFF-test-voice"
 PREVIEW_B64 = base64.b64encode(AUDIO).decode()
 
+PROFILE = {
+    "name_cn": "佩奇",
+    "species_type": "humanoid_animal",
+    "species_name": "猪",
+    "gender": "female",
+    "age_group": "child",
+    "personality": "爱笑、喜欢跳泥坑",
+    "appearance": "穿红色连衣裙",
+    "voice_style": None,
+}
+
 
 class FakeCloud:
     def __init__(self) -> None:
@@ -56,7 +67,7 @@ def test_preview_voice_saves_draft(client, local_app) -> None:
 
     response = client.post(
         "/characters/voice/preview",
-        json={"name_cn": "佩奇", "traits": "爱笑、喜欢跳泥坑"},
+        json={"character": PROFILE},
     )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -66,9 +77,7 @@ def test_preview_voice_saves_draft(client, local_app) -> None:
     draft = local_app.state.data_dir / body["audio_path"]
     assert draft.is_file()
     assert draft.read_bytes() == AUDIO
-    assert fake.preview_payloads == [
-        {"name_cn": "佩奇", "traits": "爱笑、喜欢跳泥坑"}
-    ]
+    assert fake.preview_payloads == [{"character": PROFILE}]
 
 
 def test_preview_voice_passes_reference_audio(client, local_app) -> None:
@@ -77,11 +86,7 @@ def test_preview_voice_passes_reference_audio(client, local_app) -> None:
 
     response = client.post(
         "/characters/voice/preview",
-        json={
-            "name_cn": "佩奇",
-            "traits": "爱笑",
-            "ref_audio_b64": encoded,
-        },
+        json={"character": PROFILE, "ref_audio_b64": encoded},
     )
     assert response.status_code == 200, response.text
     assert fake.preview_payloads[0]["ref_audio_b64"] == encoded
@@ -102,7 +107,7 @@ def test_create_character_saves_voice_and_preview(client, local_app) -> None:
     fake = use_fake(local_app)
     preview = client.post(
         "/characters/voice/preview",
-        json={"name_cn": "佩奇", "traits": "爱笑"},
+        json={"character": PROFILE},
     )
     draft = preview.json()
 
@@ -110,8 +115,7 @@ def test_create_character_saves_voice_and_preview(client, local_app) -> None:
         "/characters",
         json={
             "id": "peppa-voice",
-            "name_cn": "佩奇",
-            "traits": "爱笑",
+            **PROFILE,
             "origin_type": "original",
             "art_style": "3d",
             "voice_id": draft["voice_key"],
@@ -144,8 +148,7 @@ def test_create_character_rejects_bad_voice_key(client, local_app) -> None:
         "/characters",
         json={
             "id": "bad-voice",
-            "name_cn": "佩奇",
-            "traits": "爱笑",
+            **PROFILE,
             "origin_type": "original",
             "art_style": "3d",
             "voice_id": "not-a-voice",
@@ -158,9 +161,8 @@ def test_create_character_rejects_bad_voice_key(client, local_app) -> None:
 def test_voice_for_prefers_voice_id(local_app) -> None:
     library = local_app.state.characters
     library.create(
-        name_cn="佩奇",
+        **PROFILE,
         character_id="voice-priority",
-        traits="爱笑",
         origin_type="original",
         art_style="3d",
         voice_id="bv_9",
@@ -176,17 +178,15 @@ def test_voice_for_prefers_voice_id(local_app) -> None:
 def test_collect_voice_keys_filters_and_dedupes(local_app) -> None:
     library = local_app.state.characters
     library.create(
-        name_cn="佩奇",
+        **PROFILE,
         character_id="a",
-        traits="爱笑",
         origin_type="original",
         art_style="3d",
         voice_id="bv_1",
     )
     library.create(
-        name_cn="乔治",
+        **{**PROFILE, "name_cn": "乔治"},
         character_id="b",
-        traits="爱哭",
         origin_type="original",
         art_style="3d",
     )
@@ -198,9 +198,8 @@ def test_sync_posts_current_voice_keys(local_app) -> None:
     fake = use_fake(local_app)
     library = local_app.state.characters
     library.create(
-        name_cn="佩奇",
+        **PROFILE,
         character_id="sync-a",
-        traits="爱笑",
         origin_type="original",
         art_style="3d",
         voice_id="bv_3",

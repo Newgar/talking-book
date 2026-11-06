@@ -41,6 +41,22 @@ _FALLBACK_ANIMALS = [
 ]
 
 
+from ..character_profile import normalize_profile
+
+DEFAULT_CHARACTER = {
+    "id": "peppa",
+    "name_cn": "佩奇",
+    "name_en": "Peppa",
+    "species_type": "humanoid_animal",
+    "species_name": "猪",
+    "gender": "female",
+    "age_group": "child",
+    "personality": "爱笑、喜欢跳泥坑",
+    "appearance": "穿红色连衣裙",
+    "voice_style": None,
+}
+
+
 def _clean_json(text: str) -> str:
     stripped = text.strip()
     if stripped.startswith("```"):
@@ -66,9 +82,16 @@ def normalize_characters(characters) -> list[dict]:
         name_cn = str(item.get("name_cn") or raw_id)[:100]
         name_en = str(item.get("name_en") or raw_id.title())[:100]
         seen.add(raw_id)
-        result.append({"id": raw_id, "name_cn": name_cn, "name_en": name_en})
+        result.append(
+            {
+                "id": raw_id,
+                "name_cn": name_cn,
+                "name_en": name_en,
+                **normalize_profile(item),
+            }
+        )
     if not result:
-        result = [{"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"}]
+        result = [dict(DEFAULT_CHARACTER)]
     return result[:10]
 
 

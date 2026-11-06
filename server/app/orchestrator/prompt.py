@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..character_profile import character_digest
+
 CONSTRAINTS = (
     "画面要求：纯白色背景，画面中不要出现任何文字、字母、数字或水印；"
     "主体完整入镜、居中构图；儿童绘本插画风格，线条干净、色彩明亮；"
@@ -33,7 +35,11 @@ def rebuild_prompt(page: dict, style: dict | None = None, character: dict | None
     if character:
         name = _as_text(character.get("name_cn")) or _as_text(character.get("id"))
         if name:
-            parts.append(f"角色{name}的外形、发型和服装必须与参考图保持一致")
+            digest = character_digest(character)
+            if digest:
+                parts.append(f"角色{name}（{digest}）的外形、发型和服装必须保持前后一致")
+            else:
+                parts.append(f"角色{name}的外形、发型和服装必须与参考图保持一致")
     if style:
         style_name = _as_text(style.get("name")) or _as_text(style.get("style_id"))
         if style_name:

@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from .character_profile import describe_for_voice, normalize_profile
 from .models import utcnow
 from .providers import bailian_voices
 from .providers.base import ProviderError
@@ -16,9 +17,10 @@ from .providers.bailian_tts import wav_duration
 PREVIEW_TEXT = "你好，很高兴认识你。希望我的声音，能陪你读完这个温暖的故事。"
 
 SYSTEM_PROMPT = (
-    "你是儿童绘本的角色音色设计师。根据角色名字与性格特点，输出一段中文音色描述，"
+    "你是儿童绘本的角色音色设计师。根据角色资料输出一段中文音色描述，"
     "覆盖性别、年龄、音调、语速、情感、特点、用途，不超过 120 字；"
     "只输出描述本身，不要解释，不要模仿具体人物。"
+    "若资料里有「音色补充」，必须优先遵循。"
 )
 
 FALLBACK_PROMPT = "温柔自然的儿童绘本角色声音，吐字清晰，语速适中，语气亲切。"
@@ -27,9 +29,9 @@ MAX_PROMPT_CHARS = 500
 MAX_SEED = 65535
 
 
-def build_voice_prompt(chat: Any, name_cn: str, traits: str) -> str:
-    """让文本模型把名字与特点总结成音色描述；失败时用固定兜底。"""
-    user = f"名字：{name_cn}\n性格/特点：{traits}"
+def build_voice_prompt(chat: Any, character: dict[str, Any]) -> str:
+    """让文本模型把角色资料总结成音色描述；失败时用固定兜底。"""
+    user = describe_for_voice(character)
     try:
         text = chat.complete(
             [
@@ -52,8 +54,7 @@ def tts_provider() -> Any:
 def generate(
     db: Session,
     user_id: int,
-    name_cn: str,
-    traits: str,
+    character: dict[str, Any],
     ref_audio: bytes | None = None,
     chat: Any = None,
 ) -> dict[str, Any]:
@@ -62,6 +63,7 @@ def generate(
     - 有参考音频：复刻后合成标准试音文本。
     - 无参考音频：文本模型生成描述，声音设计一次返回试音。
     """
+    profile = normalize_profile(character)
     if ref_audio:
         row, created = bailian_voices.ensure_voice(db, user_id, ref_audio)
         if not row.voice_id:
@@ -85,7 +87,7 @@ def generate(
         }
 
     prompt = (
-        build_voice_prompt(chat, name_cn, traits)
+        build_voice_prompt(chat, character)
         if chat is not None
         else FALLBACK_PROMPT
     )
@@ -101,7 +103,7 @@ def generate(
         "input_tokens": 0,
         "output_tokens": 0,
         "chat_prompt_tokens": max(
-            1, (len(SYSTEM_PROMPT) + len(name_cn) + len(traits)) // 2
+            1, (len(SYSTEM_PROMPT) + len(describe_for_voice(character))) // 2
         ),
         "chat_completion_tokens": max(1, len(prompt) // 2),
     }

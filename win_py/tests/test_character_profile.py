@@ -7,6 +7,19 @@ import json
 
 from app.errors import CloudError
 
+PROFILE = {
+    "species_type": "humanoid_animal",
+    "species_name": "猪",
+    "gender": "female",
+    "age_group": "child",
+    "personality": "活泼、爱跳",
+    "appearance": "穿红色连衣裙",
+}
+
+
+def profile(**overrides):
+    return {**PROFILE, **overrides}
+
 
 class FakeCloud:
     def __init__(
@@ -73,7 +86,7 @@ def test_original_requires_art_style(client) -> None:
         json={
             "id": "rabbit",
             "name_cn": "小兔",
-            "traits": "活泼、爱跳",
+            **profile(species_name="兔", appearance="白色绒毛", personality="活泼、爱跳"),
             "origin_type": "original",
         },
     )
@@ -87,12 +100,42 @@ def test_existing_requires_reference_image(client) -> None:
         json={
             "id": "peppa-copy",
             "name_cn": "佩奇",
-            "traits": "爱笑",
+            **profile(),
             "origin_type": "existing",
         },
     )
     assert response.status_code == 400, response.text
     assert "参考图" in response.json()["detail"]
+
+
+def test_non_human_requires_species_name(client) -> None:
+    response = client.post(
+        "/characters",
+        json={
+            "id": "unknown-animal",
+            "name_cn": "小动物",
+            **profile(species_name=""),
+            "origin_type": "original",
+            "art_style": "3d",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "物种" in response.json()["detail"]
+
+
+def test_personality_and_appearance_required(client) -> None:
+    for field in ("personality", "appearance"):
+        response = client.post(
+            "/characters",
+            json={
+                "id": f"missing-{field}",
+                "name_cn": "佩奇",
+                **profile(**{field: ""}),
+                "origin_type": "original",
+                "art_style": "3d",
+            },
+        )
+        assert response.status_code == 400, response.text
 
 
 def test_preview_success_writes_draft(client, local_app) -> None:
@@ -106,7 +149,7 @@ def test_preview_success_writes_draft(client, local_app) -> None:
         "/characters/preview",
         json={
             "name_cn": "佩奇",
-            "traits": "穿红裙子、爱跳泥坑",
+            **profile(personality="爱笑", appearance="穿红裙子、爱跳泥坑"),
             "origin_type": "existing",
             "ref_image_path": ref_path,
         },
@@ -123,6 +166,7 @@ def test_preview_success_writes_draft(client, local_app) -> None:
     page = payload["pages"][0]
     assert page["number"] == 1
     assert "character design sheet, full body, white background, no text" in page["image_prompt"]
+    assert "人形动物·猪" in page["image_prompt"]
     assert "爱跳泥坑" in page["image_prompt"]
     assert page["ref_image_b64"] == base64.b64encode(b"\x89PNG-ref").decode("ascii")
 
@@ -136,7 +180,7 @@ def test_preview_cloud_failure_is_chinese(client, local_app) -> None:
         "/characters/preview",
         json={
             "name_cn": "乔治",
-            "traits": "喜欢恐龙",
+            **profile(gender="male", personality="喜欢恐龙", appearance="绿色皮肤"),
             "origin_type": "original",
             "art_style": "modern",
         },
@@ -153,7 +197,7 @@ def test_create_with_draft_avatar(client, local_app) -> None:
         json={
             "id": "daddy",
             "name_cn": "猪爸爸",
-            "traits": "温和、爱讲笑话",
+            **profile(gender="male", age_group="middle_aged", personality="温和、爱讲笑话", appearance="穿蓝色衬衫"),
             "origin_type": "original",
             "art_style": "flat",
             "draft_image": draft,
@@ -162,7 +206,9 @@ def test_create_with_draft_avatar(client, local_app) -> None:
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["avatar"] == "avatar.png"
-    assert body["traits"] == "温和、爱讲笑话"
+    assert body["personality"] == "温和、爱讲笑话"
+    assert body["appearance"] == "穿蓝色衬衫"
+    assert body["species_name"] == "猪"
     assert body["origin_type"] == "original"
     assert body["art_style"] == "flat"
 
@@ -170,6 +216,8 @@ def test_create_with_draft_avatar(client, local_app) -> None:
     assert (character_dir / "avatar.png").read_bytes() == b"\x89PNG-avatar"
     stored = json.loads((character_dir / "character.json").read_text(encoding="utf-8"))
     assert stored["avatar"] == "avatar.png"
+    assert stored["personality"] == "温和、爱讲笑话"
+    assert "traits" not in stored
     # 草稿保留，不因保存角色而删除。
     assert (local_app.state.data_dir / draft).is_file()
 
@@ -181,7 +229,7 @@ def test_update_replaces_avatar_and_keeps_old(client, local_app) -> None:
         json={
             "id": "mummy",
             "name_cn": "猪妈妈",
-            "traits": "温柔、能干",
+            **profile(personality="温柔、能干"),
             "origin_type": "original",
             "art_style": "3d",
             "draft_image": first,
@@ -223,7 +271,7 @@ def test_draft_path_traversal_rejected(client, local_app) -> None:
         json={
             "id": "escape",
             "name_cn": "越界",
-            "traits": "测试",
+            **profile(),
             "origin_type": "original",
             "art_style": "3d",
             "draft_image": "../../escape.png",
@@ -237,7 +285,7 @@ def test_draft_path_traversal_rejected(client, local_app) -> None:
         "/characters/preview",
         json={
             "name_cn": "越界",
-            "traits": "测试",
+            **profile(),
             "origin_type": "existing",
             "ref_image_path": "../escape.png",
         },

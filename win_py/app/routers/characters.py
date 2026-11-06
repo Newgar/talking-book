@@ -62,7 +62,13 @@ def create_character(payload: models.CharacterIn, request: Request) -> dict[str,
         name_en=payload.name_en,
         character_id=payload.id,
         voice_preset=payload.voice_preset,
-        traits=payload.traits,
+        species_type=payload.species_type,
+        species_name=payload.species_name,
+        gender=payload.gender,
+        age_group=payload.age_group,
+        personality=payload.personality,
+        appearance=payload.appearance,
+        voice_style=payload.voice_style,
         origin_type=payload.origin_type,
         art_style=payload.art_style,
         avatar=payload.avatar,
@@ -83,7 +89,13 @@ def preview_character(payload: models.CharacterPreviewIn, request: Request) -> d
     try:
         return _library(request).preview(
             name_cn=payload.name_cn,
-            traits=payload.traits,
+            species_type=payload.species_type,
+            species_name=payload.species_name,
+            gender=payload.gender,
+            age_group=payload.age_group,
+            personality=payload.personality,
+            appearance=payload.appearance,
+            voice_style=payload.voice_style,
             origin_type=payload.origin_type,
             art_style=payload.art_style,
             ref_image=payload.ref_image_path or payload.ref_image,
@@ -167,8 +179,7 @@ def preview_voice(payload: models.VoicePreviewIn, request: Request) -> dict[str,
     client = _cloud_client(request)
     try:
         body: dict[str, Any] = {
-            "name_cn": payload.name_cn,
-            "traits": payload.traits,
+            "character": payload.character.model_dump(),
         }
         if payload.ref_audio_b64:
             body["ref_audio_b64"] = payload.ref_audio_b64

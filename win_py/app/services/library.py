@@ -25,6 +25,14 @@ from ..errors import (
     PathSecurityError,
     ValidationError,
 )
+from .character_profile import (
+    AGE_GROUPS,
+    GENDERS,
+    SPECIES_TYPES,
+    image_phrases,
+    normalize_profile,
+    validate_profile,
+)
 from .store import (
     WINDOWS_BAD_CHARS,
     atomic_write_bytes,
@@ -46,7 +54,9 @@ PREVIEW_PROMPT_SUFFIX = "character design sheet, full body, white background, no
 def _normalize_character(data: dict[str, Any]) -> dict[str, Any]:
     """兼容旧 character.json：缺失的新字段按默认值补齐。"""
     data.setdefault("name_en", "")
-    data.setdefault("traits", "")
+    if not data.get("personality") and isinstance(data.get("traits"), str):
+        data["personality"] = data["traits"]
+    data.pop("traits", None)
     origin = data.get("origin_type")
     data["origin_type"] = origin if origin in ORIGIN_TYPES else "original"
     data.setdefault("art_style", None)
@@ -55,6 +65,7 @@ def _normalize_character(data: dict[str, Any]) -> dict[str, Any]:
     data.setdefault("voice_prompt", None)
     data.setdefault("voice_preview", None)
     data.setdefault("voice_seed", None)
+    data.update(normalize_profile(data))
     avatar = data.get("avatar")
     data["avatar"] = avatar if isinstance(avatar, str) else ""
     refs = data.get("ref_images")
@@ -189,17 +200,31 @@ class CharacterLibrary:
         self,
         *,
         name_cn: str,
-        traits: str,
+        species_type: str,
+        species_name: str,
+        gender: str,
+        age_group: str,
+        personality: str,
+        appearance: str,
+        voice_style: str | None,
         origin_type: str | None,
         art_style: str | None,
         ref_images: list[str] | None,
         draft_image: str | None,
-    ) -> tuple[str, str, str | None]:
-        """校验新资料字段；返回 (traits, origin_type, art_style)。"""
-        if not _text(name_cn):
-            raise ValidationError("角色中文名不能为空")
-        if not _text(traits):
-            raise ValidationError("角色性格/特点不能为空")
+    ) -> tuple[dict[str, Any], str, str | None]:
+        """校验资料与来源；返回 (规范化资料, origin_type, art_style)。"""
+        profile = validate_profile(
+            {
+                "name_cn": name_cn,
+                "species_type": species_type,
+                "species_name": species_name,
+                "gender": gender,
+                "age_group": age_group,
+                "personality": personality,
+                "appearance": appearance,
+                "voice_style": voice_style,
+            }
+        )
         if origin_type not in ORIGIN_TYPES:
             raise ValidationError("角色来源只能是 original（原创）或 existing（已有）")
         style = _text(art_style) or None
@@ -207,7 +232,7 @@ class CharacterLibrary:
             raise ValidationError("原创角色必须选择画风（art_style）")
         if origin_type == "existing" and not (ref_images or _text(draft_image)):
             raise ValidationError("已有角色至少需要上传一张参考图")
-        return _text(traits), origin_type, style
+        return profile, origin_type, style
 
     def create(
         self,
@@ -215,7 +240,13 @@ class CharacterLibrary:
         name_en: str = "",
         character_id: str | None = None,
         voice_preset: str | None = None,
-        traits: str = "",
+        personality: str = "",
+        appearance: str = "",
+        species_type: str = "other",
+        species_name: str = "",
+        gender: str = "unspecified",
+        age_group: str = "unspecified",
+        voice_style: str | None = None,
         origin_type: str | None = None,
         art_style: str | None = None,
         avatar: str = "",
@@ -229,19 +260,27 @@ class CharacterLibrary:
         # 旧版请求只带 name_cn/name_en（历史桌面端和旧测试），按旧格式放行。
         legacy = (
             origin_type is None
-            and not _text(traits)
+            and not _text(personality)
+            and not _text(appearance)
+            and not _text(species_name)
             and art_style is None
             and not ref_images
             and draft_image is None
         )
         if legacy:
             origin_type = "original"
-            traits = ""
             style = None
+            profile = normalize_profile({})
         else:
-            traits, origin_type, style = self._validate_profile(
+            profile, origin_type, style = self._validate_profile(
                 name_cn=name_cn,
-                traits=traits,
+                species_type=species_type,
+                species_name=species_name,
+                gender=gender,
+                age_group=age_group,
+                personality=personality,
+                appearance=appearance,
+                voice_style=voice_style,
                 origin_type=origin_type,
                 art_style=art_style,
                 ref_images=ref_images,
@@ -299,7 +338,7 @@ class CharacterLibrary:
                 "id": cid,
                 "name_cn": _text(name_cn, 100),
                 "name_en": _text(name_en, 100),
-                "traits": traits,
+                **profile,
                 "origin_type": origin_type,
                 "art_style": style,
                 "voice_file": "",
@@ -324,7 +363,13 @@ class CharacterLibrary:
         allowed = {
             "name_cn",
             "name_en",
-            "traits",
+            "species_type",
+            "species_name",
+            "gender",
+            "age_group",
+            "personality",
+            "appearance",
+            "voice_style",
             "art_style",
             "voice_id",
             "voice_preset",
@@ -338,9 +383,18 @@ class CharacterLibrary:
         name_cn = patch.get("name_cn", data.get("name_cn", ""))
         if not _text(name_cn):
             raise ValidationError("角色中文名不能为空")
-        traits = patch.get("traits", data.get("traits", ""))
-        if "traits" in patch and not _text(traits):
-            raise ValidationError("角色性格/特点不能为空")
+        for key, label in (
+            ("personality", "角色性格/特点"),
+            ("appearance", "角色外形描述"),
+        ):
+            if key in patch and not _text(patch[key]):
+                raise ValidationError(f"{label}不能为空")
+        if "species_type" in patch and patch["species_type"] not in SPECIES_TYPES:
+            raise ValidationError("角色类型不合法")
+        if "gender" in patch and patch["gender"] not in GENDERS:
+            raise ValidationError("性别不合法")
+        if "age_group" in patch and patch["age_group"] not in AGE_GROUPS:
+            raise ValidationError("年龄段不合法")
         if "art_style" in patch:
             value = patch["art_style"]
             if value is not None and not _text(value):
@@ -398,6 +452,7 @@ class CharacterLibrary:
             atomic_write_bytes(directory / "avatar.png", source.read_bytes())
             data["avatar"] = "avatar.png"
 
+        data.update(validate_profile(data))
         data["updated_at"] = models.now_iso()
         atomic_write_json(self.character_path(character_id), data)
         result = _normalize_character(data)
@@ -633,17 +688,31 @@ class CharacterLibrary:
         self,
         *,
         name_cn: str,
-        traits: str,
+        species_type: str = "other",
+        species_name: str = "",
+        gender: str = "unspecified",
+        age_group: str = "unspecified",
+        personality: str = "",
+        appearance: str = "",
+        voice_style: str | None = None,
         origin_type: str,
         art_style: str | None,
         ref_image: str | None,
         client: Any,
     ) -> dict[str, Any]:
         """同步调用云端 image 任务生成角色设计图草稿。"""
-        if not _text(name_cn):
-            raise ValidationError("角色中文名不能为空")
-        if not _text(traits):
-            raise ValidationError("角色性格/特点不能为空")
+        profile = validate_profile(
+            {
+                "name_cn": name_cn,
+                "species_type": species_type,
+                "species_name": species_name,
+                "gender": gender,
+                "age_group": age_group,
+                "personality": personality,
+                "appearance": appearance,
+                "voice_style": voice_style,
+            }
+        )
         if origin_type not in ORIGIN_TYPES:
             raise ValidationError("角色来源只能是 original（原创）或 existing（已有）")
         style = _text(art_style) or None
@@ -656,7 +725,11 @@ class CharacterLibrary:
         style_prompt = self._style_prompt(client, style)
         prompt = ", ".join(
             item
-            for item in (style_prompt, _text(traits), PREVIEW_PROMPT_SUFFIX)
+            for item in (
+                style_prompt,
+                *image_phrases(profile),
+                PREVIEW_PROMPT_SUFFIX,
+            )
             if item
         )
         page: dict[str, Any] = {"number": 1, "image_prompt": prompt}
