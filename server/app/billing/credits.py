@@ -152,7 +152,10 @@ def _append_usage(
     usage: dict[str, Any],
 ) -> None:
     ratio = int(usage.get("ratio_snapshot") or 0) or _ratio(conn)
-    price_yuan = float(usage.get("price_yuan") or usage.get("price_snapshot") or 0)
+    price_yuan = usage.get("price_yuan")
+    if price_yuan is None:
+        price_yuan = usage.get("price_snapshot") or 0
+    price_yuan = float(price_yuan)
     conn.execute(
         text(
             "INSERT INTO ai_usage_ledger "

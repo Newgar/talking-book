@@ -149,7 +149,7 @@ def seed_defaults() -> None:
     ]
     default_prices = {
         "image": ("image", 0.12),
-        "text": ("ktoken", 0.05),
+        "text": ("mtoken", 50.0),
         "audio": ("second", 0.05),
     }
     legacy_kinds = {"outline", "prompt", "tts"}
@@ -166,6 +166,11 @@ def seed_defaults() -> None:
                     )
                 )
         existing = {p.kind: p for p in db.scalars(select(Price)).all()}
+        # 文本计费单位从「千 token」改为「百万 token」：单价 ×1000，避免少收 1000 倍。
+        for row in existing.values():
+            if row.unit == "ktoken":
+                row.unit = "mtoken"
+                row.unit_price_yuan = round(float(row.unit_price_yuan or 0) * 1000, 6)
         flag = db.get(SystemFlag, "points_per_yuan")
         try:
             ratio = int(flag.value) if flag is not None else 100

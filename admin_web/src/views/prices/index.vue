@@ -71,7 +71,7 @@
           <span class="cell-sub mono ml-1">（{{ form.kind }}）</span>
         </el-form-item>
         <el-form-item label="单位">
-          <el-input v-model="form.unit" maxlength="20" placeholder="image / ktoken / second" />
+          <el-input v-model="form.unit" maxlength="20" placeholder="image / mtoken / second" />
         </el-form-item>
         <el-form-item label="单价（元）">
           <el-input-number
@@ -116,7 +116,7 @@ const KIND_LABELS: Record<string, string> = {
 
 const UNIT_LABELS: Record<string, string> = {
   image: "张",
-  ktoken: "千 token",
+  mtoken: "M token（百万）",
   second: "秒",
 };
 
@@ -215,7 +215,7 @@ async function submitEdit(): Promise<void> {
     return;
   }
   if (["page", "call"].includes(form.unit.trim().toLowerCase())) {
-    ElMessage.warning("按 page / call 计价已废弃，请使用 image / ktoken / second");
+    ElMessage.warning("按 page / call 计价已废弃，请使用 image / mtoken / second");
     return;
   }
   if (!Number.isFinite(form.unit_price_yuan) || form.unit_price_yuan < 0) {

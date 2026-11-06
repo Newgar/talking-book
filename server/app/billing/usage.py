@@ -7,6 +7,7 @@ from typing import Any, Iterable
 
 from ..config import settings
 from ..providers import newapi_admin
+from .pricing import UNIT_BY_KIND, price_kind
 
 logger = logging.getLogger("diandushu.billing")
 
@@ -55,11 +56,16 @@ def resolve_usage(
     否则按预扣额结算。
     """
     call_list = [call for call in calls if isinstance(call, dict)]
+    unit = UNIT_BY_KIND.get(price_kind(task_type), "")
     if settings.mock_providers or not call_list:
         # 没有真实上游调用快照时按“模型调用次数”补账：图片/语音按单位数，
         # 大纲等文本任务视为一次调用。这样 mock 模式也能看到逐次用量。
         count = max(1, int(units)) if task_type in {"image", "tts"} else 1
-        qty = 1.0 if count > 1 else float(max(1, units))
+        if task_type in {"image", "tts"}:
+            qty = 1.0 if count > 1 else float(max(1, units))
+        else:
+            # 文本单位是百万 token，用量可能小于 1，不能向上取整成 1。
+            qty = float(units) if units else 1.0
         allocated = _allocate(reserved, [1.0] * count)
         entries: list[dict[str, Any]] = []
         for points in allocated:
@@ -68,10 +74,12 @@ def resolve_usage(
                     "modality": modality_for_task(task_type),
                     "model": "mock" if settings.mock_providers else "local",
                     "qty": qty,
+                    "unit": unit,
                     "points": points,
                     "price_snapshot": (
                         round(points / qty, 6) if qty else float(unit_price)
                     ),
+                    "price_yuan": float(unit_price),
                     "upstream_quota": None,
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
@@ -118,8 +126,10 @@ def resolve_usage(
                 "modality": str(call.get("modality") or "text"),
                 "model": str(call.get("model") or ""),
                 "qty": float(call.get("qty") or 0),
+                "unit": unit,
                 "points": points,
                 "price_snapshot": 0.0,
+                "price_yuan": float(unit_price),
                 "upstream_quota": quota,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,

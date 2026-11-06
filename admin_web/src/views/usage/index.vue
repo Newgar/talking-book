@@ -259,7 +259,7 @@ function formatQty(value?: number | null): string {
 
 const UNIT_LABELS: Record<string, string> = {
   image: "张",
-  ktoken: "千 token",
+  mtoken: "M token",
   second: "秒",
 };
 

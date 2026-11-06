@@ -74,16 +74,19 @@ def _decode_ref_image(raw: object, index: int) -> bytes:
     return data
 
 
+def _page_count(payload: dict) -> int:
+    try:
+        return max(1, int(payload.get("page_count") or DEFAULT_PAGE_COUNT))
+    except (TypeError, ValueError):
+        return DEFAULT_PAGE_COUNT
+
+
 def estimate_units(task_type: str, payload: dict) -> float:
     if task_type == TaskType.OUTLINE:
-        try:
-            pages = max(1, int(payload.get("page_count") or DEFAULT_PAGE_COUNT))
-        except (TypeError, ValueError):
-            pages = DEFAULT_PAGE_COUNT
-        # 文本按千 token 计价：每页约 0.8 千 token（含提示词开销）。
-        return round(pages * 0.8, 3)
+        # 文本按百万 token 计价：每页约 0.8 千 token = 0.0008 M token。
+        return round(_page_count(payload) * 0.8 / 1000, 6)
     if task_type == TaskType.PROMPT:
-        return 0.5
+        return 0.0005
     if task_type == TaskType.IMAGE:
         pages = payload.get("pages")
         if isinstance(pages, list) and pages:
@@ -164,7 +167,7 @@ def _asset_public(name: str, size: int, content_type: str) -> dict:
 
 
 def _run_outline(db: Session, task: Task, payload: dict, api_key: str | None = None) -> dict:
-    page_count = estimate_units(TaskType.OUTLINE, payload)
+    page_count = _page_count(payload)
     outline = generate_outline(
         theme=str(payload.get("theme") or "动物园的一天"),
         page_count=page_count,
@@ -420,7 +423,7 @@ def execute_task(task_id: str) -> None:
                     usage_entries.append(_tts_usage_entry(quote))
             else:
                 units = _actual_units(task.type, payload, result)
-                _unit, unit_price = get_price(db, task.type)
+                _unit, unit_price = get_price(db, pricing.price_kind(task.type))
                 actual, usage_entries = usage.resolve_usage(
                     sink,
                     task_type=task.type,

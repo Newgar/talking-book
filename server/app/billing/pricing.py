@@ -24,7 +24,7 @@ TASK_PRICE_KIND = {
 #: 各价格项的计量单位（与价格行的 unit 保持一致）。
 UNIT_BY_KIND = {
     "image": "image",
-    "text": "ktoken",
+    "text": "mtoken",
     "audio": "second",
 }
 

@@ -15,7 +15,7 @@ def test_default_prices_use_yuan_and_real_units(client) -> None:
 
     assert {"image", "text", "audio"} <= set(rows)
     assert rows["image"].unit == "image"
-    assert rows["text"].unit == "ktoken"
+    assert rows["text"].unit == "mtoken"
     assert rows["audio"].unit == "second"
     assert rows["audio"].active is True
     assert rows["audio"].unit_price_yuan == pytest.approx(0.05)
