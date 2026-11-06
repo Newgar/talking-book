@@ -334,13 +334,8 @@ def _create_and_poll(
 
     text = _message(body)
     if status >= 400:
-        lowered = text.lower()
-        if "上限" in text or "quota" in lowered:
-            # 配额满不是用户音频的问题，不增加失败次数，避免把音色锁死。
-            row.status = "failed"
-            row.error = "音色配额已满（每个账号上限 1000 个），无法创建新音色"
-            db.commit()
-            raise ProviderError("音色配额已满（每个账号上限 1000 个），无法创建新音色")
+        # 百炼没有音色数量硬上限：超出免费额度后按 0.01 元/个正常创建。
+        # 上游任何 4xx 都按普通失败处理，累计次数，由用户换音频或稍后重试。
         row.status = "failed"
         row.attempt = int(row.attempt or 0) + 1
         row.error = text[:300]

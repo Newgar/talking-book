@@ -10,7 +10,10 @@ import threading
 import httpx
 import pytest
 
+from sqlalchemy import select
+
 from app.db import SessionLocal
+from app.models import BailianVoice
 from app.providers import bailian_voices
 from app.providers.base import ProviderError
 
@@ -167,15 +170,13 @@ def test_create_timeout_adopts_orphan_voice(client, monkeypatch) -> None:
     assert "list_voice" in _actions(calls)
 
 
-def test_quota_error_is_reported_without_retry(client, monkeypatch) -> None:
+def test_upstream_limit_message_is_not_treated_as_hard_cap(client, monkeypatch) -> None:
+    """音色数量没有硬上限：上游返回限额文案也只是普通失败，可重试。"""
     post, calls = _scripted_post(
         {
             "create_voice": (
                 400,
-                {
-                    "code": "QuotaExceeded",
-                    "message": "自定义音色数量已达上限 1000",
-                },
+                {"code": "LimitExceeded", "message": "自定义音色数量已达上限"},
             ),
         }
     )
@@ -184,9 +185,35 @@ def test_quota_error_is_reported_without_retry(client, monkeypatch) -> None:
     with SessionLocal() as db:
         with pytest.raises(ProviderError) as error:
             bailian_voices.ensure_voice(db, 1, SAMPLE)
+        row = db.scalar(
+            select(BailianVoice).where(BailianVoice.user_id == 1)
+        )
 
-    assert "上限" in str(error.value)
+    assert row is not None
+    assert row.status == "failed"
+    # 普通失败：累计次数，允许用户换音频或稍后重试
+    assert row.attempt == 1
+    assert "1000" not in str(error.value)
     assert _actions(calls).count("create_voice") == 1
+
+
+def test_failed_voice_stops_at_max_attempts(client, monkeypatch) -> None:
+    """连续失败达到上限后不再调上游，避免无限扣费。"""
+    monkeypatch.setattr(bailian_voices, "MAX_ATTEMPTS", 2)
+    post, calls = _scripted_post(
+        {"create_voice": (400, {"message": "参考音频质量不合格"})}
+    )
+    monkeypatch.setattr(bailian_voices, "_post", post)
+
+    with SessionLocal() as db:
+        for _ in range(2):
+            with pytest.raises(ProviderError):
+                bailian_voices.ensure_voice(db, 1, SAMPLE)
+        with pytest.raises(ProviderError) as error:
+            bailian_voices.ensure_voice(db, 1, SAMPLE)
+
+    assert "次数过多" in str(error.value)
+    assert _actions(calls).count("create_voice") == 2
 
 
 def test_fingerprint_isolated_per_user(client, monkeypatch) -> None:
