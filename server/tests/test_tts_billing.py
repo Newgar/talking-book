@@ -44,7 +44,7 @@ def test_tts_settles_by_seconds(client, monkeypatch) -> None:
     token, auth, _user_id = _auth(client)
     provider = FakeTts(3.0)
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+        "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: provider
     )
 
     response = client.post(
@@ -97,7 +97,7 @@ def test_tts_passes_references_to_provider(client, monkeypatch) -> None:
 
     provider = RefTts()
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+        "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: provider
     )
 
     refs = [{"audio_url": "https://example.com/mom.wav"}]
@@ -133,7 +133,7 @@ def test_tts_uses_configured_concurrency(client, monkeypatch) -> None:
 
     monkeypatch.setattr("app.billing.concurrency.run_many", fake_run_many)
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda api_key=None: FakeTts(2.0)
+        "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: FakeTts(2.0)
     )
 
     response = client.post(
@@ -155,7 +155,7 @@ def test_tts_uses_configured_concurrency(client, monkeypatch) -> None:
 def test_legacy_bytes_provider_still_settles(client, monkeypatch) -> None:
     token, auth, _user_id = _auth(client)
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda api_key=None: LegacyBytesTts()
+        "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: LegacyBytesTts()
     )
 
     response = client.post(

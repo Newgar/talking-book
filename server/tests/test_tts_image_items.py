@@ -35,7 +35,7 @@ def test_tts_items_named_by_page(client, monkeypatch):
     token, auth = _auth(client)
     monkeypatch.setattr(
         "app.tasks.queue.build_tts_provider",
-        lambda api_key=None: RecordingTtsProvider(),
+        lambda api_key=None, choice=None: RecordingTtsProvider(),
     )
 
     response = client.post(
@@ -73,7 +73,7 @@ def test_tts_items_with_voice(client, monkeypatch):
     token, auth = _auth(client)
     provider = RecordingTtsProvider()
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+        "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: provider
     )
 
     response = client.post(
@@ -111,7 +111,7 @@ def test_tts_legacy_texts_still_works(client, monkeypatch):
     token, auth = _auth(client)
     provider = RecordingTtsProvider()
     monkeypatch.setattr(
-        "app.tasks.queue.build_tts_provider", lambda api_key=None: provider
+        "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: provider
     )
 
     response = client.post(
@@ -136,7 +136,7 @@ def test_image_size_passthrough(client, monkeypatch):
     token, auth = _auth(client)
     provider = RecordingImageProvider()
     monkeypatch.setattr(
-        "app.tasks.queue.build_image_provider", lambda api_key=None: provider
+        "app.tasks.queue.build_image_provider", lambda api_key=None, choice=None: provider
     )
 
     response = client.post(

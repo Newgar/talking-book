@@ -32,6 +32,9 @@
 | `audio_concurrency` | 5 | 1 – 64 |
 | `audio_min_seconds` | 2 | 0 – 120 |
 | `image_concurrency` | 3 | 1 – 64 |
+| `voice_create_cost_yuan` | 0.01 | 0 – 100 |
+| `bailian_tts_input_yuan_per_mtoken` | 1.5 | 0 – 100 000 |
+| `bailian_tts_output_yuan_per_mtoken` | 12 | 0 – 100 000 |
 
 改比例时后台会二次确认，并提示对余额元价值的影响。
 
@@ -42,10 +45,12 @@
 ```
 effective = max(实际秒数, audio_min_seconds)      # 仅语音
 points    = ceil(effective × 元单价 × points_per_yuan)
-cost_yuan = 实际秒数 × audio_cost_yuan_per_second  # 仅语音，按真实秒数
+cost_yuan = 实际秒数 × audio_cost_yuan_per_second  # 豆包
+cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖上一行
 ```
 
-- 语音时长取上游 `original_duration`（Seed-Audio 的计费依据），倍速不影响
+- 豆包语音时长取上游 `original_duration`（Seed-Audio 的计费依据），倍速不影响
+- 百炼语音时长从返回的 WAV 头解析，成本按上游 `task-finished` 里的 token 用量实算
 - 语音按「段」各记一条 `ai_usage_ledger`
 - 文本与图片仍以 new-api 日志的 quota 结算，`price_yuan` 仅作快照
 
@@ -58,9 +63,10 @@ cost_yuan = 实际秒数 × audio_cost_yuan_per_second  # 仅语音，按真实�
 
 ## 语音出口
 
-`TTS_PROVIDER=mock|newapi|doubao`（未设置时按 `MOCK_PROVIDERS` 决定）。
+`TTS_PROVIDER=mock|newapi|doubao|bailian`（未设置时按 `MOCK_PROVIDERS` 决定）。
+单个任务可用 `payload.provider` 覆盖，优先级：**payload > 环境变量 > mock 开关**。
 
-豆包直连（Seed-Audio 1.0）：
+### 豆包直连（Seed-Audio 1.0）
 
 | 变量 | 默认 |
 |---|---|
@@ -74,10 +80,53 @@ cost_yuan = 实际秒数 × audio_cost_yuan_per_second  # 仅语音，按真实�
 - 已有音色：`voice_ref` 会转成 `references: [{speaker}]`
 - 业务错误是 `HTTP 200 + code != 0`，会被判为失败并退款
 
+### 百炼直连（qwen-audio-3.1-tts-flash）
+
+| 变量 | 默认 |
+|---|---|
+| `BAILIAN_API_KEY` | 空（必填） |
+| `BAILIAN_WORKSPACE_ID` | 空（为空时用旧域名） |
+| `BAILIAN_REGION` | `beijing`（`beijing` / `singapore`） |
+| `BAILIAN_TTS_MODEL` | `qwen-audio-3.1-tts-flash` |
+| `BAILIAN_TIMEOUT_SECONDS` | 60（建音色 HTTP） |
+| `BAILIAN_WS_TIMEOUT_SECONDS` | 120（合成 WebSocket） |
+| `BAILIAN_VOICE_SAMPLE_MAX_BYTES` | 10 MB |
+
+和豆包的关键差别：
+
+- **音色必须先注册**：百炼只认 `voice_id`，不能每次直接传参考音频
+- **合成只有 WebSocket 流式**：`run-task → task-started → continue-task → finish-task → task-finished`
+- **成本按 token 实算**：`task-finished.payload.usage` 直接给 `input_tokens` / `output_tokens`
+- **用户侧仍按秒**：`audio` 价格项不变，只是成本被 token 公式覆盖
+
+#### 音色注册
+
+```
+POST /api/v1/voices
+{ "sample": "data:audio/wav;base64,...", "provider": "bailian" }
+→ { "voice": {...}, "charged": 1, "balance": 900 }
+```
+
+`GET /api/v1/voices` 返回当前用户的音色列表。
+
+管理规则：
+
+| 规则 | 说明 |
+|---|---|
+| 寻址 | `sha256(user_id + 参考音频)` + `target_model` 唯一 |
+| 幂等 | 同一用户同一样本只建一次；并发由进程内锁 + 唯一约束兜底 |
+| 收费 | 只有真正触发上游创建才收 `voice_create_cost_yuan`（默认 0.01 元） |
+| 不删除 | 音色只增不减；账号上限 1000，满了直接报错，不静默重试 |
+| 超时 | 创建超时用 `prefix` 反查认领孤儿音色，避免重复扣费 |
+| 模型绑定 | 音色绑定 `target_model`；换模型必须重建 |
+
+合成时 `payload.voice_ref` 传 `bv_<id>`，服务端在主线程解析成上游 `voice_id` 后再并发合成。
+
 ## 并发
 
 任务队列本身单 worker 串行；`audio_concurrency` / `image_concurrency` 分别限制
 「同一条任务内同时在飞的请求数」。
 
 - 语音默认 5，与豆包 Seed-Audio 的默认并发一致；超出需要向豆包购买并发包。
+- 百炼单模型 RPM 180，5 并发远低于限流；超时受 `BAILIAN_WS_TIMEOUT_SECONDS` 控制。
 - 图片默认 3，生图是重请求，过大容易触发上游限流。

@@ -218,6 +218,9 @@ def seed_defaults() -> None:
             "audio_concurrency": "5",
             "audio_min_seconds": "2",
             "image_concurrency": "3",
+            "voice_create_cost_yuan": "0.01",
+            "bailian_tts_input_yuan_per_mtoken": "1.5",
+            "bailian_tts_output_yuan_per_mtoken": "12",
         }
         for name, value in default_flags.items():
             if db.get(SystemFlag, name) is None:

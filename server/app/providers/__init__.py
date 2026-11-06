@@ -25,16 +25,35 @@ def build_image_provider(api_key: str | None = None) -> ImageProvider:
     return NewApiImageProvider(api_key=api_key)
 
 
-def build_tts_provider(api_key: str | None = None) -> TtsProvider:
-    """语音出口：``TTS_PROVIDER=mock|newapi|doubao``，未设置时按 mock 开关决定。"""
-    choice = (os.getenv("TTS_PROVIDER") or "").strip().lower()
+def tts_choice(payload: dict | None = None) -> str:
+    """语音出口选择：请求载荷 > 环境变量 > mock 开关。"""
+    choice = ""
+    if isinstance(payload, dict):
+        choice = str(payload.get("provider") or "").strip().lower()
+    if not choice:
+        choice = (os.getenv("TTS_PROVIDER") or "").strip().lower()
     if not choice:
         choice = "mock" if settings.mock_providers else "newapi"
-    if choice == "doubao":
+    return choice
+
+
+def build_tts_provider(
+    api_key: str | None = None, choice: str | None = None
+) -> TtsProvider:
+    """语音出口：``TTS_PROVIDER=mock|newapi|doubao|bailian``。
+
+    未显式传入 ``choice`` 时按环境变量与 mock 开关决定。
+    """
+    resolved = (choice or tts_choice()).strip().lower()
+    if resolved == "bailian":
+        from .bailian_tts import BailianTtsProvider
+
+        return BailianTtsProvider()
+    if resolved == "doubao":
         from .doubao_audio import DoubaoAudioTtsProvider
 
         return DoubaoAudioTtsProvider()
-    if choice == "mock":
+    if resolved == "mock":
         return MockTtsProvider()
     from .newapi import NewApiTtsProvider
 
@@ -49,4 +68,5 @@ __all__ = [
     "build_chat_provider",
     "build_image_provider",
     "build_tts_provider",
+    "tts_choice",
 ]

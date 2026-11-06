@@ -12,10 +12,13 @@ class ProviderError(Exception):
 
 @dataclass(frozen=True)
 class TtsResult:
-    """一次语音合成的结果：音频 + 计费所需的原始时长。"""
+    """一次语音合成的结果：音频 + 计费所需的原始时长与 token 用量。"""
 
     audio: bytes
     duration_seconds: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    request_id: str | None = None
 
 
 class ChatProvider(ABC):

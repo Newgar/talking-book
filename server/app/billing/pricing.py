@@ -33,12 +33,18 @@ def price_kind(task_type: str) -> str:
     return TASK_PRICE_KIND.get(task_type, task_type)
 
 
-def quote(db: Session, kind: str, qty: float) -> dict[str, Any]:
+def quote(
+    db: Session,
+    kind: str,
+    qty: float,
+    cost_yuan: float | None = None,
+) -> dict[str, Any]:
     """按用量报价。
 
     - 用户扣费 = ceil(计费量 × 元单价 × 比例)
     - 成本只在语音上有（元/秒）
     - 语音的计费量不低于“最小计费秒数”，成本按实际秒数
+    - 传入 ``cost_yuan`` 时直接覆盖成本（百炼按 token 计价）
     """
     unit, price_yuan = get_price(db, kind)
     ratio = system_settings.points_per_yuan(db)
@@ -52,10 +58,12 @@ def quote(db: Session, kind: str, qty: float) -> dict[str, Any]:
     points = int(math.ceil(billed * price_yuan * ratio - 1e-9))
     points = max(0, points)
 
-    cost_yuan = 0.0
+    actual_cost_yuan = 0.0
     if kind == "audio":
-        cost_yuan = qty * system_settings.audio_cost_yuan_per_second(db)
-    cost_points = cost_yuan * ratio
+        actual_cost_yuan = qty * system_settings.audio_cost_yuan_per_second(db)
+    if cost_yuan is not None:
+        actual_cost_yuan = max(0.0, float(cost_yuan))
+    cost_points = actual_cost_yuan * ratio
 
     return {
         "kind": kind,
@@ -65,7 +73,7 @@ def quote(db: Session, kind: str, qty: float) -> dict[str, Any]:
         "price_yuan": float(price_yuan),
         "ratio": ratio,
         "points": points,
-        "cost_yuan": round(cost_yuan, 6),
+        "cost_yuan": round(actual_cost_yuan, 6),
         "cost_points": round(cost_points, 6),
     }
 

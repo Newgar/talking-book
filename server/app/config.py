@@ -50,6 +50,13 @@ class Settings:
     doubao_audio_base_url: str = "https://openspeech.bytedance.com"
     doubao_audio_model: str = "seed-audio-1.0"
     doubao_timeout_seconds: float = 180.0
+    bailian_api_key: str = ""
+    bailian_workspace_id: str = ""
+    bailian_region: str = "beijing"
+    bailian_tts_model: str = "qwen-audio-3.1-tts-flash"
+    bailian_timeout_seconds: float = 60.0
+    bailian_ws_timeout_seconds: float = 120.0
+    bailian_voice_sample_max_bytes: int = 10 * 1024 * 1024
     newapi_timeout_seconds: float = 120.0
     newapi_quota_per_unit: float = 500000.0
     newapi_price_per_unit: float = 1.0
@@ -81,6 +88,17 @@ def load_settings() -> Settings:
         ).rstrip("/"),
         doubao_audio_model=os.getenv("DOUBAO_AUDIO_MODEL", "seed-audio-1.0"),
         doubao_timeout_seconds=float(_env_int("DOUBAO_TIMEOUT_SECONDS", 180)),
+        bailian_api_key=os.getenv("BAILIAN_API_KEY", ""),
+        bailian_workspace_id=os.getenv("BAILIAN_WORKSPACE_ID", "").strip(),
+        bailian_region=(os.getenv("BAILIAN_REGION", "beijing").strip().lower() or "beijing"),
+        bailian_tts_model=os.getenv(
+            "BAILIAN_TTS_MODEL", "qwen-audio-3.1-tts-flash"
+        ),
+        bailian_timeout_seconds=_env_float("BAILIAN_TIMEOUT_SECONDS", 60.0),
+        bailian_ws_timeout_seconds=_env_float("BAILIAN_WS_TIMEOUT_SECONDS", 120.0),
+        bailian_voice_sample_max_bytes=_env_int(
+            "BAILIAN_VOICE_SAMPLE_MAX_BYTES", 10 * 1024 * 1024
+        ),
         newapi_timeout_seconds=float(_env_int("NEWAPI_TIMEOUT_SECONDS", 120)),
         newapi_quota_per_unit=_env_float("NEWAPI_QUOTA_PER_UNIT", 500000.0),
         newapi_price_per_unit=_env_float("NEWAPI_PRICE_PER_UNIT", 1.0),

@@ -86,6 +86,44 @@
           <span class="form-hint">同时在飞的生图请求数，默认 3</span>
         </el-form-item>
 
+        <el-divider content-position="left">音色与百炼</el-divider>
+
+        <el-form-item label="音色创建单价">
+          <el-input-number
+            v-model="form.voice_create_cost_yuan"
+            :min="0"
+            :max="100"
+            :precision="4"
+            :step="0.01"
+            controls-position="right"
+          />
+          <span class="form-hint">元/个，默认 0.01；按参考音频去重后只收一次</span>
+        </el-form-item>
+
+        <el-form-item label="百炼输入价">
+          <el-input-number
+            v-model="form.bailian_tts_input_yuan_per_mtoken"
+            :min="0"
+            :max="100000"
+            :precision="3"
+            :step="0.1"
+            controls-position="right"
+          />
+          <span class="form-hint">元/百万 token，默认 1.5（仅成本核算）</span>
+        </el-form-item>
+
+        <el-form-item label="百炼输出价">
+          <el-input-number
+            v-model="form.bailian_tts_output_yuan_per_mtoken"
+            :min="0"
+            :max="100000"
+            :precision="3"
+            :step="0.1"
+            controls-position="right"
+          />
+          <span class="form-hint">元/百万 token，默认 12（仅成本核算）</span>
+        </el-form-item>
+
         <el-alert
           v-if="ratioChanged"
           type="warning"
@@ -117,6 +155,9 @@ const form = reactive<SystemSettings>({
   audio_concurrency: 5,
   audio_min_seconds: 2,
   image_concurrency: 3,
+  voice_create_cost_yuan: 0.01,
+  bailian_tts_input_yuan_per_mtoken: 1.5,
+  bailian_tts_output_yuan_per_mtoken: 12,
 });
 
 const ratioChanged = computed(
@@ -173,6 +214,9 @@ async function submit(): Promise<void> {
       audio_concurrency: form.audio_concurrency,
       audio_min_seconds: form.audio_min_seconds,
       image_concurrency: form.image_concurrency,
+      voice_create_cost_yuan: form.voice_create_cost_yuan,
+      bailian_tts_input_yuan_per_mtoken: form.bailian_tts_input_yuan_per_mtoken,
+      bailian_tts_output_yuan_per_mtoken: form.bailian_tts_output_yuan_per_mtoken,
     });
     Object.assign(form, settings);
     origin.value = { ...settings };

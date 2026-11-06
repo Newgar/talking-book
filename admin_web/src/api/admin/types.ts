@@ -95,6 +95,9 @@ export interface SystemSettings {
   audio_concurrency: number;
   audio_min_seconds: number;
   image_concurrency: number;
+  voice_create_cost_yuan: number;
+  bailian_tts_input_yuan_per_mtoken: number;
+  bailian_tts_output_yuan_per_mtoken: number;
 }
 
 export type SystemSettingsInput = Partial<SystemSettings>;

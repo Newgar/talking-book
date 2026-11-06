@@ -11,6 +11,9 @@ AUDIO_COST_PER_SECOND = "audio_cost_yuan_per_second"
 AUDIO_CONCURRENCY = "audio_concurrency"
 AUDIO_MIN_SECONDS = "audio_min_seconds"
 IMAGE_CONCURRENCY = "image_concurrency"
+VOICE_CREATE_COST_YUAN = "voice_create_cost_yuan"
+BAILIAN_INPUT_PER_MTOKEN = "bailian_tts_input_yuan_per_mtoken"
+BAILIAN_OUTPUT_PER_MTOKEN = "bailian_tts_output_yuan_per_mtoken"
 
 DEFAULTS: dict[str, str] = {
     POINTS_PER_YUAN: "100",
@@ -18,6 +21,9 @@ DEFAULTS: dict[str, str] = {
     AUDIO_CONCURRENCY: "5",
     AUDIO_MIN_SECONDS: "2",
     IMAGE_CONCURRENCY: "3",
+    VOICE_CREATE_COST_YUAN: "0.01",
+    BAILIAN_INPUT_PER_MTOKEN: "1.5",
+    BAILIAN_OUTPUT_PER_MTOKEN: "12",
 }
 
 
@@ -126,6 +132,45 @@ def set_image_concurrency(db: Session, value: int) -> int:
     return value
 
 
+# ------------------------------------------------------------------ 音色与百炼
+
+
+def voice_create_cost_yuan(db: Session) -> float:
+    return max(0.0, _as_float(_raw(db, VOICE_CREATE_COST_YUAN), 0.01))
+
+
+def set_voice_create_cost_yuan(db: Session, value: float) -> float:
+    value = float(value)
+    if value < 0 or value > 100:
+        raise ValueError("音色创建单价必须在 0 到 100 元之间")
+    _write(db, VOICE_CREATE_COST_YUAN, round(value, 6))
+    return value
+
+
+def bailian_tts_input_yuan_per_mtoken(db: Session) -> float:
+    return max(0.0, _as_float(_raw(db, BAILIAN_INPUT_PER_MTOKEN), 1.5))
+
+
+def set_bailian_tts_input_yuan_per_mtoken(db: Session, value: float) -> float:
+    value = float(value)
+    if value < 0 or value > 100_000:
+        raise ValueError("百炼输入价必须在 0 到 100000 元/百万 token 之间")
+    _write(db, BAILIAN_INPUT_PER_MTOKEN, round(value, 6))
+    return value
+
+
+def bailian_tts_output_yuan_per_mtoken(db: Session) -> float:
+    return max(0.0, _as_float(_raw(db, BAILIAN_OUTPUT_PER_MTOKEN), 12.0))
+
+
+def set_bailian_tts_output_yuan_per_mtoken(db: Session, value: float) -> float:
+    value = float(value)
+    if value < 0 or value > 100_000:
+        raise ValueError("百炼输出价必须在 0 到 100000 元/百万 token 之间")
+    _write(db, BAILIAN_OUTPUT_PER_MTOKEN, round(value, 6))
+    return value
+
+
 def snapshot(db: Session) -> dict:
     """一次性读出全部设置，供后台页面使用。"""
     return {
@@ -134,4 +179,7 @@ def snapshot(db: Session) -> dict:
         "audio_concurrency": audio_concurrency(db),
         "audio_min_seconds": audio_min_seconds(db),
         "image_concurrency": image_concurrency(db),
+        "voice_create_cost_yuan": voice_create_cost_yuan(db),
+        "bailian_tts_input_yuan_per_mtoken": bailian_tts_input_yuan_per_mtoken(db),
+        "bailian_tts_output_yuan_per_mtoken": bailian_tts_output_yuan_per_mtoken(db),
     }

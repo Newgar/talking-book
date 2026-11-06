@@ -21,6 +21,9 @@ def test_admin_settings_defaults(client) -> None:
     assert body["image_concurrency"] == 3
     assert body["audio_min_seconds"] == 2
     assert body["audio_cost_yuan_per_second"] == pytest.approx(0.01667)
+    assert body["voice_create_cost_yuan"] == pytest.approx(0.01)
+    assert body["bailian_tts_input_yuan_per_mtoken"] == pytest.approx(1.5)
+    assert body["bailian_tts_output_yuan_per_mtoken"] == pytest.approx(12)
 
 
 def test_admin_settings_rejects_zero_ratio(client) -> None:

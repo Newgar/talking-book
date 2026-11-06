@@ -18,10 +18,12 @@ from ..db import SessionLocal, get_price
 from ..models import Task, TaskStatus, TaskType, User, utcnow
 from ..providers import (
     ProviderError,
+    bailian_voices,
     build_chat_provider,
     build_image_provider,
     build_tts_provider,
     newapi_admin,
+    tts_choice,
 )
 from ..providers.base import TtsResult
 from ..providers.newapi import current_usage_collection, start_usage_collection
@@ -262,27 +264,40 @@ def _tts_jobs(payload: dict) -> list[tuple[int, str, str | None]]:
     return [(index + 1, str(text), default_voice) for index, text in enumerate(texts)]
 
 
-def _split_tts_result(produced: object, text: str) -> tuple[bytes, float]:
-    """兼容两种 provider 契约：
+def _split_tts_result(produced: object, text: str) -> TtsResult:
+    """兼容两种 provider 契约，统一返回 ``TtsResult``：
 
-    - ``TtsResult``：带上游返回的原始时长，直接用于按秒计费；
+    - ``TtsResult``：带上游返回的原始时长 / token 用量，直接用于计费；
     - 老实现只返回 bytes：按中文朗读速度估算，避免账单为 0。
     """
     if isinstance(produced, TtsResult):
         audio = produced.audio
         seconds = max(0.0, float(produced.duration_seconds or 0))
+        input_tokens = int(produced.input_tokens or 0)
+        output_tokens = int(produced.output_tokens or 0)
+        request_id = produced.request_id
     else:
         audio = bytes(produced)  # type: ignore[arg-type]
         seconds = 0.0
+        input_tokens = 0
+        output_tokens = 0
+        request_id = None
     if seconds <= 0:
         seconds = max(0.5, len(text.strip()) / 4.5)
-    return audio, round(seconds, 3)
+    return TtsResult(
+        audio=audio,
+        duration_seconds=round(seconds, 3),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        request_id=request_id,
+    )
 
 
 def _run_tts(
     db: Session, task: Task, payload: dict, api_key: str | None = None
 ) -> dict:
-    provider = build_tts_provider(api_key=api_key) if api_key else build_tts_provider()
+    choice = tts_choice(payload)
+    provider = build_tts_provider(api_key=api_key, choice=choice)
     jobs = _tts_jobs(payload)
     if not any(text.strip() for _number, text, _voice in jobs):
         raise ProviderError("缺少需要合成的文本")
@@ -292,10 +307,27 @@ def _run_tts(
         if not text.strip():
             raise ProviderError(f"第 {index + 1} 段文本为空")
 
-    def synthesize(job: tuple[int, str, str | None]) -> tuple[bytes, float]:
+    # 百炼的音色键必须在主线程解析成上游 voice_id；工作线程里不碰数据库。
+    resolved_voices: dict[str, str] = {}
+    if choice == "bailian":
+        keys = sorted({voice for _number, _text, voice in jobs if voice})
+        for key in keys:
+            resolved_voices[key] = bailian_voices.resolve_voice_id(
+                db, task.user_id, key
+            )
+
+    if choice == "bailian":
+        model_name = settings.bailian_tts_model
+    elif settings.mock_providers:
+        model_name = "mock"
+    else:
+        model_name = settings.newapi_tts_model
+
+    def synthesize(job: tuple[int, str, str | None]) -> TtsResult:
         _number, text, voice = job
+        voice_ref = resolved_voices.get(voice, voice) if voice else voice
         return _split_tts_result(
-            provider.synthesize(text, voice, payload.get("references")), text
+            provider.synthesize(text, voice_ref, payload.get("references")), text
         )
 
     workers = system_settings.audio_concurrency(db)
@@ -303,18 +335,24 @@ def _run_tts(
 
     seconds_total = 0.0
     detail: list[dict] = []
-    for index, ((number, text, _voice), (data, seconds)) in enumerate(
-        zip(jobs, produced)
-    ):
+    for index, ((number, text, _voice), item) in enumerate(zip(jobs, produced)):
         if _cancelled(db, task.id):
             return {"assets": assets, "cancelled": True}
-        seconds_total += seconds
+        seconds_total += item.duration_seconds
         detail.append(
-            {"number": number, "seconds": seconds, "chars": len(text.strip())}
+            {
+                "number": number,
+                "seconds": item.duration_seconds,
+                "chars": len(text.strip()),
+                "input_tokens": item.input_tokens,
+                "output_tokens": item.output_tokens,
+                "request_id": item.request_id,
+                "model": model_name,
+            }
         )
         name = f"{number:03d}.wav"
-        store.write_asset(task.id, name, data)
-        assets.append(_asset_public(name, len(data), "audio/wav"))
+        store.write_asset(task.id, name, item.audio)
+        assets.append(_asset_public(name, len(item.audio), "audio/wav"))
         _set_progress(db, task, 10 + int(80 * (index + 1) / total))
     return {
         "assets": assets,
@@ -349,10 +387,18 @@ def _actual_units(task_type: str, payload: dict, result: dict) -> int:
     return estimate_units(task_type, payload)
 
 
-def _tts_usage_entry(quote: dict) -> dict:
+def _tts_usage_entry(
+    quote: dict,
+    *,
+    model: str | None = None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    request_id: str | None = None,
+) -> dict:
     return {
         "modality": "tts",
-        "model": "mock" if settings.mock_providers else settings.newapi_tts_model,
+        "model": model
+        or ("mock" if settings.mock_providers else settings.newapi_tts_model),
         "qty": quote["qty"],
         "unit": quote["unit"],
         "points": quote["points"],
@@ -362,9 +408,9 @@ def _tts_usage_entry(quote: dict) -> dict:
         "cost_yuan": quote["cost_yuan"],
         "cost_points": quote["cost_points"],
         "upstream_quota": None,
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "request_id": None,
+        "prompt_tokens": int(input_tokens or 0),
+        "completion_tokens": int(output_tokens or 0),
+        "request_id": request_id,
     }
 
 
@@ -416,11 +462,30 @@ def execute_task(task_id: str) -> None:
                 usage_entries = []
                 actual = 0
                 for item in detail:
+                    seconds = float(item.get("seconds") or 0)
+                    input_tokens = int(item.get("input_tokens") or 0)
+                    output_tokens = int(item.get("output_tokens") or 0)
+                    cost_yuan = None
+                    if input_tokens + output_tokens > 0:
+                        cost_yuan = (
+                            input_tokens
+                            * system_settings.bailian_tts_input_yuan_per_mtoken(db)
+                            + output_tokens
+                            * system_settings.bailian_tts_output_yuan_per_mtoken(db)
+                        ) / 1_000_000
                     quote = pricing.quote(
-                        db, "audio", float(item.get("seconds") or 0)
+                        db, "audio", seconds, cost_yuan=cost_yuan
                     )
                     actual += int(quote["points"])
-                    usage_entries.append(_tts_usage_entry(quote))
+                    usage_entries.append(
+                        _tts_usage_entry(
+                            quote,
+                            model=item.get("model"),
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            request_id=item.get("request_id"),
+                        )
+                    )
             else:
                 units = _actual_units(task.type, payload, result)
                 _unit, unit_price = get_price(db, pricing.price_kind(task.type))

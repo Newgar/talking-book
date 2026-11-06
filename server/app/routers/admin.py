@@ -79,6 +79,13 @@ class SettingsIn(BaseModel):
     audio_concurrency: int | None = Field(default=None, ge=0)
     audio_min_seconds: float | None = Field(default=None, ge=0, le=120)
     image_concurrency: int | None = Field(default=None, ge=0)
+    voice_create_cost_yuan: float | None = Field(default=None, ge=0, le=100)
+    bailian_tts_input_yuan_per_mtoken: float | None = Field(
+        default=None, ge=0, le=100_000
+    )
+    bailian_tts_output_yuan_per_mtoken: float | None = Field(
+        default=None, ge=0, le=100_000
+    )
 
 
 class TemplateIn(BaseModel):
@@ -534,6 +541,18 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
             system_settings.set_audio_min_seconds(db, body.audio_min_seconds)
         if body.image_concurrency is not None:
             system_settings.set_image_concurrency(db, body.image_concurrency)
+        if body.voice_create_cost_yuan is not None:
+            system_settings.set_voice_create_cost_yuan(
+                db, body.voice_create_cost_yuan
+            )
+        if body.bailian_tts_input_yuan_per_mtoken is not None:
+            system_settings.set_bailian_tts_input_yuan_per_mtoken(
+                db, body.bailian_tts_input_yuan_per_mtoken
+            )
+        if body.bailian_tts_output_yuan_per_mtoken is not None:
+            system_settings.set_bailian_tts_output_yuan_per_mtoken(
+                db, body.bailian_tts_output_yuan_per_mtoken
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"settings": system_settings.snapshot(db)}

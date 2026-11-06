@@ -181,6 +181,43 @@ class ArtStyle(Base):
     sort: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
 
+class BailianVoice(Base):
+    """百炼自定义音色：按用户 + 参考音频内容寻址，创建后不删除。
+
+    同一用户、同一参考音频、同一目标模型只创建一次；``status`` 取值
+    ``creating`` / ``ok`` / ``failed``，只有 ``ok`` 可用于合成。
+    """
+
+    __tablename__ = "bailian_voices"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "fingerprint",
+            "target_model",
+            name="uq_bailian_voice_owner",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_model: Mapped[str] = mapped_column(String(64), nullable=False)
+    prefix: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    voice_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="creating", nullable=False)
+    sample_path: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    sample_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    create_cost_yuan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class TaskType:
     OUTLINE = "outline"
     IMAGE = "image"
