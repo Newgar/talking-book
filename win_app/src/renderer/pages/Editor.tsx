@@ -135,7 +135,7 @@ function PageCard({
     try {
       const accepted = await generationApi.images(projectId, [page.number])
       const finished = await pollJob(generationApi.job, accepted.job_id, {
-        interval: 1200,
+        interval: 3000,
         timeout: 5 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {
@@ -391,7 +391,7 @@ export function Editor() {
           ? await generationApi.images(book.meta.id)
           : await generationApi.audio(book.meta.id)
       const finished = await pollJob(generationApi.job, accepted.job_id, {
-        interval: 1500,
+        interval: 3000,
         timeout: kind === 'images' ? 20 * 60 * 1000 : 15 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {

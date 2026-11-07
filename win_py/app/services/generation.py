@@ -31,7 +31,8 @@ from .store import (
 
 IMAGE_SIZE = "1024x1024"
 TASK_TIMEOUT_SECONDS = 15 * 60
-POLL_INTERVAL_SECONDS = 0.5
+# 任务状态每 3 秒查询一次，避免频繁打 server。
+POLL_INTERVAL_SECONDS = 3.0
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 AUDIO_SUFFIXES = {".wav", ".mp3"}
 TASK_STATUS_VALUES = {"pending", "running", "done", "failed"}

@@ -1,7 +1,7 @@
 import type { GenerationJob } from '../../shared/types'
 
 export interface PollJobOptions {
-  /** 两次查询之间的等待毫秒数，默认 1500ms。 */
+  /** 两次查询之间的等待毫秒数，默认 3000ms。 */
   interval?: number
   /** 总超时毫秒数，默认 10 分钟；超时后停止轮询并报错。 */
   timeout?: number
@@ -53,7 +53,7 @@ export async function pollJob(
   jobId: string,
   options: PollJobOptions = {}
 ): Promise<GenerationJob> {
-  const interval = Math.max(0, options.interval ?? 1500)
+  const interval = Math.max(0, options.interval ?? 3000)
   const timeout = Math.max(0, options.timeout ?? 10 * 60 * 1000)
   const startedAt = Date.now()
   let last: GenerationJob | null = null

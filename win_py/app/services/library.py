@@ -48,7 +48,8 @@ MAX_REF_BYTES = 10 * 1024 * 1024
 REF_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 ORIGIN_TYPES = {"original", "existing"}
 PREVIEW_TIMEOUT_SECONDS = 180.0
-PREVIEW_POLL_SECONDS = 0.2
+# 角色预览任务同样每 3 秒查询一次，避免频繁打 server。
+PREVIEW_POLL_SECONDS = 3.0
 PREVIEW_PROMPT_SUFFIX = "character design sheet, full body, white background, no text"
 
 

@@ -148,3 +148,114 @@ def test_post_without_base_url_raises(monkeypatch) -> None:
     with pytest.raises(ProviderError) as excinfo:
         newapi._post("/v1/chat/completions", json={})
     assert "未配置 new-api 地址" in str(excinfo.value)
+
+
+class _FakeHttpResponse:
+    """极简 httpx.Response 替身：只需要状态码、JSON 与文本。"""
+
+    def __init__(
+        self,
+        status_code: int = 200,
+        *,
+        body=None,
+        text: str = "",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.status_code = status_code
+        self._body = body
+        self._text = text
+        self.headers = headers or {}
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("not json")
+        return self._body
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+
+class _FakeHttpClient:
+    def __init__(self, response: _FakeHttpResponse) -> None:
+        self._response = response
+
+    def __enter__(self) -> "_FakeHttpClient":
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
+
+    def post(self, url: str, **kwargs) -> _FakeHttpResponse:
+        return self._response
+
+
+def _use_fake_http(monkeypatch, response: _FakeHttpResponse) -> None:
+    monkeypatch.setenv("NEWAPI_BASE_URL", "http://127.0.0.1:3000")
+    monkeypatch.setattr(newapi.httpx, "Client", lambda *a, **k: _FakeHttpClient(response))
+
+
+def test_post_http_error_includes_upstream_message_and_request_id(monkeypatch, caplog) -> None:
+    response = _FakeHttpResponse(
+        500,
+        body={"error": {"message": "do request failed", "type": "upstream_error"}},
+        headers={"x-oneapi-request-id": "req-abc-123"},
+    )
+    _use_fake_http(monkeypatch, response)
+
+    with caplog.at_level("WARNING", logger=newapi.logger.name):
+        with pytest.raises(ProviderError) as excinfo:
+            newapi._post("/v1/images/generations", api_key="test-key", json={})
+
+    message = str(excinfo.value)
+    assert "HTTP 500" in message
+    assert "do request failed" in message
+    assert "request_id=req-abc-123" in message
+    assert "do request failed" in caplog.text
+    assert "HTTP 500" in caplog.text
+
+
+def test_post_http_error_non_json_text_is_truncated(monkeypatch) -> None:
+    long_text = "upstream boom " * 100
+    response = _FakeHttpResponse(502, text=long_text)
+    _use_fake_http(monkeypatch, response)
+
+    detail = newapi._response_detail(response)
+    assert len(detail) <= 500
+    assert detail.startswith("upstream boom")
+
+    with pytest.raises(ProviderError) as excinfo:
+        newapi._post("/v1/images/edits", api_key="test-key", data={})
+
+    message = str(excinfo.value)
+    assert "HTTP 502" in message
+    assert "upstream boom" in message
+
+
+def test_post_http_error_without_detail_uses_fallback(monkeypatch) -> None:
+    response = _FakeHttpResponse(503, text="")
+    _use_fake_http(monkeypatch, response)
+
+    with pytest.raises(ProviderError) as excinfo:
+        newapi._post("/v1/audio/speech", api_key="test-key", json={})
+
+    assert "上游未返回错误信息" in str(excinfo.value)
+
+
+def test_response_detail_prefers_error_message_and_whitespace_is_collapsed() -> None:
+    response = _FakeHttpResponse(
+        500,
+        body={"error": {"message": "  do request\n\tfailed  ", "type": "upstream"}},
+    )
+    assert newapi._response_detail(response) == "do request failed"
+
+
+def test_post_success_response_is_returned_unchanged(monkeypatch) -> None:
+    payload = {"data": [{"b64_json": "x"}]}
+    response = _FakeHttpResponse(200, body=payload)
+    _use_fake_http(monkeypatch, response)
+
+    result = newapi._post("/v1/images/generations", api_key="test-key", json={})
+
+    assert result is response
+    assert result.json() == payload

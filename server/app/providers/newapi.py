@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import base64
+import json
+import logging
 import os
+import re
 from contextvars import ContextVar
 from typing import Any
 
@@ -15,6 +18,11 @@ import httpx
 
 from ..config import settings
 from .base import ChatProvider, ImageProvider, ProviderError, TtsProvider, TtsResult
+
+logger = logging.getLogger("diandushu.newapi")
+
+#: 错误详情最多保留的字符数，避免把整段上游响应写进异常和日志。
+_DETAIL_LIMIT = 500
 
 #: 当前任务收集到的上游调用快照，供结算阶段按 request_id 查真实用量。
 _usage_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar(
@@ -91,6 +99,49 @@ def _base_url() -> str:
     return (value or "").strip().rstrip("/")
 
 
+def _request_id(response: httpx.Response) -> str | None:
+    headers = getattr(response, "headers", None) or {}
+    for name in (
+        "x-oneapi-request-id",
+        "x-request-id",
+        "request-id",
+    ):
+        value = headers.get(name) if hasattr(headers, "get") else None
+        if value:
+            return str(value)
+    return None
+
+
+def _response_detail(response: httpx.Response) -> str:
+    """尽力提取上游错误详情：优先 JSON 里的错误字段，其次原始文本。"""
+    detail = ""
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        try:
+            detail = response.text or ""
+        except Exception:  # pragma: no cover - 极端情况下响应体不可读
+            detail = ""
+    else:
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict) and isinstance(error.get("message"), str):
+                detail = error["message"]
+            elif isinstance(error, str):
+                detail = error
+            elif isinstance(body.get("message"), str):
+                detail = body["message"]
+            elif isinstance(body.get("detail"), str):
+                detail = body["detail"]
+        if not detail:
+            try:
+                detail = json.dumps(body, ensure_ascii=False)
+            except (TypeError, ValueError):
+                detail = str(body)
+    detail = re.sub(r"\s+", " ", str(detail)).strip()
+    return detail[:_DETAIL_LIMIT]
+
+
 def _post(path: str, *, api_key: str | None = None, **kwargs) -> httpx.Response:
     base = _base_url()
     if not base:
@@ -105,7 +156,14 @@ def _post(path: str, *, api_key: str | None = None, **kwargs) -> httpx.Response:
     except httpx.HTTPError as exc:
         raise ProviderError("无法连接云端模型服务") from exc
     if response.status_code < 200 or response.status_code >= 300:
-        raise ProviderError(f"云端模型服务返回错误（HTTP {response.status_code}）")
+        status = response.status_code
+        detail = _response_detail(response) or "上游未返回错误信息"
+        logger.warning("new-api %s 返回 HTTP %s: %s", path, status, detail)
+        message = f"云端模型服务返回错误（HTTP {status}）：{detail}"
+        request_id = _request_id(response)
+        if request_id:
+            message += f"（request_id={request_id}）"
+        raise ProviderError(message)
     return response
 
 
