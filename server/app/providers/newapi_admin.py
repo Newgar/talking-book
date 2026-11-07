@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from typing import Any
@@ -21,8 +22,12 @@ from typing import Any
 import httpx
 from sqlalchemy.orm import Session, object_session
 
+from ..billing import system_settings
 from ..config import settings
-from ..models import User
+from ..db import SessionLocal
+from ..models import User, generate_user_id
+
+logger = logging.getLogger("diandushu.newapi")
 
 __all__ = [
     "NewAPIError",
@@ -30,6 +35,8 @@ __all__ = [
     "ensure_models_available",
     "list_pricing_models",
     "ensure_user_token",
+    "sync_user_quota",
+    "points_to_quota",
     "get_request_log",
     "get_token_usage",
     "get_quota_per_unit",
@@ -64,6 +71,20 @@ def _admin_token() -> str:
     ).strip()
 
 
+def _admin_user_id() -> int:
+    """管理接口需要的 New-Api-User：环境变量优先，其次配置，默认 1。"""
+    raw = (os.getenv("NEWAPI_ADMIN_USER_ID") or "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value >= 1:
+            return value
+    fallback = int(getattr(settings, "newapi_admin_user_id", 1) or 1)
+    return fallback if fallback >= 1 else 1
+
+
 def _request(
     method: str,
     path: str,
@@ -83,6 +104,7 @@ def _request(
     headers = {
         "Accept": "application/json",
         "Authorization": f"Bearer {token}",
+        "New-Api-User": str(_admin_user_id()),
     }
     try:
         with httpx.Client(timeout=settings.newapi_timeout_seconds) as client:
@@ -101,9 +123,20 @@ def _request(
         raise NewAPIError("new-api 管理接口返回了非 JSON 内容") from exc
     if not isinstance(body, dict):
         raise NewAPIError("new-api 管理接口返回结构异常")
+    data = body.get("data")
+    message = str(body.get("message") or "")
+    code = body.get("code")
+    if isinstance(data, dict):
+        message = message or str(data.get("message") or "")
+        code = code if code is not None else data.get("code")
+    if code == "ACCESS_TOKEN_LEGACY_RETIRED" or "Legacy access tokens" in message:
+        raise NewAPIError(
+            "new-api 访问令牌已停用，请在个人设置 → 安全设置重新生成系统访问令牌"
+        )
     if body.get("success") is False:
-        message = str(body.get("message") or "未知错误")
-        raise NewAPIError(f"new-api 管理接口业务错误：{message}")
+        raise NewAPIError(
+            f"new-api 管理接口业务错误：{message or '未知错误'}"
+        )
     return body.get("data")
 
 
@@ -172,7 +205,8 @@ def ensure_models_available(
         raise ModelsNotFoundError("new-api 中找不到模型：" + "、".join(missing))
 
 
-def _find_token_id_by_name(name: str) -> int | None:
+def _find_token(name: str) -> dict | None:
+    """按名称精确搜索令牌，返回完整 item（包含 id 与需保留的字段）。"""
     data = _request(
         "GET",
         SEARCH_PATH,
@@ -181,55 +215,170 @@ def _find_token_id_by_name(name: str) -> int | None:
     items = data.get("items") if isinstance(data, dict) else None
     for item in items or []:
         if isinstance(item, dict) and item.get("name") == name:
-            value = item.get("id")
-            if isinstance(value, int):
-                return value
+            return item
     return None
 
 
-def ensure_user_token(user: User, db: Session | None = None) -> User:
-    """按 ``pb-{user.id}`` 懒建/复用 new-api 令牌，并回写 id 与明文 key。
+def _find_token_id_by_name(name: str) -> int | None:
+    """兼容旧调用：只取令牌 id。"""
+    item = _find_token(name)
+    value = item.get("id") if isinstance(item, dict) else None
+    return value if isinstance(value, int) else None
 
-    兼容两种调用顺序：``ensure_user_token(user, db)`` 与旧内部写法
-    ``ensure_user_token(db, user)``；省略 db 时尝试从 ORM 对象取当前会话。
+
+def _update_token(
+    item: dict, *, name: str, remain_quota: int
+) -> None:
+    """改名并同步额度；保留原令牌的有效配置，避免更新时被清空。"""
+    body: dict[str, Any] = {
+        "id": item.get("id"),
+        "name": name,
+        "remain_quota": int(remain_quota),
+        "unlimited_quota": False,
+        "expired_time": item.get("expired_time", -1),
+    }
+    if body["expired_time"] is None:
+        body["expired_time"] = -1
+    for key in (
+        "group",
+        "model_limits_enabled",
+        "model_limits",
+        "allow_ips",
+        "status",
+    ):
+        if key in item:
+            body[key] = item[key]
+    _request("PUT", CREATE_PATH, json=body)
+
+
+def _create_token(name: str, remain_quota: int) -> None:
+    _request(
+        "POST",
+        CREATE_PATH,
+        json={
+            "name": name,
+            "remain_quota": int(remain_quota),
+            "unlimited_quota": False,
+            "expired_time": -1,
+        },
+    )
+
+
+def points_to_quota(
+    points: float,
+    quota_per_unit: float | None = None,
+    price_per_unit: float | None = None,
+    points_per_yuan: float | None = None,
+) -> int:
+    """积分换算成 new-api quota：ceil(积分 / 每元积分 × 单价 × 每单位 quota)。"""
+    try:
+        value = float(points)
+    except (TypeError, ValueError):
+        return 0
+    if value <= 0:
+        return 0
+    per_unit = float(
+        quota_per_unit
+        if quota_per_unit is not None
+        else (settings.newapi_quota_per_unit or 500000)
+    )
+    price = float(
+        price_per_unit
+        if price_per_unit is not None
+        else (settings.newapi_price_per_unit or 1)
+    )
+    per_yuan = float(
+        points_per_yuan
+        if points_per_yuan is not None
+        else (settings.points_per_yuan or 100)
+    )
+    if per_unit <= 0 or price <= 0 or per_yuan <= 0:
+        return 0
+    return max(0, int(math.ceil(value / per_yuan * price * per_unit)))
+
+
+def ensure_user_token(user: User, db: Session | None = None) -> User:
+    """确保 new-api 令牌存在且名称为 ``user.user_id``，并回写 id 与明文 key。
+
+    迁移策略：先按 user_id 搜；找不到再按旧名 ``pb-{user.id}`` 搜，找到后
+    原地改名，不重新创建。兼容两种调用顺序：``ensure_user_token(user, db)``
+    与旧内部写法 ``ensure_user_token(db, user)``。
     """
     if isinstance(user, Session):  # type: ignore[unreachable]
         user, db = db, user  # type: ignore[assignment]
     if settings.mock_providers:
         return user
-    if user.newapi_token_id and user.newapi_token_key:
-        return user
 
     session = db or object_session(user)
-    name = f"pb-{user.id}"
-    token_id = user.newapi_token_id
-    if token_id is None:
-        token_id = _find_token_id_by_name(name)
-    if token_id is None:
-        _request(
-            "POST",
-            CREATE_PATH,
-            json={
-                "name": name,
-                "remain_quota": 0,
-                "unlimited_quota": False,
-                "expired_time": -1,
-            },
-        )
-        token_id = _find_token_id_by_name(name)
-        if token_id is None:
-            raise NewAPIError(f"建令牌后未回查到 id：name={name!r}")
-    if not user.newapi_token_key:
+    if not user.user_id:
+        user.user_id = generate_user_id()
+        if session is not None:
+            session.commit()
+
+    name = user.user_id
+    if session is not None:
+        per_yuan = system_settings.points_per_yuan(session)
+    else:
+        per_yuan = int(settings.points_per_yuan or 100)
+    try:
+        quota_per_unit = get_quota_per_unit()
+    except Exception:  # noqa: BLE001 - 取不到站点配置时回退本地默认值
+        quota_per_unit = float(settings.newapi_quota_per_unit or 500000)
+    quota = points_to_quota(
+        user.points_balance or 0,
+        quota_per_unit=quota_per_unit,
+        price_per_unit=settings.newapi_price_per_unit,
+        points_per_yuan=per_yuan,
+    )
+
+    item = _find_token(name)
+    if item is None and user.id is not None:
+        item = _find_token(f"pb-{user.id}")
+    if item is None:
+        _create_token(name, quota)
+        item = _find_token(name)
+        if not isinstance(item, dict):
+            raise NewAPIError(f"建令牌后未回查到：name={name!r}")
+    else:
+        _update_token(item, name=name, remain_quota=quota)
+        item["name"] = name
+
+    token_id = item.get("id")
+    if not isinstance(token_id, int):
+        raise NewAPIError(f"new-api 令牌缺少有效 id：name={name!r}")
+
+    previous_id = user.newapi_token_id
+    token_key = user.newapi_token_key
+    if not token_key or previous_id != token_id:
         key = _request("POST", TOKEN_KEY_PATH.format(token_id=token_id))
         token_key = key.get("key") if isinstance(key, dict) else None
         if not isinstance(token_key, str) or not token_key:
             raise NewAPIError(f"读取令牌 key 失败：token_id={token_id}")
-        user.newapi_token_key = token_key
+
     user.newapi_token_id = token_id
+    user.newapi_token_key = token_key
     if session is not None:
         session.commit()
         session.refresh(user)
     return user
+
+
+def sync_user_quota(user_id: int) -> None:
+    """把用户最新积分同步到 new-api 令牌额度（best-effort）。
+
+    积分操作提交后由 ``credits`` 的余额钩子调用。任何失败只记日志，
+    绝不影响本地积分结果；下一次积分变动或建令牌时会再纠正额度。
+    """
+    if settings.mock_providers:
+        return
+    try:
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            if user is None or user.role == "admin":
+                return
+            ensure_user_token(user, db)
+    except Exception as exc:  # noqa: BLE001 - 同步失败不能影响积分操作
+        logger.warning("同步 new-api 令牌额度失败 user=%s: %s", user_id, exc)
 
 
 def get_request_log(request_id: str) -> dict | None:

@@ -33,6 +33,7 @@ BAILIAN_REGION = "bailian_region"
 #: new-api 网关地址与管理员令牌：后台可改，写入后立即同步到进程环境。
 NEWAPI_BASE_URL = "newapi_base_url"
 NEWAPI_ADMIN_TOKEN = "newapi_admin_token"
+NEWAPI_ADMIN_USER_ID = "newapi_admin_user_id"
 
 _TTS_PROVIDERS = ("mock", "newapi", "doubao", "bailian")
 _BAILIAN_REGIONS = ("beijing", "singapore")
@@ -356,6 +357,35 @@ def set_newapi_admin_token(db: Session, value: object) -> str:
     return _write_secret(db, NEWAPI_ADMIN_TOKEN, "NEWAPI_ADMIN_TOKEN", value)
 
 
+def _positive_int(raw: str) -> int | None:
+    try:
+        value = int(str(raw or "").strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 1 else None
+
+
+def newapi_admin_user_id(db: Session) -> int:
+    """new-api 管理员数字 ID：数据库 → 环境变量 → 1。"""
+    value = _positive_int(_db_text(db, NEWAPI_ADMIN_USER_ID))
+    if value is not None:
+        return value
+    value = _positive_int(os.getenv("NEWAPI_ADMIN_USER_ID") or "")
+    return value if value is not None else 1
+
+
+def set_newapi_admin_user_id(db: Session, value: object) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("new-api 管理员 ID 必须是整数") from exc
+    if number < 1 or number > 2_147_483_647:
+        raise ValueError("new-api 管理员 ID 必须在 1 到 2147483647 之间")
+    _write(db, NEWAPI_ADMIN_USER_ID, number)
+    _apply_env("NEWAPI_ADMIN_USER_ID", str(number))
+    return number
+
+
 def apply_to_env(db: Session) -> None:
     """启动时把数据库里显式配置过的语音设置同步到环境变量。"""
     _apply_env("TTS_PROVIDER", _db_text(db, TTS_PROVIDER))
@@ -365,6 +395,7 @@ def apply_to_env(db: Session) -> None:
     _apply_env("BAILIAN_REGION", _db_text(db, BAILIAN_REGION))
     _apply_env("NEWAPI_BASE_URL", _db_text(db, NEWAPI_BASE_URL))
     _apply_env("NEWAPI_ADMIN_TOKEN", _db_text(db, NEWAPI_ADMIN_TOKEN))
+    _apply_env("NEWAPI_ADMIN_USER_ID", _db_text(db, NEWAPI_ADMIN_USER_ID))
 
 
 def snapshot(db: Session) -> dict:
@@ -387,4 +418,5 @@ def snapshot(db: Session) -> dict:
         "image_model": image_model(db),
         "newapi_base_url": newapi_base_url(db),
         "newapi_admin_token_configured": bool(newapi_admin_token(db)),
+        "newapi_admin_user_id": newapi_admin_user_id(db),
     }

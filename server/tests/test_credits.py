@@ -17,6 +17,18 @@ from helpers import (
 )
 
 
+def _install_hook(monkeypatch, hook) -> list[int]:
+    """装上假 hook 并收集收到的 user_id；monkeypatch 负责用例结束还原。"""
+    calls: list[int] = []
+
+    def recorder(user_id: int) -> None:
+        calls.append(user_id)
+        hook(user_id)
+
+    monkeypatch.setattr(credits, "_balance_hook", recorder)
+    return calls
+
+
 def test_credits_reserve_settle(client):
     created = register(client)
     user_id = created["user"]["id"]
@@ -129,3 +141,85 @@ def test_refund_is_idempotent(client):
         "refund",
     ]
     assert wallet_rows(user_id)[-1].type == "adjust"
+
+
+# ------------------------------------------------------------ 余额变动钩子
+
+
+def test_balance_hook_fires_on_real_changes_only(client, monkeypatch):
+    created = register(client)
+    user_id = created["user"]["id"]
+    assert grant(user_id, 100) == INITIAL_POINTS + 100
+
+    calls: list[int] = []
+    monkeypatch.setattr(credits, "_balance_hook", calls.append)
+
+    credits.reserve(user_id, 30, "task_hook_1")
+    assert calls == [user_id]
+    credits.reserve(user_id, 30, "task_hook_1")  # 幂等命中，不再触发
+    assert calls == [user_id]
+
+    credits.settle(user_id, "task_hook_1", 20)
+    assert calls == [user_id, user_id]
+    credits.settle(user_id, "task_hook_1", 20)  # 幂等命中，不再触发
+    assert calls == [user_id, user_id]
+
+    credits.reserve(user_id, 10, "task_hook_2")
+    assert calls == [user_id, user_id, user_id]
+    credits.refund(user_id, "task_hook_2")
+    assert calls == [user_id, user_id, user_id, user_id]
+    credits.refund(user_id, "task_hook_2")  # 幂等命中，不再触发
+    assert calls == [user_id, user_id, user_id, user_id]
+
+    credits.adjust(user_id, 5)
+    assert calls == [user_id, user_id, user_id, user_id, user_id]
+
+
+def test_recharge_triggers_balance_hook(client, monkeypatch):
+    created = register(client)
+    user_id = created["user"]["id"]
+
+    calls: list[int] = []
+    monkeypatch.setattr(credits, "_balance_hook", calls.append)
+
+    result = credits.recharge(user_id, 50)
+    assert result["balance_after"] == INITIAL_POINTS + 50
+    assert calls == [user_id]
+
+
+def test_balance_hook_failure_never_breaks_credits(client, monkeypatch):
+    created = register(client)
+    user_id = created["user"]["id"]
+    assert grant(user_id, 100) == INITIAL_POINTS + 100
+
+    attempted: list[int] = []
+
+    def boom(uid: int) -> None:
+        attempted.append(uid)
+        raise RuntimeError("模拟 new-api 同步失败")
+
+    monkeypatch.setattr(credits, "_balance_hook", boom)
+
+    reserved = credits.reserve(user_id, 30, "task_hook_fail")
+    assert reserved["balance_after"] == INITIAL_POINTS + 70
+    settled = credits.settle(user_id, "task_hook_fail", 20)
+    assert settled["balance_after"] == INITIAL_POINTS + 80
+    assert credits.balance_of(user_id) == INITIAL_POINTS + 80
+
+    credits.reserve(user_id, 10, "task_hook_fail_refund")
+    refunded = credits.refund(user_id, "task_hook_fail_refund")
+    assert refunded["balance_after"] == INITIAL_POINTS + 80
+
+    adjusted = credits.adjust(user_id, 5)
+    assert adjusted["balance_after"] == INITIAL_POINTS + 85
+
+    assert attempted == [user_id] * 5
+    assert balance_of(client, created["token"]) == INITIAL_POINTS + 85
+    assert [row.kind for row in ledger_rows(user_id)] == [
+        "adjust",
+        "reserve",
+        "settle",
+        "reserve",
+        "refund",
+        "adjust",
+    ]

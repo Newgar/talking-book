@@ -12,12 +12,34 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from sqlalchemy import text
 
 from ..db import engine
+
+logger = logging.getLogger("diandushu.credits")
+
+_balance_hook: Callable[[int], None] | None = None
+
+
+def set_balance_hook(hook: Callable[[int], None] | None) -> None:
+    """注册余额变动钩子（例如同步 new-api 令牌额度）；传 None 清除。"""
+    global _balance_hook
+    _balance_hook = hook
+
+
+def _notify_balance_change(user_id: int) -> None:
+    """余额已落库后通知钩子；钩子失败只记日志，绝不影响积分操作。"""
+    hook = _balance_hook
+    if hook is None:
+        return
+    try:
+        hook(user_id)
+    except Exception as exc:  # noqa: BLE001 - 钩子是 best-effort
+        logger.warning("余额变动钩子执行失败 user=%s: %s", user_id, exc)
 
 
 class CreditError(Exception):
@@ -223,6 +245,7 @@ def reserve(user_id: int, amount: int, task_id: str, reason: str = "任务预扣
         _set_balance(conn, user_id, balance_after)
         _append_ledger(conn, user_id, task_id, "reserve", -amount, balance_after, reason)
         conn.commit()
+        _notify_balance_change(user_id)
         return {
             "task_id": task_id,
             "amount": amount,
@@ -275,6 +298,7 @@ def settle(
             if isinstance(item, dict):
                 _append_usage(conn, user_id, task_id, balance_after, item)
         conn.commit()
+        _notify_balance_change(user_id)
         return {
             "task_id": task_id,
             "actual": actual,
@@ -311,6 +335,7 @@ def refund(user_id: int, task_id: str, reason: str = "任务失败退款") -> di
         )
         _append_wallet(conn, user_id, "adjust", reserved, balance_after, reason, task_id)
         conn.commit()
+        _notify_balance_change(user_id)
         return {
             "task_id": task_id,
             "refund": reserved,
@@ -346,6 +371,7 @@ def adjust(
             None,
         )
         conn.commit()
+        _notify_balance_change(user_id)
         return {"amount": amount, "balance_after": balance_after}
 
 

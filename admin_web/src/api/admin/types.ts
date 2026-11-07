@@ -9,6 +9,8 @@ export interface AdminUser {
   nickname: string;
   label?: string | null;
   role: string;
+  /** 16 位用户 UUID，格式 xxxx-xxxx-xxxx-xxxx，用作 new-api 令牌名称 */
+  user_id?: string;
   points_balance: number;
   balance?: number;
   newapi_token_id?: number | null;
@@ -111,6 +113,8 @@ export interface SystemSettings {
   newapi_base_url: string;
   /** 是否已配置 new-api 访问令牌（只读） */
   newapi_admin_token_configured: boolean;
+  /** new-api 管理员数字 ID，默认 1 */
+  newapi_admin_user_id: number;
   /** 只写不读：留空表示不修改，提交空串表示清除 */
   doubao_api_key?: string;
   bailian_api_key?: string;

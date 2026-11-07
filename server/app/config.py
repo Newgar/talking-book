@@ -43,6 +43,7 @@ class Settings:
     newapi_base_url: str = ""
     newapi_key: str = ""
     newapi_admin_token: str = ""
+    newapi_admin_user_id: int = 1
     newapi_tts_model: str = "tts-1"
     doubao_api_key: str = ""
     doubao_audio_base_url: str = "https://openspeech.bytedance.com"
@@ -79,6 +80,7 @@ def load_settings() -> Settings:
         newapi_base_url=os.getenv("NEWAPI_BASE_URL", ""),
         newapi_key=os.getenv("NEWAPI_KEY", ""),
         newapi_admin_token=os.getenv("NEWAPI_ADMIN_TOKEN", ""),
+        newapi_admin_user_id=_env_int("NEWAPI_ADMIN_USER_ID", 1),
         newapi_tts_model=os.getenv("NEWAPI_TTS_MODEL", "tts-1"),
         doubao_api_key=os.getenv("DOUBAO_API_KEY", ""),
         doubao_audio_base_url=os.getenv(

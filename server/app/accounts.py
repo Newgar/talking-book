@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import User, WalletTxn, utcnow
+from .models import User, WalletTxn, generate_user_id, utcnow
+from .providers import newapi_admin
 from .security import hash_password
+
+logger = logging.getLogger(__name__)
+
+
+def provision_user_token(user: User, db: Session) -> None:
+    """为用户预建/迁移 new-api 令牌；失败只记日志，绝不影响开户。"""
+    try:
+        newapi_admin.ensure_user_token(user, db)
+    except Exception as exc:  # noqa: BLE001 - 预建令牌不能阻塞账号创建
+        logger.warning("为用户 %s 预建 new-api 令牌失败：%s", user.id, exc)
 
 
 def admin_email() -> str:
@@ -23,6 +36,7 @@ def seed_admin(db: Session) -> User:
         user = User(
             email=email,
             password_hash=hash_password(settings.admin_password or "admin123"),
+            user_id=generate_user_id(),
             role="admin",
             label="管理员",
             points_balance=0,
@@ -60,6 +74,7 @@ def get_or_create_device_user(
     user = User(
         email=_device_email(device_id),
         password_hash="",
+        user_id=generate_user_id(),
         role="user",
         device_id=device_id,
         label=(label or "")[:100],
@@ -84,6 +99,7 @@ def get_or_create_device_user(
             )
         db.commit()
         db.refresh(user)
+        provision_user_token(user, db)
         return user, True
     except IntegrityError:
         # 并发开户：另一个请求已插入同一 device_id，回退为幂等读取。

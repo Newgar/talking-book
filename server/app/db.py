@@ -89,6 +89,7 @@ def migrate_sqlite() -> None:
     if not settings.database_url.startswith("sqlite"):
         return
     additions = {
+        "user_id": "VARCHAR(19)",
         "device_id": "VARCHAR(128)",
         "label": "VARCHAR(100) NOT NULL DEFAULT ''",
         "newapi_token_id": "INTEGER",
@@ -128,6 +129,33 @@ def migrate_sqlite() -> None:
             for name, ddl in additions.items():
                 if name not in columns:
                     conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
+            # 历史用户补齐对外 ID：先补值再建唯一索引，避免空串或 NULL 冲突。
+            from .models import generate_user_id
+
+            legacy_ids = conn.exec_driver_sql(
+                "SELECT id FROM users WHERE user_id IS NULL OR user_id = ''"
+            ).fetchall()
+            if legacy_ids:
+                used = {
+                    str(row[0])
+                    for row in conn.exec_driver_sql(
+                        "SELECT user_id FROM users "
+                        "WHERE user_id IS NOT NULL AND user_id <> ''"
+                    ).fetchall()
+                }
+                for (row_id,) in legacy_ids:
+                    value = generate_user_id()
+                    while value in used:
+                        value = generate_user_id()
+                    used.add(value)
+                    conn.exec_driver_sql(
+                        "UPDATE users SET user_id = ? WHERE id = ?",
+                        (value, row_id),
+                    )
+            conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_user_id "
+                "ON users (user_id)"
+            )
             conn.exec_driver_sql(
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_device_id "
                 "ON users (device_id)"

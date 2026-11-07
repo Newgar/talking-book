@@ -41,6 +41,11 @@ async def _voice_cleanup_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    from .billing import credits as billing_credits
+    from .providers import newapi_admin
+
+    # 积分变动后同步 new-api 令牌额度；同步失败只记日志，不影响本地积分。
+    billing_credits.set_balance_hook(newapi_admin.sync_user_quota)
     removed = store.cleanup_expired(settings.asset_ttl_hours)
     if removed:
         logger.info("启动清理过期临时资源：%s 个", removed)

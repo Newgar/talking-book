@@ -33,6 +33,7 @@ def test_admin_settings_defaults(client) -> None:
     assert body["bailian_tts_input_yuan_per_mtoken"] == pytest.approx(1.5)
     assert body["bailian_tts_output_yuan_per_mtoken"] == pytest.approx(12)
     assert body["tts_provider"] == "mock"
+    assert body["newapi_admin_user_id"] == 1
     assert body["doubao_api_key_configured"] is False
     assert body["bailian_api_key_configured"] is False
     # 模型不再作为可配置项暴露
@@ -277,6 +278,37 @@ def test_admin_saves_and_clears_newapi_admin_token(client) -> None:
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["settings"]["newapi_admin_token_configured"] is False
     assert "NEWAPI_ADMIN_TOKEN" not in os.environ
+
+
+def test_admin_saves_newapi_admin_user_id(client) -> None:
+    auth = _admin(client)
+
+    saved = client.put(
+        "/api/v1/admin/settings",
+        headers=auth,
+        json={"newapi_admin_user_id": 2},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["settings"]["newapi_admin_user_id"] == 2
+    # 保存后立即同步到进程环境，管理请求无需重启即可带新 ID
+    assert os.environ["NEWAPI_ADMIN_USER_ID"] == "2"
+
+    reread = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert reread["newapi_admin_user_id"] == 2
+
+
+def test_admin_rejects_invalid_newapi_admin_user_id(client) -> None:
+    auth = _admin(client)
+    for bad in (0, -1, 2_147_483_648):
+        response = client.put(
+            "/api/v1/admin/settings",
+            headers=auth,
+            json={"newapi_admin_user_id": bad},
+        )
+        assert response.status_code == 422, response.text
+
+    body = client.get("/api/v1/admin/settings", headers=auth).json()["settings"]
+    assert body["newapi_admin_user_id"] == 1
 
 
 def test_admin_model_validation_uses_submitted_base_url(client, monkeypatch) -> None:

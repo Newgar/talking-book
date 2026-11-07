@@ -125,6 +125,20 @@
               </el-button>
             </el-form-item>
 
+            <el-form-item label="管理员 ID">
+              <el-input-number
+                v-model="form.newapi_admin_user_id"
+                :min="1"
+                :max="2147483647"
+                :precision="0"
+                :step="1"
+                controls-position="right"
+              />
+              <span class="form-hint">
+                new-api 用户 ID，用于管理接口的 New-Api-User 头，通常是 1
+              </span>
+            </el-form-item>
+
             <p class="form-tip">保存时会向 new-api 校验模型名，找不到无法保存</p>
 
             <el-form-item label="文本模型">
@@ -309,6 +323,7 @@ const form = reactive<SystemSettings>({
   image_model: "",
   newapi_base_url: "",
   newapi_admin_token_configured: false,
+  newapi_admin_user_id: 1,
   doubao_api_key: "",
   bailian_api_key: "",
   newapi_admin_token: "",
@@ -371,6 +386,7 @@ async function load(): Promise<void> {
     form.newapi_base_url = settings.newapi_base_url ?? "";
     form.newapi_admin_token_configured =
       settings.newapi_admin_token_configured ?? false;
+    form.newapi_admin_user_id = settings.newapi_admin_user_id ?? 1;
     resetSecretFields();
     origin.value = { ...settings };
   } catch (error) {
@@ -413,6 +429,7 @@ async function submit(): Promise<void> {
       text_model: form.text_model,
       image_model: form.image_model,
       newapi_base_url: form.newapi_base_url,
+      newapi_admin_user_id: form.newapi_admin_user_id,
     };
     // 密钥：未填写且未点清除时不提交，避免把已保存的 Key 冲掉。
     if (clearDoubaoKey.value) {
@@ -438,6 +455,7 @@ async function submit(): Promise<void> {
     form.newapi_base_url = settings.newapi_base_url ?? "";
     form.newapi_admin_token_configured =
       settings.newapi_admin_token_configured ?? false;
+    form.newapi_admin_user_id = settings.newapi_admin_user_id ?? 1;
     resetSecretFields();
     origin.value = { ...settings };
     ElMessage.success("设置已保存");

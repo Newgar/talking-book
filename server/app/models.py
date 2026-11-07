@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
@@ -25,10 +26,20 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def generate_user_id() -> str:
+    """生成对外的用户 ID：16 位十六进制，每 4 位用连字符分隔。"""
+    raw = uuid.uuid4().hex[:16]
+    return "-".join(raw[index : index + 4] for index in range(0, 16, 4))
+
+
 class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 对外用户 ID 与 new-api 令牌名；内部主键 id 保持不变。
+    user_id: Mapped[str] = mapped_column(
+        String(19), unique=True, index=True, nullable=False
+    )
     # 旧字段保留为可空：设备码开户后不再使用邮箱密码登录。
     email: Mapped[str | None] = mapped_column(
         String(200), unique=True, index=True, nullable=True
@@ -260,6 +271,7 @@ def user_nickname(user: User) -> str:
 def user_public(user: User) -> dict:
     return {
         "id": user.id,
+        "user_id": user.user_id,
         "nickname": user_nickname(user),
         "label": user.label,
         "role": user.role,

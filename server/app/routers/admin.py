@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
-from ..accounts import find_admin, seed_admin
+from ..accounts import find_admin, provision_user_token, seed_admin
 from ..billing import credits, system_settings
 from ..config import settings
 from ..db import get_db
@@ -24,6 +24,7 @@ from ..models import (
     TemplateMeta,
     User,
     WalletTxn,
+    generate_user_id,
     ledger_public,
     price_public,
     usage_public,
@@ -97,6 +98,9 @@ class SettingsIn(BaseModel):
     newapi_base_url: str | None = Field(default=None, max_length=500)
     # None/缺省 = 保留；"" = 清除；非空 = 覆盖
     newapi_admin_token: str | None = None
+    newapi_admin_user_id: int | None = Field(
+        default=None, ge=1, le=2_147_483_647
+    )
     # None/缺省 = 不修改；"" = 清除；非空 = 覆盖并到 new-api 校验存在性
     text_model: str | None = Field(default=None, max_length=200)
     image_model: str | None = Field(default=None, max_length=200)
@@ -324,6 +328,7 @@ def create_user(body: AdminUserIn, db: Session = Depends(get_db)) -> dict:
     user = User(
         email=email,
         password_hash=hash_password(body.password),
+        user_id=generate_user_id(),
         role=body.role,
         points_balance=0,
         balance=0,
@@ -334,6 +339,7 @@ def create_user(body: AdminUserIn, db: Session = Depends(get_db)) -> dict:
     if body.initial_credits:
         credits.recharge(user.id, body.initial_credits, "管理员开通赠送")
         db.refresh(user)
+    provision_user_token(user, db)
     return user_public(user)
 
 
@@ -632,6 +638,10 @@ def update_system_settings(body: SettingsIn, db: Session = Depends(get_db)) -> d
         # 令牌区分「未提交」与「提交空串」：前者保留，后者清除。
         if "newapi_admin_token" in body.model_fields_set:
             system_settings.set_newapi_admin_token(db, body.newapi_admin_token or "")
+        if body.newapi_admin_user_id is not None:
+            system_settings.set_newapi_admin_user_id(
+                db, body.newapi_admin_user_id
+            )
         if text_model is not None:
             system_settings.set_text_model(db, text_model)
         if image_model is not None:

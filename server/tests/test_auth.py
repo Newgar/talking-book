@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from app.providers import newapi_admin
 from helpers import (
@@ -15,6 +16,8 @@ from helpers import (
     wait_task,
     wallet_rows,
 )
+
+USER_ID_RE = re.compile(r"^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$")
 
 
 def test_device_register_creates_account_and_grants_points(client):
@@ -31,6 +34,7 @@ def test_device_register_creates_account_and_grants_points(client):
     assert user["role"] == "user"
     assert user["points_balance"] == INITIAL_POINTS
     assert user["label"] == "客厅平板"
+    assert USER_ID_RE.match(user["user_id"])
     assert user["device_id_masked"] != device_id
     assert device_id not in json.dumps(body, ensure_ascii=False)
 
@@ -86,6 +90,7 @@ def test_userinfo_fields(client):
 
     required = {
         "id",
+        "user_id",
         "nickname",
         "role",
         "device_id_masked",
@@ -97,6 +102,8 @@ def test_userinfo_fields(client):
     }
     assert required <= set(info)
     assert info["id"] == created["user"]["id"]
+    assert info["user_id"] == created["user"]["user_id"]
+    assert USER_ID_RE.match(info["user_id"])
     assert info["nickname"] == "测试设备"
     assert info["newapi_token_id"] is None
     assert info["created_at"].endswith("Z")
@@ -119,6 +126,7 @@ def test_admin_login_and_permissions(client):
 
     admin = admin_login(client)
     assert admin["user"]["role"] == "admin"
+    assert USER_ID_RE.match(admin["user"]["user_id"])
     users = client.get("/api/v1/admin/users", headers=headers(admin["token"]))
     assert users.status_code == 200
     assert users.json()["total"] >= 1
@@ -130,6 +138,23 @@ def test_admin_login_and_permissions(client):
 
     anonymous = client.get("/api/v1/admin/users")
     assert anonymous.status_code == 401
+
+
+def test_admin_create_user_has_user_id(client):
+    admin = admin_login(client)
+    response = client.post(
+        "/api/v1/admin/users",
+        headers=headers(admin["token"]),
+        json={
+            "email": "new-user@example.com",
+            "password": "secret123",
+            "role": "user",
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert USER_ID_RE.match(body["user_id"])
+    assert body["id"] > 0
 
 
 def test_mock_mode_never_calls_newapi(client, monkeypatch):

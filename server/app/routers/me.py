@@ -59,6 +59,7 @@ def userinfo(
     ).all()
     return {
         "id": user.id,
+        "user_id": user.user_id,
         "nickname": user_public(user)["nickname"],
         "role": user.role,
         "device_id_masked": user_public(user)["device_id_masked"],

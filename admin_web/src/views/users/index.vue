@@ -46,6 +46,11 @@
         height="100%"
       >
         <el-table-column prop="id" label="ID" width="72" />
+        <el-table-column prop="user_id" label="用户ID" min-width="190">
+          <template #default="{ row }">
+            <span class="mono">{{ row.user_id || "—" }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="昵称" min-width="150">
           <template #default="{ row }">
             <div class="user-cell">

@@ -44,8 +44,9 @@ new-api 地址与访问令牌也由后台「系统设置」维护，环境变量
 | `JWT_SECRET` | 开发用默认值 | JWT 签名密钥，生产必须替换 |
 | `MOCK_PROVIDERS` | `1` | `1` 时使用确定性 mock，不联网 |
 | `NEWAPI_BASE_URL` | 空 | new-api 网关地址；后台系统设置优先 |
-| `NEWAPI_KEY` | 空 | 服务端兜底模型密钥 |
-| `NEWAPI_ADMIN_TOKEN` | 空 | new-api 管理令牌（建令牌、查日志）；后台系统设置优先 |
+| `NEWAPI_KEY` | 空 | 服务端兜底模型密钥（不是系统访问令牌） |
+| `NEWAPI_ADMIN_TOKEN` | 空 | new-api 系统访问令牌（建令牌、查日志）；后台系统设置优先 |
+| `NEWAPI_ADMIN_USER_ID` | `1` | new-api 管理员数字 ID，管理接口 `New-Api-User` 头；后台系统设置优先 |
 | `POINTS_PER_YUAN` | `100` | 每元换算积分 |
 | `NEWAPI_QUOTA_PER_UNIT` | `500000` | quota 换算系数回退值 |
 | `NEWAPI_PRICE_PER_UNIT` | `1` | 上游单价系数 |
