@@ -312,15 +312,48 @@ def wallet_txn_public(txn: WalletTxn) -> dict:
     }
 
 
+#: 百炼自定义音色（voice-enrollment）的模型名前缀，用于区分音色生成与普通语音合成。
+VOICE_ENROLLMENT_PREFIX = "voice-enrollment"
+
+
+def usage_type(entry) -> str:
+    """把用量记录归类为后台展示用的四种类型。
+
+    - ``image`` → 图片生成；
+    - ``tts`` 且模型以 voice-enrollment 开头 → 音色生成，其余 → 音频生成；
+    - 其它（含 ``text``）→ 文本生成。
+    """
+    modality = (getattr(entry, "modality", "") or "").strip().lower()
+    model = (getattr(entry, "model", "") or "").strip()
+    if modality == "image":
+        return "image"
+    if modality == "tts":
+        if model.startswith(VOICE_ENROLLMENT_PREFIX):
+            return "voice"
+        return "audio"
+    return "text"
+
+
+USAGE_TYPE_LABELS = {
+    "text": "文本生成",
+    "image": "图片生成",
+    "audio": "音频生成",
+    "voice": "音色生成",
+}
+
+
 def usage_public(entry: AiUsageLedger) -> dict:
     points = entry.points
     cost_points = float(entry.cost_points or 0)
+    entry_type = usage_type(entry)
     return {
         "id": entry.id,
         "user_id": entry.user_id,
         "task_id": entry.task_id,
         "modality": entry.modality,
         "model": entry.model,
+        "type": entry_type,
+        "type_label": USAGE_TYPE_LABELS[entry_type],
         "qty": float(entry.qty or 0),
         "unit": entry.unit or "",
         "points": points,

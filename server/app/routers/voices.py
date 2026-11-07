@@ -179,7 +179,7 @@ def create_voice(
                     user.id,
                     reference,
                     points,
-                    "音色创建",
+                    "音色生成",
                     usage=[_usage_entry(points, cost_yuan, ratio)],
                 )
             except credits.CreditError as exc:
@@ -252,7 +252,7 @@ def rebuild_voice(
                 user.id,
                 holder["reference"],
                 points,
-                "音色重建",
+                "音色生成",
                 usage=[_usage_entry(points, cost_yuan, ratio)],
             )
         except credits.CreditError as exc:
@@ -427,7 +427,7 @@ def preview_voice(
 
     if reserved > 0:
         try:
-            credits.settle(user.id, reference, actual, "音色预览", usage=usage)
+            credits.settle(user.id, reference, actual, "音色试听", usage=usage)
         except credits.CreditError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -485,7 +485,7 @@ def reroll_voice(
                 user.id,
                 reference,
                 actual,
-                "音色重抽",
+                "音色试听",
                 usage=[
                     _preview_entry(
                         "tts", bailian_voices.current_model(), float(result["seconds"]),

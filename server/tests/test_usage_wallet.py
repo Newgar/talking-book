@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -84,10 +85,17 @@ def test_usage_ledger_written_after_task(client):
     detail = client.get("/api/v1/usage", headers=auth)
     assert detail.status_code == 200, detail.text
     body = detail.json()
+    # 任务先落 done、随后才写用量账本，轮询等待结算事务完成。
+    deadline = time.time() + 5.0
+    while body["total"] < 2 and time.time() < deadline:
+        time.sleep(0.02)
+        body = client.get("/api/v1/usage", headers=auth).json()
     assert body["total"] == 2
     row = body["usage"][0]
     assert row["task_id"] == finished["task_id"]
     assert row["modality"] == "image"
+    assert row["type"] == "image"
+    assert row["type_label"] == "图片生成"
     assert row["qty"] == 1
     assert row["points"] == 12
     assert row["model"] == "mock"
@@ -118,6 +126,8 @@ def test_usage_ledger_written_after_task(client):
     items = stats.json()["items"]
     assert len(items) == 1
     assert items[0]["modality"] == "image"
+    assert items[0]["type"] == "image"
+    assert items[0]["type_label"] == "图片生成"
     assert items[0]["calls"] == 2
     assert items[0]["points"] == 24
 
@@ -127,6 +137,42 @@ def test_usage_ledger_written_after_task(client):
     )
     assert target["usage_total_points"] == 24
     assert target["usage_total_calls"] == 2
+
+
+def test_task_settlement_notes_use_usage_type(client):
+    created = register(client)
+    auth = headers(created["token"])
+    user_id = created["user"]["id"]
+
+    image = client.post(
+        "/api/v1/tasks",
+        headers=auth,
+        json={
+            "type": "image",
+            "payload": {"pages": [{"number": 1, "prompt": "第一页"}]},
+        },
+    )
+    assert image.status_code == 200, image.text
+    finished = wait_task(client, created["token"], image.json()["task_id"])
+    assert finished["status"] == "done", finished
+
+    outline = client.post(
+        "/api/v1/books/outline",
+        headers=auth,
+        json={"theme": "森林运动会", "page_count": 3},
+    )
+    assert outline.status_code == 200, outline.text
+
+    consume_notes = [
+        row.note for row in wallet_rows(user_id) if row.type == "consume"
+    ]
+    deadline = time.time() + 5.0
+    while len(consume_notes) < 2 and time.time() < deadline:
+        time.sleep(0.02)
+        consume_notes = [
+            row.note for row in wallet_rows(user_id) if row.type == "consume"
+        ]
+    assert consume_notes == ["图片生成", "文本生成"]
 
 
 def test_settle_writes_each_usage_row(client):

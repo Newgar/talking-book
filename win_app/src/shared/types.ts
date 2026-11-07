@@ -235,6 +235,9 @@ export interface AccountUsageSummary {
 /** 单条 AI 用量记录（`recent_usage` / `GET /account/usage`）。 */
 export interface AccountUsageItem {
   id?: number
+  /** text / image / audio / voice。 */
+  type?: string
+  type_label?: string
   modality?: string
   model?: string
   qty?: number

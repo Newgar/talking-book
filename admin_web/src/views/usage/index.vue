@@ -18,15 +18,15 @@
       :closable="false"
     />
 
-    <div v-if="modalityStats.length" class="modality-bar">
-      <span class="text-13px text-[var(--el-text-color-secondary)]">模态分布</span>
+    <div v-if="typeStats.length" class="type-bar">
+      <span class="text-13px text-[var(--el-text-color-secondary)]">类型分布</span>
       <el-tag
-        v-for="item in modalityStats"
-        :key="item.modality"
-        :type="modalityTagType(item.modality)"
+        v-for="item in typeStats"
+        :key="item.type"
+        :type="typeTagType(item.type)"
         effect="plain"
       >
-        {{ modalityLabel(item.modality) }} · {{ formatInt(item.calls) }} 次 /
+        {{ item.label }} · {{ formatInt(item.calls) }} 次 /
         {{ formatInt(item.points) }} 积分
       </el-tag>
     </div>
@@ -57,11 +57,11 @@
           />
         </el-select>
 
-        <span class="filter-bar__label">模态</span>
-        <el-select v-model="modality" placeholder="全部模态" class="w-140px">
-          <el-option label="全部模态" value="" />
+        <span class="filter-bar__label">类型</span>
+        <el-select v-model="usageType" placeholder="全部类型" class="w-140px">
+          <el-option label="全部类型" value="" />
           <el-option
-            v-for="item in MODALITY_OPTIONS"
+            v-for="item in USAGE_TYPE_OPTIONS"
             :key="item.value"
             :label="item.label"
             :value="item.value"
@@ -87,6 +87,15 @@
         </div>
       </div>
 
+      <div class="usage-summary">
+        <span>当前筛选：{{ formatInt(summary.calls) }} 次</span>
+        <span>{{ formatInt(summary.points) }} 积分</span>
+        <span>成本 {{ formatSummaryYuan(summary.cost_yuan) }} 元</span>
+        <span>
+          Tokens {{ formatInt(summary.prompt_tokens) }} / {{ formatInt(summary.completion_tokens) }}
+        </span>
+      </div>
+
       <el-table
         v-loading="loading"
         :data="entries"
@@ -98,16 +107,11 @@
         <el-table-column label="用户" min-width="160">
           <template #default="{ row }">{{ userLabel(row.user_id) }}</template>
         </el-table-column>
-        <el-table-column label="模态" width="90">
+        <el-table-column label="类型" width="110">
           <template #default="{ row }">
-            <el-tag :type="modalityTagType(row.modality)" effect="plain">
-              {{ modalityLabel(row.modality) }}
+            <el-tag :type="typeTagType(row.type || row.modality)" effect="plain">
+              {{ row.type_label || typeLabel(row.type || row.modality) }}
             </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="模型" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span class="mono">{{ row.model || "—" }}</span>
           </template>
         </el-table-column>
         <el-table-column label="数量" width="110" align="right">
@@ -163,41 +167,57 @@
 <script setup lang="ts">
 import { fetchUsage, fetchUsageStats, fetchUsers } from "@/api/admin";
 import { errorMessage } from "@/utils/http-error";
-import type { AdminUser, UsageEntry, UsageStat } from "@/api/admin/types";
+import type {
+  AdminUser,
+  UsageEntry,
+  UsageStat,
+  UsageSummary,
+} from "@/api/admin/types";
 
 defineOptions({ name: "Usage" });
 
 const entries = ref<UsageEntry[]>([]);
 const users = ref<AdminUser[]>([]);
 const stats = ref<UsageStat[]>([]);
+const summary = ref<UsageSummary>({
+  calls: 0,
+  points: 0,
+  cost_yuan: 0,
+  cost_points: 0,
+  prompt_tokens: 0,
+  completion_tokens: 0,
+});
 const loading = ref(false);
 const statsLoading = ref(false);
 const loadError = ref("");
 const statsError = ref("");
 
 const userId = ref<number | null>(null);
-const modality = ref("");
+const usageType = ref("");
 const dateRange = ref<[string, string] | null>(null);
 const page = ref(1);
 const pageSize = ref(50);
 const total = ref(0);
 
-const MODALITY_OPTIONS = [
-  { value: "text", label: "文本" },
-  { value: "image", label: "图片" },
-  { value: "tts", label: "语音" },
-];
+const USAGE_TYPE_OPTIONS = [
+  { value: "text", label: "文本生成", tag: "primary" },
+  { value: "image", label: "图片生成", tag: "success" },
+  { value: "audio", label: "音频生成", tag: "warning" },
+  { value: "voice", label: "音色生成", tag: "info" },
+] as const;
 
-function modalityLabel(value: string): string {
+function typeLabel(value?: string | null): string {
   if (!value) return "—";
-  return MODALITY_OPTIONS.find((item) => item.value === value)?.label ?? value;
+  // 兼容旧数据的 modality 取值：tts 对应「音频生成」
+  if (value === "tts") return "音频生成";
+  return USAGE_TYPE_OPTIONS.find((item) => item.value === value)?.label ?? value;
 }
 
-function modalityTagType(value: string): "primary" | "success" | "warning" | "info" {
-  if (value === "text") return "primary";
-  if (value === "image") return "success";
+function typeTagType(value?: string | null): "primary" | "success" | "warning" | "info" {
   if (value === "tts") return "warning";
-  return "info";
+  return (
+    USAGE_TYPE_OPTIONS.find((item) => item.value === value)?.tag ?? "info"
+  );
 }
 
 const statsTotals = computed(() =>
@@ -238,15 +258,20 @@ const statCards = computed(() => [
   },
 ]);
 
-const modalityStats = computed(() => {
-  const grouped = new Map<string, { calls: number; points: number }>();
+const typeStats = computed(() => {
+  const grouped = new Map<string, { label: string; calls: number; points: number }>();
   stats.value.forEach((item) => {
-    const current = grouped.get(item.modality) ?? { calls: 0, points: 0 };
+    const type = item.type || item.modality || "";
+    const current = grouped.get(type) ?? {
+      label: item.type_label || typeLabel(type),
+      calls: 0,
+      points: 0,
+    };
     current.calls += item.calls ?? 0;
     current.points += item.points ?? 0;
-    grouped.set(item.modality, current);
+    grouped.set(type, current);
   });
-  return [...grouped.entries()].map(([value, data]) => ({ modality: value, ...data }));
+  return [...grouped.entries()].map(([type, data]) => ({ type, ...data }));
 });
 
 function formatInt(value?: number | null): string {
@@ -271,6 +296,12 @@ function unitLabel(unit?: string | null): string {
 function formatYuan(value?: number | null): string {
   const number = Number(value ?? 0);
   return number ? number.toFixed(4) : "—";
+}
+
+/** 汇总条无数据时显示 0，而非占位符。 */
+function formatSummaryYuan(value?: number | null): string {
+  const number = Number(value ?? 0);
+  return number ? number.toFixed(4) : "0";
 }
 
 function formatDate(value?: string | null): string {
@@ -312,7 +343,7 @@ async function loadUsage(): Promise<void> {
   try {
     const result = await fetchUsage({
       userId: userId.value,
-      modality: modality.value,
+      type: usageType.value,
       from: dateRange.value?.[0],
       to: dateRange.value?.[1],
       limit: pageSize.value,
@@ -320,9 +351,18 @@ async function loadUsage(): Promise<void> {
     });
     entries.value = result.items;
     total.value = result.total;
+    summary.value = result.summary;
   } catch (error) {
     entries.value = [];
     total.value = 0;
+    summary.value = {
+      calls: 0,
+      points: 0,
+      cost_yuan: 0,
+      cost_points: 0,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+    };
     loadError.value = `用量明细加载失败：${errorMessage(error)}`;
   } finally {
     loading.value = false;
@@ -336,7 +376,7 @@ function applyFilter(): void {
 
 function resetFilter(): void {
   userId.value = null;
-  modality.value = "";
+  usageType.value = "";
   dateRange.value = null;
   applyFilter();
 }
@@ -379,7 +419,23 @@ onMounted(refresh);
   }
 }
 
-.modality-bar {
+.usage-summary {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+
+  > * {
+    flex: 0 0 auto;
+  }
+}
+
+.type-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;

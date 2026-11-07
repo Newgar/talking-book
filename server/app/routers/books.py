@@ -75,7 +75,7 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
             reserved=cost,
             ratio=system_settings.points_per_yuan(db),
         )
-        credits.settle(user.id, task.id, actual, usage=usage_entries)
+        credits.settle(user.id, task.id, actual, "文本生成", usage=usage_entries)
     except (ProviderError, ValueError) as exc:
         _mark_failed(db, task, str(exc))
         raise HTTPException(status_code=502, detail=f"大纲生成失败：{exc}") from exc
@@ -110,7 +110,7 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
 
 def _mark_failed(db: Session, task: Task, message: str) -> None:
     try:
-        credits.refund(task.user_id, task.id, "大纲生成失败退款")
+        credits.refund(task.user_id, task.id, "文本生成失败退款")
     except credits.CreditError:
         pass
     db.refresh(task)

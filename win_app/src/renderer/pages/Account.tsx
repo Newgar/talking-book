@@ -7,6 +7,7 @@ import type {
 } from '../../shared/types'
 import { accountApi, settingsApi, toChineseError } from '../api/local'
 import { filterByDateRange, paginateItems } from '../lib/accountFilters'
+import { USAGE_TYPE_OPTIONS, usageTypeLabel, usageTypeOf } from '../lib/usage'
 import {
   Badge,
   EmptyState,
@@ -22,17 +23,6 @@ type Tab = 'usage' | 'ledger'
 const PAGE_SIZE = 10
 /** win_py 单页上限 200 条，先取满再在前端筛选 / 分页。 */
 const MAX_ROWS = 200
-
-const MODALITY_LABEL: Record<string, string> = {
-  image: '插图',
-  images: '插图',
-  tts: '配音',
-  audio: '配音',
-  text: '文案',
-  outline: '大纲',
-  chat: '对话',
-  video: '视频'
-}
 
 const LEDGER_TYPE_LABEL: Record<string, string> = {
   recharge: '充值',
@@ -53,12 +43,6 @@ function formatTime(value?: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleString('zh-CN', { hour12: false })
-}
-
-function modalityLabel(value?: string): string {
-  const key = (value || '').trim().toLowerCase()
-  if (!key) return '未知'
-  return MODALITY_LABEL[key] || value || '未知'
 }
 
 function ledgerTypeLabel(value?: string): string {
@@ -85,6 +69,7 @@ export function Account() {
   const [listError, setListError] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
+  const [usageType, setUsageType] = useState('')
   const [usagePage, setUsagePage] = useState(1)
   const [ledgerPage, setLedgerPage] = useState(1)
 
@@ -145,7 +130,7 @@ export function Account() {
   useEffect(() => {
     setUsagePage(1)
     setLedgerPage(1)
-  }, [dateFrom, dateTo])
+  }, [dateFrom, dateTo, usageType])
 
   async function refreshAccount() {
     setRefreshing(true)
@@ -172,9 +157,16 @@ export function Account() {
   const usage = account?.usage ?? {}
   const recentUsage = account?.recent_usage ?? []
 
-  const filtering = Boolean(dateFrom || dateTo)
+  const filtering = Boolean(dateFrom || dateTo || usageType)
   const range = { from: dateFrom, to: dateTo }
-  const filteredUsage = filterByDateRange(usageItems, range)
+  const filteredUsage = filterByDateRange(usageItems, range).filter(
+    (item) => !usageType || usageTypeOf(item) === usageType
+  )
+  const filteredUsagePoints = filteredUsage.reduce(
+    (sum, item) =>
+      sum + (typeof item.points === 'number' && Number.isFinite(item.points) ? item.points : 0),
+    0
+  )
   const filteredLedger = filterByDateRange(ledgerItems, range)
   const usageView = paginateItems(filteredUsage, usagePage, PAGE_SIZE)
   const ledgerView = paginateItems(filteredLedger, ledgerPage, PAGE_SIZE)
@@ -190,6 +182,7 @@ export function Account() {
   function clearFilters() {
     setDateFrom('')
     setDateTo('')
+    setUsageType('')
   }
 
   return (
@@ -266,10 +259,7 @@ export function Account() {
               <ul className="usage-list">
                 {recentUsage.map((item, index) => (
                   <li key={`${item.id ?? 'recent'}-${index}`} className="usage-row">
-                    <Badge tone="muted">{modalityLabel(item.modality)}</Badge>
-                    <span className="usage-model" title={item.model || ''}>
-                      {item.model || '未记录模型'}
-                    </span>
+                    <Badge tone="muted">{usageTypeLabel(item)}</Badge>
                     <span className="usage-points">{formatPoints(item.points)} 积分</span>
                     <span className="muted small">{formatTime(item.created_at)}</span>
                   </li>
@@ -319,6 +309,19 @@ export function Account() {
                   onChange={(event) => setDateTo(event.target.value)}
                 />
               </label>
+              {tab === 'usage' ? (
+                <label className="field">
+                  <span>类型</span>
+                  <select value={usageType} onChange={(event) => setUsageType(event.target.value)}>
+                    <option value="">全部类型</option>
+                    {USAGE_TYPE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <button
                 type="button"
                 className="button button-small"
@@ -329,7 +332,14 @@ export function Account() {
               </button>
               <span className="muted small">
                 {filtering
-                  ? `已按日期筛选：${dateFrom || '不限'} 至 ${dateTo || '不限'}`
+                  ? `已筛选：${dateFrom || dateTo ? `${dateFrom || '不限'} 至 ${dateTo || '不限'}` : '不限日期'}${
+                      usageType
+                        ? ` · ${
+                            USAGE_TYPE_OPTIONS.find((option) => option.value === usageType)?.label ??
+                            usageType
+                          }`
+                        : ''
+                    }`
                   : '按创建时间筛选，起止日期都包含当天'}
               </span>
             </div>
@@ -356,32 +366,35 @@ export function Account() {
             ) : currentView.total === 0 ? (
               <EmptyState
                 icon="🔍"
-                title="该日期范围内没有记录"
-                description="请调整开始 / 结束日期，或点击「清除筛选」查看全部记录。"
+                title="当前筛选条件下没有记录"
+                description="请调整日期或类型条件，或点击「清除筛选」查看全部记录。"
               />
             ) : (
               <div className="table-wrap">
                 {tab === 'usage' ? (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>模态</th>
-                        <th>模型</th>
-                        <th>积分</th>
-                        <th>时间</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {usageView.items.map((item, index) => (
-                        <tr key={`usage-${item.id ?? index}`}>
-                          <td>{modalityLabel(item.modality)}</td>
-                          <td>{item.model || '未记录模型'}</td>
-                          <td>{formatPoints(item.points)}</td>
-                          <td className="muted small">{formatTime(item.created_at)}</td>
+                  <>
+                    <div className="usage-summary muted small">
+                      共 {filteredUsage.length} 次 / {formatPoints(filteredUsagePoints)} 积分
+                    </div>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>类型</th>
+                          <th>积分</th>
+                          <th>时间</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {usageView.items.map((item, index) => (
+                          <tr key={`usage-${item.id ?? index}`}>
+                            <td>{usageTypeLabel(item)}</td>
+                            <td>{formatPoints(item.points)}</td>
+                            <td className="muted small">{formatTime(item.created_at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
                 ) : (
                   <table className="data-table">
                     <thead>

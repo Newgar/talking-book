@@ -293,6 +293,8 @@ function normalizeUsageItem(raw: unknown): AccountUsageItem | null {
   const item = raw as Record<string, unknown>
   return {
     id: typeof item.id === 'number' ? item.id : undefined,
+    type: typeof item.type === 'string' ? item.type : '',
+    type_label: typeof item.type_label === 'string' ? item.type_label : '',
     modality: typeof item.modality === 'string' ? item.modality : '',
     model: typeof item.model === 'string' ? item.model : '',
     qty: item.qty === undefined ? undefined : toNumber(item.qty),

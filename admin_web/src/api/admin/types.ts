@@ -38,6 +38,8 @@ export interface UsageEntry {
   user_id: number;
   task_id?: string | null;
   modality: string;
+  type?: string;
+  type_label?: string;
   model?: string | null;
   qty: number;
   unit?: string | null;
@@ -56,9 +58,25 @@ export interface UsageEntry {
   created_at?: string | null;
 }
 
+/** 当前筛选条件下的用量汇总，不受分页影响。 */
+export interface UsageSummary {
+  calls: number;
+  points: number;
+  cost_yuan: number;
+  cost_points: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface UsagePage extends Paged<UsageEntry> {
+  summary: UsageSummary;
+}
+
 export interface UsageStat {
   date: string;
   modality: string;
+  type?: string;
+  type_label?: string;
   calls: number;
   points: number;
   prompt_tokens: number;

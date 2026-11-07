@@ -58,6 +58,8 @@ describe('account api', () => {
             id: 1,
             modality: 'image',
             model: 'flux',
+            type: 'image',
+            type_label: '图片生成',
             points: 20,
             created_at: '2026-11-02T10:00:00Z'
           }
@@ -80,6 +82,8 @@ describe('account api', () => {
         id: 1,
         modality: 'image',
         model: 'flux',
+        type: 'image',
+        type_label: '图片生成',
         qty: undefined,
         points: 20,
         points_after: null,

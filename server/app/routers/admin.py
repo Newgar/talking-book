@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy import String, and_, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from ..accounts import find_admin, provision_user_token, seed_admin
@@ -17,6 +17,8 @@ from ..billing import credits, system_settings
 from ..config import settings
 from ..db import get_db
 from ..models import (
+    USAGE_TYPE_LABELS,
+    VOICE_ENROLLMENT_PREFIX,
     AiUsageLedger,
     ArtStyle,
     CreditLedger,
@@ -28,6 +30,7 @@ from ..models import (
     ledger_public,
     price_public,
     usage_public,
+    usage_type,
     user_public,
     utcnow,
     wallet_txn_public,
@@ -44,6 +47,23 @@ protected = APIRouter(
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _USER_ROLES = ("user", "admin")
 _WALLET_TYPES = ("recharge", "consume", "adjust")
+_USAGE_TYPES = tuple(USAGE_TYPE_LABELS)
+
+
+def _usage_type_condition(value: str):
+    """把展示类型映射成 SQL 条件；voice 与 audio 共用 modality=tts。"""
+    if value == "text":
+        return AiUsageLedger.modality == "text"
+    if value == "image":
+        return AiUsageLedger.modality == "image"
+    is_voice = AiUsageLedger.model.startswith(VOICE_ENROLLMENT_PREFIX)
+    if value == "voice":
+        return and_(AiUsageLedger.modality == "tts", is_voice)
+    # audio：tts 且不是 voice-enrollment（model 为空也算音频）。
+    return and_(
+        AiUsageLedger.modality == "tts",
+        or_(AiUsageLedger.model.is_(None), ~is_voice),
+    )
 
 
 class AdminLoginIn(BaseModel):
@@ -408,12 +428,14 @@ def adjust_user_credits(
 def list_usage(
     user_id: int | None = Query(default=None),
     modality: str | None = Query(default=None, max_length=8),
+    type: str | None = Query(default=None, max_length=16),
     from_: str | None = Query(default=None, alias="from"),
     to_: str | None = Query(default=None, alias="to"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    usage_type_value = _choice(type, _USAGE_TYPES, "type")
     query = select(AiUsageLedger)
     count_query = select(func.count()).select_from(AiUsageLedger)
     conditions = []
@@ -421,6 +443,8 @@ def list_usage(
         conditions.append(AiUsageLedger.user_id == user_id)
     if modality:
         conditions.append(AiUsageLedger.modality == modality)
+    if usage_type_value:
+        conditions.append(_usage_type_condition(usage_type_value))
     start = _parse_dt(from_)
     end = _parse_dt(to_, end=True)
     if start is not None:
@@ -435,7 +459,40 @@ def list_usage(
         query.order_by(AiUsageLedger.id.desc()).offset(offset).limit(limit)
     ).all()
     items = [usage_public(row) for row in rows]
-    return {"total": int(total or 0), "usage": items, "items": items}
+
+    # 汇总按当前筛选条件统计，不受分页影响。
+    summary_query = select(
+        func.count(AiUsageLedger.id),
+        func.coalesce(func.sum(AiUsageLedger.points), 0),
+        func.coalesce(func.sum(AiUsageLedger.cost_yuan), 0.0),
+        func.coalesce(func.sum(AiUsageLedger.cost_points), 0.0),
+        func.coalesce(func.sum(AiUsageLedger.prompt_tokens), 0),
+        func.coalesce(func.sum(AiUsageLedger.completion_tokens), 0),
+    )
+    for condition in conditions:
+        summary_query = summary_query.where(condition)
+    (
+        calls,
+        points,
+        cost_yuan,
+        cost_points,
+        prompt_tokens,
+        completion_tokens,
+    ) = db.execute(summary_query).one()
+    summary = {
+        "calls": int(calls or 0),
+        "points": int(points or 0),
+        "cost_yuan": float(cost_yuan or 0.0),
+        "cost_points": float(cost_points or 0.0),
+        "prompt_tokens": int(prompt_tokens or 0),
+        "completion_tokens": int(completion_tokens or 0),
+    }
+    return {
+        "total": int(total or 0),
+        "usage": items,
+        "items": items,
+        "summary": summary,
+    }
 
 
 @protected.get("/wallet")
@@ -488,12 +545,16 @@ def usage_stats(
     ).all()
     grouped: dict[tuple[str, str], dict] = {}
     for row in rows:
-        key = (row.created_at.date().isoformat(), row.modality)
+        entry_type = usage_type(row)
+        key = (row.created_at.date().isoformat(), entry_type)
         item = grouped.setdefault(
             key,
             {
                 "date": key[0],
-                "modality": key[1],
+                "type": entry_type,
+                "type_label": USAGE_TYPE_LABELS.get(entry_type, entry_type),
+                # 旧字段保留原始 modality，避免破坏旧前端。
+                "modality": row.modality,
                 "calls": 0,
                 "points": 0,
                 "prompt_tokens": 0,

@@ -10,7 +10,9 @@ import type {
   SystemSettingsInput,
   TemplateMeta,
   UsageEntry,
+  UsagePage,
   UsageStat,
+  UsageSummary,
   WalletTxn,
 } from "./types";
 
@@ -134,6 +136,7 @@ export function fetchWallet(query: WalletQuery = {}): Promise<Paged<WalletTxn>> 
 export interface UsageQuery {
   userId?: number | null;
   modality?: string;
+  type?: string;
   from?: string;
   to?: string;
   limit?: number;
@@ -144,6 +147,7 @@ export function buildUsagePath(query: UsageQuery = {}): string {
   return `/admin/usage${buildQuery({
     user_id: query.userId,
     modality: query.modality,
+    type: query.type,
     from: query.from,
     to: query.to,
     limit: query.limit ?? 50,
@@ -151,10 +155,46 @@ export function buildUsagePath(query: UsageQuery = {}): string {
   })}`;
 }
 
+const EMPTY_USAGE_SUMMARY: UsageSummary = {
+  calls: 0,
+  points: 0,
+  cost_yuan: 0,
+  cost_points: 0,
+  prompt_tokens: 0,
+  completion_tokens: 0,
+};
+
+function toUsageSummary(data: unknown): UsageSummary {
+  const record =
+    data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  const raw =
+    record?.summary && typeof record.summary === "object"
+      ? (record.summary as Record<string, unknown>)
+      : null;
+  if (!raw) return { ...EMPTY_USAGE_SUMMARY };
+
+  const pickNumber = (value: unknown): number => {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+  };
+
+  return {
+    calls: pickNumber(raw.calls),
+    points: pickNumber(raw.points),
+    cost_yuan: pickNumber(raw.cost_yuan),
+    cost_points: pickNumber(raw.cost_points),
+    prompt_tokens: pickNumber(raw.prompt_tokens),
+    completion_tokens: pickNumber(raw.completion_tokens),
+  };
+}
+
 /** 用量明细：GET /admin/usage */
-export function fetchUsage(query: UsageQuery = {}): Promise<Paged<UsageEntry>> {
-  return request<unknown>({ url: buildUsagePath(query), method: "get" }).then((data) =>
-    toPaged<UsageEntry>(data, "items"),
+export function fetchUsage(query: UsageQuery = {}): Promise<UsagePage> {
+  return request<unknown>({ url: buildUsagePath(query), method: "get" }).then(
+    (data) => {
+      const paged = toPaged<UsageEntry>(data, "items");
+      return { ...paged, summary: toUsageSummary(data) };
+    },
   );
 }
 

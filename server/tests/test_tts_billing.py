@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
+
 import dataclasses
 
 import pytest
 
-from helpers import admin_login, grant, headers, register, wait_task
+from helpers import admin_login, grant, headers, register, wait_task, wallet_rows
 
 from app.config import settings
 from app.db import SessionLocal
@@ -44,7 +46,7 @@ def _auth(client) -> tuple[str, dict[str, str], int]:
 
 
 def test_tts_settles_by_seconds(client, monkeypatch) -> None:
-    token, auth, _user_id = _auth(client)
+    token, auth, user_id = _auth(client)
     provider = FakeTts(3.0)
     monkeypatch.setattr(
         "app.tasks.queue.build_tts_provider", lambda api_key=None, choice=None: provider
@@ -74,6 +76,13 @@ def test_tts_settles_by_seconds(client, monkeypatch) -> None:
     with SessionLocal() as db:
         rows = db.query(AiUsageLedger).order_by(AiUsageLedger.id).all()
 
+    # 任务先落 done、随后才写用量账本，轮询等待结算事务完成，避免时序抖动。
+    deadline = time.time() + 5.0
+    while len(rows) < 2 and time.time() < deadline:
+        time.sleep(0.02)
+        with SessionLocal() as db:
+            rows = db.query(AiUsageLedger).order_by(AiUsageLedger.id).all()
+
     assert len(rows) == 2
     row = rows[0]
     assert row.modality == "tts"
@@ -84,6 +93,12 @@ def test_tts_settles_by_seconds(client, monkeypatch) -> None:
     assert row.points == 15
     assert float(row.cost_yuan) == pytest.approx(3.0 * 0.01667, rel=1e-6)
     assert float(row.cost_points) == pytest.approx(3.0 * 0.01667 * 100, rel=1e-6)
+
+    # 钱包消费备注按用量类型区分，不再笼统写「任务结算」。
+    notes = [
+        txn.note for txn in wallet_rows(user_id) if txn.type == "consume"
+    ]
+    assert notes == ["音频生成"]
 
 
 def test_tts_passes_references_to_provider(client, monkeypatch) -> None:

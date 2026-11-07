@@ -89,6 +89,19 @@ describe("admin api", () => {
     ).toBe("/admin/usage?user_id=3&modality=image&from=2026-11-01&to=2026-11-02&limit=50&offset=0");
   });
 
+  it("用量按类型筛选拼接 type 参数", () => {
+    expect(
+      buildUsagePath({
+        userId: 3,
+        type: "image",
+        from: "2026-11-01",
+        to: "2026-11-02",
+        limit: 20,
+        offset: 0,
+      }),
+    ).toBe("/admin/usage?user_id=3&type=image&from=2026-11-01&to=2026-11-02&limit=20&offset=0");
+  });
+
   it("价格列表走 GET /admin/prices 并解包 prices", async () => {
     mockedRequest.mockResolvedValueOnce({
       prices: [
@@ -284,6 +297,49 @@ describe("admin api", () => {
       method: "get",
     });
     expect(result.items).toEqual([]);
+    expect(result.summary.calls).toBe(0);
+  });
+
+  it("用量明细返回 items、total 与当前筛选汇总", async () => {
+    mockedRequest.mockResolvedValueOnce({
+      total: 1,
+      items: [
+        {
+          id: 9,
+          user_id: 3,
+          modality: "image",
+          type: "image",
+          type_label: "图片生成",
+          qty: 1,
+          points: 12,
+        },
+      ],
+      summary: {
+        calls: 7,
+        points: 88,
+        cost_yuan: 0.1234,
+        cost_points: 12.34,
+        prompt_tokens: 100,
+        completion_tokens: 50,
+      },
+    });
+
+    const result = await fetchUsage({ type: "image", limit: 20, offset: 0 });
+
+    expect(mockedRequest).toHaveBeenCalledWith({
+      url: "/admin/usage?type=image&limit=20&offset=0",
+      method: "get",
+    });
+    expect(result.total).toBe(1);
+    expect(result.items[0]?.type_label).toBe("图片生成");
+    expect(result.summary).toEqual({
+      calls: 7,
+      points: 88,
+      cost_yuan: 0.1234,
+      cost_points: 12.34,
+      prompt_tokens: 100,
+      completion_tokens: 50,
+    });
   });
 });
 

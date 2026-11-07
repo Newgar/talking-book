@@ -35,6 +35,23 @@ logger = logging.getLogger("diandushu.tasks")
 DEFAULT_PAGE_COUNT = 4
 MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024
 
+#: 任务类型 → 钱包消费备注；未知类型沿用兜底文案。
+TASK_SETTLE_NOTES = {
+    TaskType.OUTLINE: "文本生成",
+    TaskType.PROMPT: "文本生成",
+    TaskType.IMAGE: "图片生成",
+    TaskType.TTS: "音频生成",
+}
+
+
+def settle_note(task_type: str) -> str:
+    return TASK_SETTLE_NOTES.get(task_type, "任务结算")
+
+
+def refund_note(task_type: str) -> str:
+    label = TASK_SETTLE_NOTES.get(task_type)
+    return f"{label}失败退款" if label else "任务失败退款"
+
 
 def _decode_ref_image(raw: object, index: int) -> bytes:
     """解析可选的参考图 Base64；返回 b"" 表示走文生图。
@@ -543,7 +560,13 @@ def execute_task(task_id: str) -> None:
                 # 任务已被取消，不能再结算。
                 return
             try:
-                credits.settle(user_id, task_id, actual, usage=usage_entries)
+                credits.settle(
+                    user_id,
+                    task_id,
+                    actual,
+                    reason=settle_note(task.type),
+                    usage=usage_entries,
+                )
             except credits.CreditError as exc:
                 logger.warning("任务 %s 结算失败：%s", task_id, exc)
         except Exception as exc:  # noqa: BLE001 - 失败必须落库并退款
@@ -557,7 +580,7 @@ def execute_task(task_id: str) -> None:
             current.progress = min(current.progress, 99)
             db.commit()
             try:
-                credits.refund(current.user_id, current.id, "任务失败退款")
+                credits.refund(current.user_id, current.id, refund_note(current.type))
             except credits.CreditError as refund_error:
                 logger.warning("任务 %s 退款失败：%s", current.id, refund_error)
             logger.exception("任务 %s 执行失败", task_id)
