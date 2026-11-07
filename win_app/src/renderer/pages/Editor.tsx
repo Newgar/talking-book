@@ -200,7 +200,7 @@ function PageCard({
           >
             {characters.map((character) => (
               <option key={character.id} value={character.id}>
-                {character.name_cn}（{character.name_en}）
+                {character.name_cn}{character.name_en ? `（${character.name_en}）` : ''}
               </option>
             ))}
           </select>

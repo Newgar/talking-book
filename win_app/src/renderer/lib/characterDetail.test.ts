@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Character } from '../../shared/types'
-import { buildCharacterDetailRows, characterImagePath, characterVoicePath } from './characterDetail'
+import {
+  buildCharacterDetailRows,
+  characterImagePath,
+  characterVoicePath,
+  styleLabel
+} from './characterDetail'
 
 function makeCharacter(overrides: Partial<Character> = {}): Character {
   return {
@@ -90,7 +95,7 @@ describe('buildCharacterDetailRows', () => {
   it('用中文标签映射角色资料', () => {
     const rows = buildCharacterDetailRows(makeCharacter())
     expect(rowValue(rows, '名字')).toBe('佩奇')
-    expect(rowValue(rows, '英文名')).toBe('Peppa')
+    expect(rows.some((row) => row.label === '英文名')).toBe(false)
     expect(rowValue(rows, '角色类型')).toBe('人形动物 · 猪')
     expect(rowValue(rows, '性别')).toBe('女性')
     expect(rowValue(rows, '年龄段')).toBe('儿童')
@@ -98,7 +103,7 @@ describe('buildCharacterDetailRows', () => {
     expect(rowValue(rows, '外形')).toBe('穿红色连衣裙、粉色皮肤')
     expect(rowValue(rows, '音色补充')).toBe('音调偏高')
     expect(rowValue(rows, '来源')).toBe('原创角色')
-    expect(rowValue(rows, '画风')).toBe('3d')
+    expect(rowValue(rows, '画风')).toBe('3D')
   })
 
   it('人类不拼接物种名，已有角色显示已有角色', () => {
@@ -125,7 +130,7 @@ describe('buildCharacterDetailRows', () => {
       })
     )
     expect(rowValue(rows, '名字')).toBe('未命名')
-    expect(rowValue(rows, '英文名')).toBe('未填写')
+    expect(rows.some((row) => row.label === '英文名')).toBe(false)
     expect(rowValue(rows, '角色类型')).toBe('未填写')
     expect(rowValue(rows, '性别')).toBe('不确定')
     expect(rowValue(rows, '年龄段')).toBe('不确定')
@@ -134,5 +139,30 @@ describe('buildCharacterDetailRows', () => {
     expect(rowValue(rows, '音色补充')).toBe('未填写')
     expect(rowValue(rows, '来源')).toBe('未填写')
     expect(rowValue(rows, '画风')).toBe('未填写')
+  })
+
+  it('传入画风列表时优先用列表里的中文名', () => {
+    const rows = buildCharacterDetailRows(makeCharacter({ art_style: 'watercolor' }), [
+      { id: 'watercolor', name: '水彩风' }
+    ])
+    expect(rowValue(rows, '画风')).toBe('水彩风')
+  })
+})
+
+describe('styleLabel', () => {
+  it('内置画风 id 映射成中文名', () => {
+    expect(styleLabel('3d')).toBe('3D')
+    expect(styleLabel('watercolor')).toBe('水彩')
+  })
+
+  it('传入的画风列表优先于内置映射', () => {
+    expect(styleLabel('watercolor', [{ id: 'watercolor', name: '水彩风' }])).toBe('水彩风')
+  })
+
+  it('空 id 给未填写，未知 id 回退原始值', () => {
+    expect(styleLabel('')).toBe('未填写')
+    expect(styleLabel(null)).toBe('未填写')
+    expect(styleLabel(undefined)).toBe('未填写')
+    expect(styleLabel('unknown-style')).toBe('unknown-style')
   })
 })

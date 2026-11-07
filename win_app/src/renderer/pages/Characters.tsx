@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { Character } from '../../shared/types'
-import { characterRefUrl, charactersApi, primaryRefImage, toChineseError } from '../api/local'
+import type { ArtStyle, Character } from '../../shared/types'
+import {
+  characterRefUrl,
+  charactersApi,
+  primaryRefImage,
+  stylesApi,
+  toChineseError
+} from '../api/local'
 import { CharacterDetailDialog } from '../components/CharacterDetailDialog'
 import { CharacterDialog } from '../components/CharacterDialog'
 import {
@@ -25,6 +31,7 @@ export function Characters() {
   const [deleting, setDeleting] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [detail, setDetail] = useState<Character | null>(null)
+  const [styles, setStyles] = useState<ArtStyle[]>([])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -42,6 +49,21 @@ export function Characters() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    let cancelled = false
+    stylesApi
+      .list()
+      .then((list) => {
+        if (!cancelled) setStyles(list)
+      })
+      .catch(() => {
+        // 画风列表读取失败时保持空数组，详情弹窗回退内置中文名。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   function openCreate() {
     setDialogOpen(true)
@@ -193,7 +215,7 @@ export function Characters() {
         onSaved={(saved) => void handleSaved(saved)}
       />
 
-      <CharacterDetailDialog character={detail} onClose={() => setDetail(null)} />
+      <CharacterDetailDialog character={detail} styles={styles} onClose={() => setDetail(null)} />
     </div>
   )
 }

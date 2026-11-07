@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Character } from '../../shared/types'
+import type { ArtStyle, Character } from '../../shared/types'
 import { characterRefUrl } from '../api/local'
 import {
   buildCharacterDetailRows,
@@ -10,11 +10,16 @@ import { ImagePreview } from './ImagePreview'
 
 interface CharacterDetailDialogProps {
   character: Character | null
+  styles?: ArtStyle[]
   onClose: () => void
 }
 
 /** 角色库详情弹窗：形象图、第一步资料与音色试听。 */
-export function CharacterDetailDialog({ character, onClose }: CharacterDetailDialogProps) {
+export function CharacterDetailDialog({
+  character,
+  styles,
+  onClose
+}: CharacterDetailDialogProps) {
   const [previewOpen, setPreviewOpen] = useState(false)
 
   useEffect(() => {
@@ -28,7 +33,7 @@ export function CharacterDetailDialog({ character, onClose }: CharacterDetailDia
   const voiceUrl = characterRefUrl(character.id, voicePath)
   const hasPreviewVoice = Boolean((character.voice_preview ?? '').trim())
   const voicePrompt = (character.voice_prompt ?? '').trim()
-  const rows = buildCharacterDetailRows(character)
+  const rows = buildCharacterDetailRows(character, styles)
   const name = character.name_cn.trim() || '未命名'
 
   return (

@@ -47,8 +47,36 @@ export function characterVoicePath(character: Character): string {
   return trimValue(character.voice_file)
 }
 
+export const STYLE_LABELS: Record<string, string> = {
+  '3d': '3D',
+  modern: '现代',
+  flat: '平面',
+  watercolor: '水彩',
+  storybook: '手绘绘本',
+  ink: '国风',
+  comic: '卡通描边',
+  clay: '黏土',
+  oil: '油画'
+}
+
+/** 画风 id 转中文名：传入列表优先，其次内置映射，最后回退原始 id。 */
+export function styleLabel(
+  styleId?: string | null,
+  styles?: readonly { id: string; name: string }[]
+): string {
+  const raw = trimValue(styleId)
+  if (!raw) return EMPTY_VALUE
+  const fromList = styles?.find((style) => style.id === raw)?.name
+  const fromListName = trimValue(fromList)
+  if (fromListName) return fromListName
+  return STYLE_LABELS[raw] ?? raw
+}
+
 /** 把角色资料整理成详情弹窗的「标签 / 值」列表。 */
-export function buildCharacterDetailRows(character: Character): CharacterDetailRow[] {
+export function buildCharacterDetailRows(
+  character: Character,
+  styles?: readonly { id: string; name: string }[]
+): CharacterDetailRow[] {
   const species = optionLabel(SPECIES_OPTIONS, character.species_type)
   const speciesName = trimValue(character.species_name)
   const speciesValue =
@@ -58,7 +86,6 @@ export function buildCharacterDetailRows(character: Character): CharacterDetailR
 
   return [
     { label: '名字', value: trimValue(character.name_cn) || '未命名' },
-    { label: '英文名', value: orEmpty(character.name_en) },
     { label: '角色类型', value: speciesValue || EMPTY_VALUE },
     { label: '性别', value: optionLabel(GENDER_OPTIONS, character.gender) || UNKNOWN_VALUE },
     { label: '年龄段', value: optionLabel(AGE_OPTIONS, character.age_group) || UNKNOWN_VALUE },
@@ -66,6 +93,6 @@ export function buildCharacterDetailRows(character: Character): CharacterDetailR
     { label: '外形', value: orEmpty(character.appearance) },
     { label: '音色补充', value: orEmpty(character.voice_style) },
     { label: '来源', value: ORIGIN_LABEL[character.origin_type ?? ''] || EMPTY_VALUE },
-    { label: '画风', value: orEmpty(character.art_style) }
+    { label: '画风', value: styleLabel(character.art_style, styles) }
   ]
 }

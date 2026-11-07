@@ -193,6 +193,16 @@ def test_unrendered_asset_placeholders_allowed(book_validator: Draft202012Valida
     book_validator.validate(book)
 
 
+def test_character_name_en_is_optional(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["characters"][0]["name_en"] = ""
+    book_validator.validate(book)
+
+    book = make_book()
+    del book["characters"][0]["name_en"]
+    book_validator.validate(book)
+
+
 # --- style -------------------------------------------------------------------
 
 
