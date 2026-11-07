@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Character } from '../../shared/types'
 import { characterRefUrl, charactersApi, primaryRefImage, toChineseError } from '../api/local'
+import { CharacterDetailDialog } from '../components/CharacterDetailDialog'
 import { CharacterDialog } from '../components/CharacterDialog'
 import {
   Badge,
@@ -23,6 +24,7 @@ export function Characters() {
   const [notice, setNotice] = useState('')
   const [deleting, setDeleting] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [detail, setDetail] = useState<Character | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -153,17 +155,29 @@ export function Characters() {
                       ) : null}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="button button-small button-danger"
-                    disabled={deleting === character.id}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      void remove(character)
-                    }}
-                  >
-                    {deleting === character.id ? '删除中…' : '删除'}
-                  </button>
+                  <div className="character-actions">
+                    <button
+                      type="button"
+                      className="button button-small"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setDetail(character)
+                      }}
+                    >
+                      详情
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-small button-danger"
+                      disabled={deleting === character.id}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void remove(character)
+                      }}
+                    >
+                      {deleting === character.id ? '删除中…' : '删除'}
+                    </button>
+                  </div>
                 </article>
               )
             })}
@@ -178,6 +192,8 @@ export function Characters() {
         }}
         onSaved={(saved) => void handleSaved(saved)}
       />
+
+      <CharacterDetailDialog character={detail} onClose={() => setDetail(null)} />
     </div>
   )
 }

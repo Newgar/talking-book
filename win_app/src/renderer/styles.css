@@ -1617,6 +1617,134 @@ button {
   word-break: break-word;
 }
 
+.clickable-image {
+  cursor: zoom-in;
+  transition: opacity 0.15s ease;
+}
+
+.clickable-image:hover {
+  opacity: 0.88;
+}
+
+.image-preview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: rgba(20, 24, 22, 0.78);
+}
+
+.image-preview-image {
+  max-width: 92vw;
+  max-height: 86vh;
+  object-fit: contain;
+  border-radius: var(--radius);
+  background: #fff;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
+}
+
+.image-preview-close {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+}
+
+.character-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.character-detail-modal {
+  width: min(820px, 100%);
+}
+
+.character-detail-body {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.character-detail-image {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.character-detail-image img {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface-2);
+  object-fit: cover;
+}
+
+.character-detail-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: 11px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.detail-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+.detail-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.detail-row dt {
+  color: var(--muted);
+}
+
+.detail-row dd {
+  margin: 0;
+  word-break: break-word;
+}
+
+.detail-voice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fbf8f2;
+}
+
+.detail-voice h3 {
+  font-size: 14px;
+}
+
+.detail-voice audio {
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .character-detail-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 1080px) {
   .sidebar {
     width: 196px;

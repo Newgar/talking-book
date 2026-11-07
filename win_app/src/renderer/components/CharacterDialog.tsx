@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type {
   ArtStyle,
   Character,
@@ -27,6 +28,7 @@ import {
 } from '../lib/characterProfile'
 import type { CharacterProfileInput } from '../lib/characterProfile'
 import { VOICE_ACCEPT, canSaveVoice, validateVoiceFile } from '../lib/characterVoice'
+import { ImagePreview } from './ImagePreview'
 import { ErrorBanner, Loading } from './ui'
 
 const FALLBACK_STYLES: ArtStyle[] = [
@@ -105,6 +107,8 @@ export function CharacterDialog({
   const [generating, setGenerating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  /** 第 2 步点击图片后全屏预览的地址。 */
+  const [previewImage, setPreviewImage] = useState('')
 
   /** 第 3 步：参考音频与试音。 */
   const [refAudioB64, setRefAudioB64] = useState('')
@@ -138,6 +142,7 @@ export function CharacterDialog({
     setGenerating(false)
     setSaving(false)
     setError('')
+    setPreviewImage('')
     setStylesNotice('')
     setRefAudioB64('')
     setRefAudioName('')
@@ -183,6 +188,25 @@ export function CharacterDialog({
         : '',
     [character]
   )
+
+  /** 第 2 步的统一图片预览属性：点击、Enter、空格都能放大。 */
+  function previewProps(src: string, alt: string, extraClass = '') {
+    return {
+      className: extraClass ? `${extraClass} clickable-image` : 'clickable-image',
+      src,
+      alt,
+      title: '点击预览',
+      role: 'button' as const,
+      tabIndex: 0,
+      onClick: () => setPreviewImage(src),
+      onKeyDown: (event: ReactKeyboardEvent<HTMLImageElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          setPreviewImage(src)
+        }
+      }
+    }
+  }
 
   if (!open) return null
 
@@ -764,9 +788,11 @@ export function CharacterDialog({
                 ) : null}
                 {refPath ? (
                   <img
-                    className="ref-preview"
-                    src={draftAssetUrl(refPath)}
-                    alt={originType === 'existing' ? '角色形象图预览' : '参考图预览'}
+                    {...previewProps(
+                      draftAssetUrl(refPath),
+                      originType === 'existing' ? '角色形象图预览' : '参考图预览',
+                      'ref-preview'
+                    )}
                   />
                 ) : null}
               </div>
@@ -774,7 +800,7 @@ export function CharacterDialog({
               {existingAvatar && !currentDraft && !newDraft ? (
                 <div className="draft-card">
                   <div className="draft-card-title">当前头像</div>
-                  <img src={existingAvatar} alt="当前头像" />
+                  <img {...previewProps(existingAvatar, '当前头像')} />
                 </div>
               ) : null}
 
@@ -786,14 +812,14 @@ export function CharacterDialog({
                 <div className="draft-compare">
                   <div className="draft-card">
                     <div className="draft-card-title">当前图</div>
-                    <img src={draftAssetUrl(currentDraft)} alt="当前角色图" />
+                    <img {...previewProps(draftAssetUrl(currentDraft), '当前角色图')} />
                     <button type="button" className="button button-small" onClick={chooseCurrent}>
                       选择当前图
                     </button>
                   </div>
                   <div className="draft-card draft-card-new">
                     <div className="draft-card-title">新图</div>
-                    <img src={draftAssetUrl(newDraft)} alt="新生成的角色图" />
+                    <img {...previewProps(draftAssetUrl(newDraft), '新生成的角色图')} />
                     <button
                       type="button"
                       className="button button-small button-primary"
@@ -811,7 +837,7 @@ export function CharacterDialog({
                   <div className="draft-card-title">
                     {originType === 'existing' ? '角色形象图（上传）' : '当前图（已选择）'}
                   </div>
-                  <img src={draftAssetUrl(currentDraft)} alt="当前角色图" />
+                  <img {...previewProps(draftAssetUrl(currentDraft), '当前角色图')} />
                 </div>
               ) : null}
 
@@ -965,6 +991,13 @@ export function CharacterDialog({
           </div>
         </div>
       </div>
+
+      <ImagePreview
+        src={previewImage}
+        alt="角色图片预览"
+        open={Boolean(previewImage)}
+        onClose={() => setPreviewImage('')}
+      />
     </div>
   )
 }
