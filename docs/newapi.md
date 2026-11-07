@@ -103,6 +103,18 @@ INITIAL_POINTS=1000
 - 积分每次变化（预扣/结算/退款/充值/管理员调整）后，都会按 `points_balance` 反算 `remain_quota` 并同步到令牌；失败只记日志，不阻塞本地积分，下次任务或积分变动会重试；
 - 初始化额度按当前积分反算：`quota = ceil(points / points_per_yuan × NEWAPI_PRICE_PER_UNIT × quota_per_unit)`；`quota_per_unit` 优先取 `/api/status`，失败回退 `NEWAPI_QUOTA_PER_UNIT`。
 
+### 成本与牌价
+
+- **用户扣费按日志的 `quota`**，**上游成本按 `/api/pricing` 的 `billing_expr`**，两者分开计算；
+- 三种典型写法：
+  - `fixed(1)`：按次 1 元；
+  - `p * 2 + c * 8`：输入 2 元/百万 token、输出 8 元/百万 token；
+  - `u("images_up_to_1_5k") * 0.12`：1K 图 0.12 元/张；
+- 表达式含 `u(` 时按任务用量直接取结果，否则结果 ÷ `1e6`；图片会按请求 `size` 和是否有参考图填入 `images_up_to_1_5k` / `images_above_1_5k` / `input_images`；
+- 牌价以美元标价，但本项目**直接当人民币 1:1 使用，不做汇率换算**；
+- `/api/pricing` 缓存 60 秒；接口异常或表达式解析失败时，成本回退 `quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT`；
+- 无 `billing_expr` 的旧模型按 `model_price`（按次）或 `model_ratio + completion_ratio`（按 token）计算。
+
 ## 3. 重启
 
 ```powershell

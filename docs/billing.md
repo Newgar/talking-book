@@ -54,10 +54,37 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 - 语音按「段」各记一条 `ai_usage_ledger`
 - 文本与图片仍以 new-api 日志的 quota 结算，`price_yuan` 仅作快照
 
+### 成本 vs 扣费
+
+**用户扣费只看 new-api 日志的 `quota`**（真实模式）：
+
+```
+points = ceil(quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × points_per_yuan)
+```
+
+**上游成本优先按 `/api/pricing` 的 `billing_expr` 牌价计算**，与用户扣费相互独立：
+
+| 表达式 | 含义 | 示例 |
+|---|---|---|
+| `fixed(1)` | 按次 | 1.00 元/次 |
+| `p * 2 + c * 8` | 输入 2 元/百万 token、输出 8 元/百万 token | 输入 1000、输出 500 → `(1000×2 + 500×8) / 1e6 = 0.006` 元 |
+| `u("images_up_to_1_5k") * 0.12` | 按任务用量直接取结果 | 1K 图 0.12 元/张 |
+
+- 表达式支持 `tier` / `fixed` / `u`、加减乘除、三元、比较，以及 `max/min/abs/ceil/floor`；服务端做安全求值，不使用 `eval`
+- 表达式含 `u(` 时按任务用量直接取结果，否则结果 ÷ `1e6`
+- 图片会按请求 `size` 和是否有参考图填入 `images_up_to_1_5k` / `images_above_1_5k` / `input_images`
+- 没有 `billing_expr` 的旧字段：`model_price` 按次；`model_ratio + completion_ratio` 按输入/输出 token
+- new-api 牌价以美元标价，本项目**直接当人民币 1:1 使用，不做汇率换算**
+- `/api/pricing` 进程内缓存 60 秒；取不到或解析失败时，成本回退 `quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT`
+- `price_yuan` 只是配置的用户单价快照，**不决定真实扣费**；真实扣费始终按 quota
+
 ## 账本字段
 
 `ai_usage_ledger`：`unit`、`price_yuan`、`ratio_snapshot`、`cost_yuan`、`cost_points`
 `wallet_txns`：`ratio_snapshot`、`amount_yuan`
+
+`cost_yuan` / `cost_points` 来自牌价（或 quota 回退），`points` 来自 quota；
+`price_yuan` 只记录下单时的用户单价快照。
 
 后台「用量统计」显示：数量 + 单位、单价（元）、扣积分、成本（元）。
 
