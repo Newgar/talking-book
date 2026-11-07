@@ -447,8 +447,18 @@ def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
     characters = book.get("characters") if isinstance(book.get("characters"), list) else []
     first = characters[0] if characters and isinstance(characters[0], dict) else {}
     fallback_id = str(first.get("id") or "peppa")
-    fallback_cn = str(first.get("name_cn") or "").strip()
-    fallback_en = str(first.get("name_en") or "").strip()
+
+    character_name_cn: set[str] = set()
+    character_name_en: set[str] = set()
+    for person in characters:
+        if not isinstance(person, dict):
+            continue
+        name_cn = str(person.get("name_cn") or "").strip()
+        name_en = str(person.get("name_en") or "").strip()
+        if name_cn:
+            character_name_cn.add(name_cn)
+        if name_en:
+            character_name_en.add(name_en)
 
     pages = book.get("pages") if isinstance(book.get("pages"), list) else []
     for page in pages:
@@ -463,8 +473,13 @@ def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
 
         word_cn = str(page.get("word_cn") or page.get("animal_cn") or "").strip()
         word_en = str(page.get("word_en") or page.get("animal_en") or "").strip()
-        page["word_cn"] = word_cn[:100] or fallback_cn[:100] or "待填写"
-        page["word_en"] = word_en[:100] or fallback_en[:100] or "TBD"
+        # 旧书里 animal_cn/animal_en 常被误填成角色名，不能当成单词迁过去。
+        if word_cn in character_name_cn:
+            word_cn = ""
+        if word_en in character_name_en:
+            word_en = ""
+        page["word_cn"] = word_cn[:100] or "待填写"
+        page["word_en"] = word_en[:100] or "TBD"
 
         for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
             page.pop(legacy, None)

@@ -5,15 +5,73 @@
 
 | 文件 | 约束对象 | 用途 |
 |---|---|---|
-| `schema/book.schema.json` | `books/<id>/book.json` | 单本绘本的完整项目文件：元数据、冻结样式、角色、页面与生成状态 |
+| `schema/book.schema.json` | `books/<id>/book.json` | 单本绘本的完整项目文件：元数据、插画风格、冻结版式、角色、页面与生成状态 |
 | `schema/template.schema.json` | `templates/<id>/template.json` | 模板清单：`id + version + sha256` 用于本地/云端一致性校验，`page_template`、`cover_templates` 指向包内 docx |
 | `schema/style.schema.json` | `templates/<id>/style.json`、`book.json.style` | 版式样式：`border` + `page`/`cover` × `en`/`cn`，与 M0 的 `templates/peppa-zoo/style.json` 同构 |
 
+## book.json v3 数据模型
+
+v3 的页面是「核心单词 + 1–3 个角色 + 中文台词 + 画面描述 + LLM 生图提示词」；
+整本书在 `meta` 上记录创建时选择的插画风格。版式样式仍放在顶层 `style`（`style.schema.json`），
+与插画风格 `meta.art_style` 是两件事。
+
+### 顶层与 `meta`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `schema_version` | integer | 是 | 固定为 `3`；传 `2` 或其它值会被拒绝 |
+| `meta` | object | 是 | 书籍元数据 |
+| `style` | object | 是 | 创建时冻结的版式样式快照，见 `style.schema.json` |
+| `characters` | array | 是 | 本书使用的角色，`id` 对应 `characters/<id>/` |
+| `pages` | array | 是 | 3–30 页，`pages[i].number == i + 1` 由应用层保证 |
+
+`meta` 必填：`id`、`title_cn`、`title_en`、`page_count`、`template_id`、`template_version`、
+`style_id`、`art_style`、`created_at`。
+
+`meta.art_style` 是创建绘本时选择的插画风格，结构固定为：
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | string | slug，1–64 | 画风 id，如 `watercolor` |
+| `name` | string | 1–100 | 画风名称，如「水彩」 |
+| `prompt` | string | 1–1000 | 英文画风提示词，注入每页最终 `image_prompt` 的 `ART STYLE / 画风` 段 |
+
+### `pages[]`
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `number` | integer | 1–30 | 页码，从 1 连续递增 |
+| `character_ids` | string[] | 1–3 个、不重复 | 本页出现的角色 id，必须存在于 `characters` |
+| `word_cn` | string | 1–100 | 本页核心中文单词，不能为空 |
+| `word_en` | string | 1–100 | 对应英文单词，不能为空 |
+| `visual_description` | string | 0–2000 | 中文画面描述，编辑器主要编辑字段 |
+| `image_prompt` | string | 0–4000 | 最终生图提示词，由程序按画风/场景/角色/约束拼成 |
+| `transcript_cn` | string | 0–1000 | 中文点读台词 |
+| `image` | string \| `""` \| `null` | 项目内相对路径 | 未生成时为空；完成后写 `pages/NNN.png` |
+| `audio` | string \| `""` \| `null` | 项目内相对路径 | 未生成时为空；完成后写 `audio/NNN.mp3` 或 `audio/NNN.wav` |
+| `status` | object | `script` / `image` / `audio` | 状态取值 `pending` / `running` / `done` / `failed` |
+
+以下 v2 旧字段已删除，schema 的 `additionalProperties: false` 会直接拒绝：
+`character_id`、`animal_cn`、`animal_en`、`transcript_en`。
+
 ## 版本策略
 
-- **book**：`schema_version` 是必填整数，当前为 `2`。字段新增、删除、类型或语义变化都视为破坏性变更：
-  递增 `schema_version`，同时提供迁移函数（旧 `content.json` → v2 的迁移在 `win_py` 的 `/projects/{id}/import`）。
+- **book**：`schema_version` 是必填整数，当前为 `3`。字段新增、删除、类型或语义变化都视为破坏性变更：
+  递增 `schema_version`，同时提供迁移函数。旧 `content.json` → v2 的迁移在 `win_py` 的
+  `/projects/{id}/import`；v2 → v3 由 `win_py` 读取/保存 `book.json` 时自动完成。
   同一 `schema_version` 内只允许修正描述、放宽约束，不允许新增必填字段。
+- **v2 → v3 迁移**：`win_py` 的 `store.get_project()` 与 `store.save_book()` 都会调用
+  `migrate_v2_to_v3()`，在内存中升级后再做 schema 校验，调用方无需额外处理。映射规则：
+
+  | v2 字段 | v3 处理 |
+  |---|---|
+  | `pages[i].character_id` | 转成 `character_ids: [character_id]`；缺失时回退到本书第一个角色 |
+  | `pages[i].animal_cn` / `animal_en` | 转成 `word_cn` / `word_en`；仍为空时回退角色名或 `待填写` / `TBD` |
+  | `pages[i].transcript_en` | 删除，只保留 `transcript_cn` |
+  | `meta.art_style` 缺失 | 合并默认画风，保证 `id` / `name` / `prompt` 都非空 |
+
+  已是 v3 的数据原样返回；迁移不会把旧文件降级。v1 `content.json` 先由 `migrate_v1()` 产出 v2，
+  再统一经过 `save_book()` 的 v2 → v3 迁移。
 - **style**：没有独立版本号，随 `book.schema.json` 的 `schema_version` 走；`book.json.style` 是创建项目时的
   样式快照，模板升级不会改动旧书。
 - **template**：`version` 是模板内容版本（整数，变更 docx/样式即递增）；`sha256` 是模板文件的 64 位小写
@@ -33,6 +91,10 @@
    落盘前仍需 `Path.resolve()` 后确认位于项目根目录内，防止符号链接逃逸。
 4. `image` / `audio` 允许 `""` 或 `null`，表示“尚未生成”的草稿页；生成完成后写回
    `pages/NNN.png`、`audio/NNN.mp3` 形式的相对路径。
+5. `pages[i].character_ids` 必须引用 `book.characters` 中已存在的角色 id；schema 只校验数量（1–3）
+   与去重，不校验角色归属。
+6. `meta.art_style` 在创建后不再随画风字典变化；它只影响最终 `image_prompt` 的
+   `ART STYLE / 画风` 段，不参与版式渲染。
 
 路径正则禁止：以 `/`、`\` 开头，`X:` 盘符，任何 `..` / `.` 路径段，以及 Windows 保留字符
 `\ / : * ? " < > |`；路径分段不能为空（不允许结尾分隔符）。
@@ -68,6 +130,8 @@ Draft202012Validator(book_schema, registry=registry).validate(book)
 python -m pytest shared/tests -q
 ```
 
-测试覆盖：三份 schema 通过 `Draft202012Validator.check_schema`；合法 book/template/style 通过；缺
-`schema_version`、`schema_version != 2`、绝对路径/盘符/UNC/`..` 资源路径、`page_count` 越界、页码为 0、
-模板 sha256/version/路径非法均被拒绝；`templates/peppa-zoo/style.json` 原文件可直接通过 style schema。
+测试覆盖：三份 schema 通过 `Draft202012Validator.check_schema`；v3 合法 book（含 `meta.art_style`、
+多角色页）通过；缺 `schema_version`、`schema_version != 3`、缺 `meta.art_style`、`character_ids`
+为空或超过 3 个、`word_cn` / `word_en` 为空、页面出现 `animal_cn` 等 v2 旧字段、绝对路径/盘符/UNC/`..`
+资源路径、`page_count` 越界、页码为 0、模板 sha256/version/路径非法均被拒绝；
+`templates/peppa-zoo/style.json` 原文件可直接通过 style schema。

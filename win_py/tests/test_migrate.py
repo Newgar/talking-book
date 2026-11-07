@@ -221,6 +221,59 @@ def test_migrate_v2_to_v3_is_idempotent() -> None:
     assert again == snapshot
 
 
+def test_migrate_v2_to_v3_clears_word_that_matches_character_name() -> None:
+    book = v2_book()
+    book["characters"] = [
+        {"id": "niuniu-mama", "name_cn": "妞妞妈妈", "name_en": "Mom"},
+    ]
+    book["pages"][0]["animal_cn"] = "妞妞妈妈"
+    book["pages"][0]["animal_en"] = "Mom"
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["pages"][0]["word_cn"] == "待填写"
+    assert migrated["pages"][0]["word_en"] == "TBD"
+
+
+def test_migrate_v2_to_v3_keeps_normal_word() -> None:
+    book = v2_book()
+    book["characters"] = [
+        {"id": "niuniu-mama", "name_cn": "妞妞妈妈", "name_en": "Mom"},
+    ]
+    book["pages"][0]["animal_cn"] = "大象"
+    book["pages"][0]["animal_en"] = "Elephant"
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["pages"][0]["word_cn"] == "大象"
+    assert migrated["pages"][0]["word_en"] == "Elephant"
+
+
+def test_v3_book_is_not_affected_by_character_name_cleanup() -> None:
+    book = v2_book()
+    book["schema_version"] = 3
+    book["characters"] = [
+        {"id": "niuniu-mama", "name_cn": "妞妞妈妈", "name_en": "Mom"},
+    ]
+    for page in book["pages"]:
+        page.pop("animal_cn", None)
+        page.pop("animal_en", None)
+        page.pop("character_id", None)
+        page["character_ids"] = ["niuniu-mama"]
+        page["word_cn"] = "待填写"
+        page["word_en"] = "TBD"
+    book["pages"][0]["word_cn"] = "妞妞妈妈"
+    book["pages"][0]["word_en"] = "Mom"
+    snapshot = copy.deepcopy(book)
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated is book
+    assert migrated == snapshot
+    assert migrated["pages"][0]["word_cn"] == "妞妞妈妈"
+    assert migrated["pages"][0]["word_en"] == "Mom"
+
+
 def test_get_project_migrates_without_writing(client, local_app) -> None:
     created = make_project(client, 3)
     project_id = created["meta"]["id"]
