@@ -28,12 +28,16 @@ from ..providers import (
 from ..providers.base import TtsResult, VoiceGoneError
 from ..providers.newapi import current_usage_collection, start_usage_collection
 from ..orchestrator.outline import generate_outline
+from ..services.ref_image import compose_character_refs, reference_map_prompt
 from . import store
 
 logger = logging.getLogger("diandushu.tasks")
 
 DEFAULT_PAGE_COUNT = 4
 MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_CHARACTER_REFS = 3
+#: 模型名包含这些关键字时，视为支持多张参考图直传的渠道。
+MULTI_IMAGE_MODEL_HINTS = ("doubao", "seedream")
 
 #: 任务类型 → 钱包消费备注；未知类型沿用兜底文案。
 TASK_SETTLE_NOTES = {
@@ -91,6 +95,43 @@ def _decode_ref_image(raw: object, index: int) -> bytes:
     if not data:
         raise ProviderError(f"第 {index + 1} 页参考图解码后为空")
     return data
+
+
+def _character_refs(item: dict, index: int) -> tuple[list[bytes], list[str]]:
+    """解析页面的多角色参考图，最多取前 3 张。
+
+    每项形如 ``{"id": "peppa", "name": "佩奇", "image_b64": "..."}``；
+    ``name`` 缺失时回退到 ``id``，再回退到「角色N」。
+    """
+    refs = item.get("character_refs")
+    images: list[bytes] = []
+    labels: list[str] = []
+    if not isinstance(refs, list):
+        return images, labels
+    for position, ref in enumerate(refs):
+        if not isinstance(ref, dict):
+            raise ProviderError(f"第 {index + 1} 页角色参考图格式错误")
+        data = _decode_ref_image(ref.get("image_b64"), index)
+        if not data:
+            continue
+        images.append(data)
+        labels.append(
+            str(ref.get("name") or ref.get("id") or f"角色{position + 1}")
+        )
+        if len(images) >= MAX_CHARACTER_REFS:
+            break
+    return images, labels
+
+
+def _multi_image_model(provider: object) -> bool:
+    model = str(getattr(provider, "model", "") or "").lower()
+    return any(hint in model for hint in MULTI_IMAGE_MODEL_HINTS)
+
+
+def _with_reference_map(
+    prompt: str, labels: list[str], *, composite: bool
+) -> str:
+    return f"{reference_map_prompt(labels, composite=composite)}\n\n{prompt}"
 
 
 def _page_count(payload: dict) -> int:
@@ -233,8 +274,40 @@ def _run_images(
 
     def render(job: tuple[int, dict, str]) -> bytes:
         index, item, prompt = job
-        ref_image = _decode_ref_image(item.get("ref_image_b64"), index)
-        return provider.edit(ref_image, prompt, str(item.get("size") or default_size))
+        size = str(item.get("size") or default_size)
+        refs, labels = _character_refs(item, index)
+        if refs:
+            if _multi_image_model(provider):
+                multi_prompt = _with_reference_map(
+                    prompt, labels, composite=False
+                )
+                edit_many = getattr(provider, "edit_many", None)
+                if callable(edit_many):
+                    try:
+                        return edit_many(refs, multi_prompt, size)
+                    except ProviderError as exc:
+                        logger.warning(
+                            "第 %d 页多图编辑失败，回退合成参考图：%s",
+                            index + 1,
+                            exc,
+                        )
+                else:
+                    logger.warning(
+                        "第 %d 页图片渠道不支持多图参考，回退合成参考图",
+                        index + 1,
+                    )
+            try:
+                composed = compose_character_refs(refs, labels)
+            except ValueError as exc:
+                raise ProviderError(str(exc)) from exc
+            composite_prompt = _with_reference_map(
+                prompt, labels, composite=True
+            )
+            return provider.edit(composed, composite_prompt, size)
+
+        # 旧版单张参考图：保持原有透传行为，不改提示词。
+        legacy_ref = _decode_ref_image(item.get("ref_image_b64"), index)
+        return provider.edit(legacy_ref, prompt, size)
 
     workers = system_settings.image_concurrency(db)
     images = concurrency.run_many(render, jobs, workers)

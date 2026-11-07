@@ -165,8 +165,8 @@ def export_book(
         slots.append(
             Slot(
                 image=image_path,
-                en=str(page.get("animal_en") or ""),
-                cn=str(page.get("animal_cn") or ""),
+                en=str(page.get("word_en") or page.get("animal_en") or ""),
+                cn=str(page.get("word_cn") or page.get("animal_cn") or ""),
                 label=f"第{page.get('number', '?')}页",
             )
         )

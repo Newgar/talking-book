@@ -40,15 +40,15 @@ export interface PageStatus {
   audio: TaskState
 }
 
+/** book.json v3 单页：一页最多引用 3 个角色。 */
 export interface BookPage {
   number: number
-  character_id: string
-  animal_cn: string
-  animal_en: string
+  character_ids: string[]
+  word_cn: string
+  word_en: string
   visual_description: string
   image_prompt: string
   transcript_cn: string
-  transcript_en: string
   image: string
   audio: string
   status: PageStatus
@@ -68,6 +68,8 @@ export interface BookMeta {
   template_id: string
   template_version: number
   style_id: string
+  /** book.json v3 的插画风格。 */
+  art_style: ArtStyle
   created_at: string
 }
 
@@ -301,20 +303,27 @@ export interface ProjectCreatePayload {
   template_id: string
   template_version?: number
   style_id?: string
+  art_style?: ArtStyle
   characters?: BookCharacter[]
 }
 
+/** book.json v3 页面的可编辑字段。 */
 export interface PageUpdatePayload {
-  character_id?: string
-  animal_cn?: string
-  animal_en?: string
+  character_ids?: string[]
+  word_cn?: string
+  word_en?: string
   visual_description?: string
   image_prompt?: string
   transcript_cn?: string
-  transcript_en?: string
   image?: string
   audio?: string
   status?: Partial<PageStatus>
+}
+
+/** `POST /projects/{id}/pages/{n}/regenerate`：AI 重写整页内容。 */
+export interface PageRegeneratePayload {
+  mode: 'specified' | 'random'
+  word_cn?: string
 }
 
 /** 生成任务状态，与 win_py `GET /jobs/{id}` 保持一致。 */

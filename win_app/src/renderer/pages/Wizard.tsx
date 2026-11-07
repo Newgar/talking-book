@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import type { Book, Character, TemplateInfo } from '../../shared/types'
+import type { ArtStyle, Book, Character, TemplateInfo } from '../../shared/types'
 import {
   ACCOUNT_UNBOUND_MESSAGE,
   characterRefUrl,
@@ -9,6 +9,7 @@ import {
   primaryRefImage,
   projectsApi,
   settingsApi,
+  stylesApi,
   templatesApi,
   toChineseError,
   toGenerationError
@@ -34,6 +35,13 @@ const FALLBACK_TEMPLATE: TemplateInfo = {
   style_id: 'default'
 }
 
+/** 画风接口不可达时的兜底：默认 3D。 */
+const FALLBACK_ART_STYLE: ArtStyle = {
+  id: '3d',
+  name: '3D',
+  prompt: '3D cartoon character, soft shading, clean render'
+}
+
 type Step = 'info' | 'template' | 'characters' | 'pages'
 
 const STEPS: { key: Step; title: string }[] = [
@@ -46,6 +54,8 @@ const STEPS: { key: Step; title: string }[] = [
 export function Wizard() {
   const navigate = useNavigate()
   const [templates, setTemplates] = useState<TemplateInfo[]>([])
+  const [styles, setStyles] = useState<ArtStyle[]>([FALLBACK_ART_STYLE])
+  const [artStyleId, setArtStyleId] = useState(FALLBACK_ART_STYLE.id)
   const [characters, setCharacters] = useState<Character[]>([])
   const [selectedCharacters, setSelectedCharacters] = useState<string[]>([])
   const [characterNotice, setCharacterNotice] = useState('')
@@ -76,11 +86,13 @@ export function Wizard() {
 
     async function loadOptions() {
       setLoading(true)
-      const [templateResult, characterResult, settingsResult] = await Promise.allSettled([
-        templatesApi.list(),
-        charactersApi.list(),
-        settingsApi.get()
-      ])
+      const [templateResult, characterResult, settingsResult, styleResult] =
+        await Promise.allSettled([
+          templatesApi.list(),
+          charactersApi.list(),
+          settingsApi.get(),
+          stylesApi.list()
+        ])
       if (cancelled) return
 
       let available: TemplateInfo[] = []
@@ -102,6 +114,25 @@ export function Wizard() {
         available.some((template) => template.id === preferred)
           ? preferred
           : available[0]?.id || ''
+      )
+
+      let availableStyles: ArtStyle[] = []
+      if (styleResult.status === 'fulfilled') {
+        availableStyles = styleResult.value.filter((style) => style.id && style.name)
+      }
+      if (availableStyles.length === 0) {
+        availableStyles = [FALLBACK_ART_STYLE]
+        setWarning((current) =>
+          current
+            ? `${current} 画风列表读取失败，已回落到 3D。`
+            : '画风列表读取失败，已回落到 3D。'
+        )
+      }
+      setStyles(availableStyles)
+      setArtStyleId(
+        availableStyles.some((style) => style.id === FALLBACK_ART_STYLE.id)
+          ? FALLBACK_ART_STYLE.id
+          : availableStyles[0].id
       )
 
       if (characterResult.status === 'fulfilled') {
@@ -260,6 +291,7 @@ export function Wizard() {
     }
 
     const template = templates.find((item) => item.id === templateId)
+    const chosenArtStyle = styles.find((style) => style.id === artStyleId) ?? FALLBACK_ART_STYLE
     const chosenCharacters = characters
       .filter((character) => selectedCharacters.includes(character.id))
       .map((character) => ({
@@ -277,6 +309,11 @@ export function Wizard() {
         template_id: templateId,
         template_version: template?.version ?? 1,
         style_id: template?.style_id ?? 'default',
+        art_style: {
+          id: chosenArtStyle.id,
+          name: chosenArtStyle.name,
+          prompt: chosenArtStyle.prompt ?? ''
+        },
         characters: chosenCharacters
       })
       setOutlineTheme(titleCn.trim())
@@ -306,8 +343,7 @@ export function Wizard() {
       await generationApi.outline(createdBook.meta.id, {
         theme: outlineTheme.trim(),
         page_count: createdBook.meta.page_count,
-        ...(characterIds.length > 0 ? { character_ids: characterIds } : {}),
-        style: createdBook.style
+        ...(characterIds.length > 0 ? { character_ids: characterIds } : {})
       })
       navigate(`/books/${createdBook.meta.id}`)
     } catch (outlineFailure) {
@@ -468,6 +504,9 @@ export function Wizard() {
             </label>
             <p className="muted small">
               将生成 {createdBook.meta.page_count} 页 · 模板 {createdBook.meta.template_id}
+              {createdBook.meta.art_style?.name
+                ? ` · 画风 ${createdBook.meta.art_style.name}`
+                : ''}
               {characterNames ? ` · 角色 ${characterNames}` : ''}
             </p>
             {outlineLoading ? (
@@ -590,6 +629,27 @@ export function Wizard() {
                   />
                   <span className="muted">页</span>
                 </div>
+              </section>
+
+              <section className="panel">
+                <h2>插画风格</h2>
+                <p className="muted">画风会写入绘本，整本插图与大模型改写都按这个风格生成。</p>
+                <label className="field">
+                  <span>插画风格</span>
+                  <select
+                    value={artStyleId}
+                    onChange={(event) => setArtStyleId(event.target.value)}
+                  >
+                    {styles.map((style) => (
+                      <option key={style.id} value={style.id}>
+                        {style.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="muted small">
+                  {styles.find((style) => style.id === artStyleId)?.prompt || '默认 3D 卡通风格'}
+                </p>
               </section>
             </>
           ) : null}

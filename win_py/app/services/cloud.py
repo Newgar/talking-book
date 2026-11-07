@@ -180,6 +180,9 @@ class CloudClient:
     def prompt(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "books/prompt", json=payload)
 
+    def page(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._json("POST", "books/page", json=payload)
+
     def styles(self) -> list[dict[str, str]]:
         """云端画风字典：兼容 `{styles: [...]}` 与直接返回数组两种形式。"""
         data = self._json("GET", "styles")

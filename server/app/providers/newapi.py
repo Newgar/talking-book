@@ -225,16 +225,21 @@ class NewApiChatProvider(ChatProvider):
 _IMAGE_SIZE_RE = re.compile(r"^\s*(\d+)\s*[xX×]\s*(\d+)\s*$")
 
 
-def _image_usage_facts(image: bytes, size: str) -> dict[str, int]:
-    """把图片尺寸与是否有参考图转成结算用的用量事实。
+def _image_usage_facts(
+    image: bytes, size: str, *, input_images: int | None = None
+) -> dict[str, int]:
+    """把图片尺寸与参考图数量转成结算用的用量事实。
 
     解析失败按 1K 处理；宽高取最大值与 1536 比较，避免 16:9 等比例误判。
+    ``input_images`` 用于多图编辑显式传入参考图张数。
     """
     facts: dict[str, int] = {
         "image_count": 1,
         "images_up_to_1_5k": 1,
         "images_above_1_5k": 0,
-        "input_images": 1 if image else 0,
+        "input_images": (
+            int(input_images) if input_images is not None else (1 if image else 0)
+        ),
         "layer_decomposition": 0,
     }
     match = _IMAGE_SIZE_RE.match(str(size or ""))
@@ -287,6 +292,42 @@ class NewApiImageProvider(ImageProvider):
             model=self.model,
             qty=1.0,
             facts=_image_usage_facts(image, size),
+        )
+        return data
+
+    def edit_many(
+        self,
+        images: list[bytes],
+        prompt: str,
+        size: str = "1024x1024",
+    ) -> bytes:
+        """把多张角色参考图一起传给上游（豆包 / Seedream 等多图渠道）。"""
+        self._ensure_model()
+        if not images:
+            raise ProviderError("多图编辑缺少参考图")
+        files = [
+            ("image", (f"{index:03d}.png", image, "image/png"))
+            for index, image in enumerate(images, start=1)
+        ]
+        response = _post(
+            "/v1/images/edits",
+            api_key=self.api_key,
+            data={
+                "model": self.model,
+                "prompt": prompt,
+                "size": size,
+            },
+            files=files,
+        )
+        data = _decode_image(response)
+        _record_call(
+            response,
+            modality="image",
+            model=self.model,
+            qty=1.0,
+            facts=_image_usage_facts(
+                b"", size, input_images=len(images)
+            ),
         )
         return data
 

@@ -206,8 +206,8 @@ def test_prompt_rebuild(client):
         headers=headers(created["token"]),
         json={
             "page": {
-                "animal_cn": "大象",
-                "animal_en": "Elephant",
+                "word_cn": "大象",
+                "word_en": "Elephant",
                 "visual_description": "佩奇在河边给大象浇水",
             },
             "character": {"id": "peppa", "name_cn": "佩奇"},
@@ -215,6 +215,8 @@ def test_prompt_rebuild(client):
     )
     assert response.status_code == 200, response.text
     prompt = response.json()["image_prompt"]
-    assert prompt.startswith("佩奇在河边给大象浇水")
-    assert prompt.count("画面要求") == 1
+    assert "PAGE SCENE:" in prompt
+    assert "佩奇在河边给大象浇水" in prompt
+    assert prompt.count("PAGE SCENE:") == 1
+    assert prompt.count("FIXED CONSTRAINTS:") == 1
     assert "佩奇" in prompt

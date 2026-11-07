@@ -21,9 +21,15 @@ def attach_first_image(client, local_app, project: dict) -> None:
     project_dir = local_app.state.data_dir / "books" / project["meta"]["id"]
     image_path = project_dir / "pages" / "001.png"
     Image.new("RGB", (120, 120), "white").save(image_path, "PNG")
+    # 先写 v3 文字字段，再单独挂图片：内容变更会主动清空已有图片/音频。
     response = client.put(
         f"/projects/{project['meta']['id']}/pages/1",
-        json={"image": "pages/001.png", "animal_cn": "大象", "animal_en": "Elephant"},
+        json={"word_cn": "大象", "word_en": "Elephant", "transcript_cn": "大象的鼻子很长"},
+    )
+    assert response.status_code == 200, response.text
+    response = client.put(
+        f"/projects/{project['meta']['id']}/pages/1",
+        json={"image": "pages/001.png"},
     )
     assert response.status_code == 200, response.text
 
@@ -42,7 +48,10 @@ def test_export_via_api(client, local_app) -> None:
 
     with zipfile.ZipFile(output) as archive:
         media = [name for name in archive.namelist() if name.startswith("word/media/")]
+        document_xml = archive.read("word/document.xml").decode("utf-8")
     assert len(media) >= 1
+    assert "Elephant" in document_xml
+    assert "大象" in document_xml
 
 
 def test_offline_export(client, local_app) -> None:

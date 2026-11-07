@@ -1,4 +1,4 @@
-"""大纲编排：一次调用产出符合 book.schema.json 的 pages[]。"""
+"""大纲编排：一次调用产出符合 book.schema.json（v3）的 pages[]。"""
 
 from __future__ import annotations
 
@@ -6,18 +6,27 @@ import json
 import re
 
 from ..providers.base import ChatProvider, ProviderError
-from .prompt import rebuild_prompt
+from .prompt import compose_image_prompt
 
 SYSTEM_PROMPT = (
-    "你是儿童英语绘本的分页策划助手。根据用户给出的主题、页数、角色和样式，"
-    "输出严格合法的 JSON，格式为 {\"pages\": [...]}。"
-    "每页必须包含 number、character_id、animal_cn、animal_en、visual_description、"
-    "transcript_cn、transcript_en；不要输出 markdown 代码块、注释或额外文字。"
-    "要求：每页只出现一种动物，动作不得重复；角色 id 必须来自给定角色列表；"
-    "英文台词使用简单句，中文台词与英文一一对应；visual_description 只描述画面主体。"
+    "你是儿童英语点读书的分页策划助手。根据用户给出的主题、页数、角色列表和插画风格，"
+    "输出严格合法的 JSON，格式为 {\"pages\": [...]}；不要输出 markdown 代码块、注释或额外文字。\n"
+    "每页必须且只能包含以下字段：\n"
+    "number：页码，从 1 开始；\n"
+    "character_ids：从给定角色列表中选 1 到 3 个角色 id 组成的数组；\n"
+    "word_cn / word_en：本页核心单词的中文与英文（动物、交通工具、食物、日常用品等），不是角色名字；\n"
+    "visual_description：中文画面描述，写清角色在做什么、和核心物体怎样互动；\n"
+    "image_prompt：英文画面提示词主体，只描述场景、角色动作与互动、核心物体和构图；\n"
+    "transcript_cn：中文点读台词。\n"
+    "要求：\n"
+    "1. 每页核心单词不得重复。\n"
+    "2. transcript_cn 必须包含本页核心单词，让角色产生互动、情绪或小情节；"
+    "长度 15 到 40 个汉字；不要英文；不要“这是一辆……”“……很大”这种平铺直叙。\n"
+    "3. image_prompt 不要写画风、纯白背景、无文字、无其他角色等固定约束，程序会自动注入。\n"
+    "4. 不要输出 transcript_en、animal_cn、animal_en、character_id 字段。"
 )
 
-_FALLBACK_ANIMALS = [
+_FALLBACK_WORDS = [
     ("大象", "Elephant"),
     ("长颈鹿", "Giraffe"),
     ("狮子", "Lion"),
@@ -46,7 +55,7 @@ from ..character_profile import normalize_profile
 DEFAULT_CHARACTER = {
     "id": "peppa",
     "name_cn": "佩奇",
-    "name_en": "Peppa",
+    "name_en": "",
     "species_type": "humanoid_animal",
     "species_name": "猪",
     "gender": "female",
@@ -95,6 +104,22 @@ def normalize_characters(characters) -> list[dict]:
     return result[:10]
 
 
+def _style_payload(style) -> dict:
+    if not isinstance(style, dict):
+        return {}
+    payload: dict = {}
+    raw_id = style.get("id") if style.get("id") is not None else style.get("style_id")
+    for key, value in (
+        ("id", raw_id),
+        ("name", style.get("name")),
+        ("prompt", style.get("prompt")),
+    ):
+        text = "" if value is None else str(value).strip()
+        if text:
+            payload[key] = text
+    return payload
+
+
 def build_messages(
     theme: str, page_count: int, characters: list[dict], style: dict | None
 ) -> list[dict]:
@@ -103,7 +128,7 @@ def build_messages(
         "theme": theme,
         "page_count": page_count,
         "characters": characters,
-        "style": style or {},
+        "style": _style_payload(style),
     }
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -111,33 +136,59 @@ def build_messages(
     ]
 
 
+def _pick_character_ids(source: dict, characters: list[dict]) -> list[str]:
+    known = {character["id"] for character in characters}
+    picked: list[str] = []
+    raw = source.get("character_ids")
+    if isinstance(raw, list):
+        for item in raw:
+            character_id = str(item or "").strip().lower()
+            if character_id in known and character_id not in picked:
+                picked.append(character_id)
+            if len(picked) >= 3:
+                break
+    if not picked:
+        picked = [characters[0]["id"]]
+    return picked
+
+
 def _normalize_pages(
     raw_pages, page_count: int, characters: list[dict], style: dict | None
 ) -> list[dict]:
     pages: list[dict] = []
-    used_animals: set[str] = set()
+    used_words: set[str] = set()
     for index in range(page_count):
         source = raw_pages[index] if index < len(raw_pages) and isinstance(raw_pages[index], dict) else {}
         number = index + 1
-        fallback_cn, fallback_en = _FALLBACK_ANIMALS[index % len(_FALLBACK_ANIMALS)]
-        animal_cn = str(source.get("animal_cn") or fallback_cn).strip()[:100]
-        animal_en = str(source.get("animal_en") or fallback_en).strip()[:100]
-        if animal_cn in used_animals:
-            animal_cn = f"{animal_cn}{number}"[:100]
-            animal_en = f"{animal_en} {number}"[:100]
-        used_animals.add(animal_cn)
-        character_id = str(source.get("character_id") or characters[0]["id"]).strip()
-        if character_id not in {c["id"] for c in characters}:
-            character_id = characters[0]["id"]
+
+        fallback_cn, fallback_en = _FALLBACK_WORDS[index % len(_FALLBACK_WORDS)]
+        word_cn = str(source.get("word_cn") or fallback_cn).strip()[:100] or fallback_cn
+        word_en = str(source.get("word_en") or fallback_en).strip()[:100] or fallback_en
+        if word_cn in used_words:
+            word_cn = f"{word_cn}{number}"[:100]
+            word_en = f"{word_en} {number}"[:100]
+        used_words.add(word_cn)
+
+        character_ids = _pick_character_ids(source, characters)
+        visual_description = str(source.get("visual_description") or "")[:2000]
+        image_prompt_body = str(source.get("image_prompt") or "").strip()[:4000]
+        if not image_prompt_body:
+            image_prompt_body = visual_description
+        transcript_cn = str(source.get("transcript_cn") or "")[:1000]
+
+        selected_characters = [
+            character for character in characters if character["id"] in character_ids
+        ]
         page = {
             "number": number,
-            "character_id": character_id,
-            "animal_cn": animal_cn,
-            "animal_en": animal_en,
-            "visual_description": str(source.get("visual_description") or "")[:2000],
-            "image_prompt": "",
-            "transcript_cn": str(source.get("transcript_cn") or "")[:1000],
-            "transcript_en": str(source.get("transcript_en") or "")[:1000],
+            "character_ids": character_ids,
+            "word_cn": word_cn,
+            "word_en": word_en,
+            "visual_description": visual_description,
+            "image_prompt": compose_image_prompt(
+                image_prompt_body, style, selected_characters
+            ),
+            "transcript_cn": transcript_cn,
             "image": "",
             "audio": "",
             "status": {
@@ -146,8 +197,6 @@ def _normalize_pages(
                 "audio": "pending",
             },
         }
-        character = next(c for c in characters if c["id"] == character_id)
-        page["image_prompt"] = rebuild_prompt(page, style, character)
         pages.append(page)
     return pages
 

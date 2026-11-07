@@ -1,0 +1,222 @@
+"""单页内容重写与生图提示词重写编排。"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from ..providers.base import ChatProvider, ProviderError
+from .outline import _FALLBACK_WORDS, _style_payload, normalize_characters
+from .prompt import compose_image_prompt
+
+PAGE_SYSTEM_PROMPT = (
+    "你是儿童英语绘本的分页策划。根据主题、页码、角色列表、插画风格和当前页内容，重写这一页。\n"
+    "只输出严格合法的 JSON，不要 markdown 代码块、注释或额外文字。\n"
+    "输出字段：word_cn, word_en, character_ids, visual_description, image_prompt, transcript_cn。\n"
+    "规则：\n"
+    "- word_cn/word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。\n"
+    "- replacement.mode=specified 时 word_cn 必须使用用户指定内容，并给出对应英文。\n"
+    "- replacement.mode=random 时换一个同主题但不同于 current.word_cn 的核心单词。\n"
+    "- character_ids 从角色列表选 1–3 个。\n"
+    "- transcript_cn 必须包含核心单词，并让至少一个角色产生互动、情绪或小情节；\n"
+    "  15–40 个汉字，不要英文，不要“这是一辆……”“……很大”这种平铺直叙。\n"
+    "- visual_description 是中文画面描述。\n"
+    "- image_prompt 是英文生图主体提示词，只写场景、角色动作/互动、核心物体、构图；\n"
+    "  不要写画风、白底、无文字等固定约束，程序会注入。\n"
+    "- 不要输出英文台词、animal_cn、animal_en、character_id。"
+)
+
+PROMPT_SYSTEM_PROMPT = (
+    "你是儿童绘本生图提示词助手。根据画面描述、角色资料和插画风格，"
+    "输出英文生图主体提示词。\n"
+    '只输出 JSON：{"image_prompt":"..."}\n'
+    "只写场景、角色动作/互动、核心物体、构图；"
+    "不要写画风、白底、无文字等固定约束，程序会注入。"
+)
+
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _clean_json(text: str, label: str) -> str:
+    stripped = _text(text)
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ProviderError(f"{label}返回的内容不是合法 JSON")
+    return stripped[start : end + 1]
+
+
+def _parse_json(raw: str, label: str) -> dict:
+    try:
+        payload = json.loads(_clean_json(raw, label))
+    except json.JSONDecodeError as exc:
+        raise ProviderError(f"{label}返回的内容无法解析为 JSON") from exc
+    if not isinstance(payload, dict):
+        raise ProviderError(f"{label}返回的内容不是 JSON 对象")
+    return payload
+
+
+def _pick_character_ids(source: dict, characters: list[dict]) -> list[str]:
+    known = {character["id"] for character in characters}
+    picked: list[str] = []
+    raw = source.get("character_ids")
+    if isinstance(raw, list):
+        for item in raw:
+            character_id = _text(item).lower()
+            if character_id in known and character_id not in picked:
+                picked.append(character_id)
+            if len(picked) >= 3:
+                break
+    if not picked and characters:
+        picked = [characters[0]["id"]]
+    return picked
+
+
+def _fallback_word(current_cn: str) -> tuple[str, str]:
+    for word_cn, word_en in _FALLBACK_WORDS:
+        if word_cn != current_cn:
+            return word_cn, word_en
+    return "小动物", "Animal"
+
+
+def _resolve_word(
+    payload: dict, current: dict, replacement: dict
+) -> tuple[str, str]:
+    """按换页模式收敛核心单词，保证内容与英文都可用。"""
+    current_cn = _text(current.get("word_cn"))
+    mode = _text(replacement.get("mode")).lower() or "random"
+    llm_cn = _text(payload.get("word_cn"))[:100]
+    llm_en = _text(payload.get("word_en"))[:100]
+
+    if mode == "specified":
+        specified = _text(replacement.get("word_cn"))[:100]
+        if not specified:
+            raise ValueError("指定内容不能为空")
+        return specified, llm_en or _text(replacement.get("word_en"))[:100] or specified
+
+    if not llm_cn or llm_cn == current_cn:
+        word_cn, word_en = _fallback_word(current_cn)
+        return word_cn, word_en
+    return llm_cn, llm_en or llm_cn
+
+
+def _visual_description(payload: dict, current: dict, word_cn: str) -> str:
+    visual = _text(payload.get("visual_description"))[:2000]
+    if visual:
+        return visual
+    visual = _text(current.get("visual_description"))[:2000]
+    if visual:
+        return visual
+    return f"角色和{word_cn}在一起的温馨画面。"
+
+
+def _transcript_cn(payload: dict, word_cn: str) -> str:
+    transcript = _text(payload.get("transcript_cn"))[:1000]
+    if transcript:
+        return transcript
+    return f"大家围着{word_cn}又惊又喜，忍不住一起拍手笑起来。"
+
+
+def generate_page(
+    theme: str,
+    page_number: int,
+    page_count: int,
+    characters,
+    style: dict | None,
+    current: dict | None,
+    replacement: dict | None,
+    chat: ChatProvider,
+) -> dict:
+    """让文本模型重写一整页，并用程序注入画风、角色与固定约束。"""
+    if not 1 <= int(page_number) <= 30:
+        raise ValueError("页码必须在 1 到 30 之间")
+    if not 1 <= int(page_count) <= 30:
+        raise ValueError("页数必须在 1 到 30 之间")
+
+    clean_characters = normalize_characters(characters)
+    current_page = current if isinstance(current, dict) else {}
+    replacement_data = replacement if isinstance(replacement, dict) else {}
+
+    request = {
+        "theme": _text(theme),
+        "page_number": int(page_number),
+        "page_count": int(page_count),
+        "characters": clean_characters,
+        "style": _style_payload(style),
+        "current": current_page,
+        "replacement": replacement_data,
+    }
+    raw = chat.complete(
+        [
+            {"role": "system", "content": PAGE_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
+        ]
+    )
+    payload = _parse_json(raw, "单页重写服务")
+
+    word_cn, word_en = _resolve_word(payload, current_page, replacement_data)
+    visual_description = _visual_description(payload, current_page, word_cn)
+    transcript_cn = _transcript_cn(payload, word_cn)
+    image_prompt_body = _text(payload.get("image_prompt"))[:4000] or visual_description
+
+    return {
+        "number": int(page_number),
+        "character_ids": _pick_character_ids(payload, clean_characters),
+        "word_cn": word_cn,
+        "word_en": word_en,
+        "visual_description": visual_description,
+        "image_prompt": compose_image_prompt(
+            image_prompt_body, style, clean_characters
+        ),
+        "transcript_cn": transcript_cn,
+    }
+
+
+def generate_image_prompt(
+    page: dict | None,
+    characters,
+    style: dict | None,
+    chat: ChatProvider,
+) -> str:
+    """根据画面描述重写生图主体，再由程序注入画风、角色与固定约束。"""
+    source = page if isinstance(page, dict) else {}
+    clean_characters = normalize_characters(characters)
+    page_payload = {
+        "word_cn": _text(source.get("word_cn"))[:100],
+        "word_en": _text(source.get("word_en"))[:100],
+        "visual_description": _text(source.get("visual_description"))[:2000],
+        "transcript_cn": _text(source.get("transcript_cn"))[:1000],
+        "character_ids": (
+            source.get("character_ids")
+            if isinstance(source.get("character_ids"), list)
+            else []
+        ),
+    }
+    request = {
+        "page": page_payload,
+        "characters": clean_characters,
+        "style": _style_payload(style),
+    }
+    raw = chat.complete(
+        [
+            {"role": "system", "content": PROMPT_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
+        ]
+    )
+    payload = _parse_json(raw, "生图提示词服务")
+
+    body = (
+        _text(payload.get("image_prompt"))[:4000]
+        or _text(source.get("visual_description"))[:2000]
+        or _text(source.get("image_prompt"))[:4000]
+    )
+    if not body:
+        raise ProviderError("生图提示词服务没有返回 image_prompt")
+    return compose_image_prompt(body, style, clean_characters)

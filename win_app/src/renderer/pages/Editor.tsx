@@ -10,34 +10,24 @@ import {
   toChineseError,
   toGenerationError
 } from '../api/local'
-import { Badge, ErrorBanner, Loading, NoticeBanner, PageHeader } from '../components/ui'
+import { Badge, ErrorBanner, Loading, Modal, NoticeBanner, PageHeader } from '../components/ui'
 import { stateLabel, stateTone, summarizePages } from '../lib/project'
 import { jobPageCount, jobProgressPercent, pollJob } from '../lib/pollJob'
-
-interface Draft {
-  characterId: string
-  animalCn: string
-  animalEn: string
-  transcriptCn: string
-  transcriptEn: string
-}
+import {
+  MAX_PAGE_CHARACTERS,
+  pageDraftToPayload,
+  toPageDraft,
+  toggleCharacterId,
+  type PageDraft
+} from '../lib/pageDraft'
 
 type BatchKind = 'images' | 'audio'
+type ReplaceMode = 'specified' | 'random'
 
 interface BatchJobState {
   kind: BatchKind
   progress: number
   message: string
-}
-
-function toDraft(page: BookPage): Draft {
-  return {
-    characterId: page.character_id,
-    animalCn: page.animal_cn,
-    animalEn: page.animal_en,
-    transcriptCn: page.transcript_cn,
-    transcriptEn: page.transcript_en
-  }
 }
 
 function PageCard({
@@ -57,7 +47,7 @@ function PageCard({
   batchBusy?: boolean
   registered?: boolean | null
 }) {
-  const [draft, setDraft] = useState<Draft>(() => toDraft(page))
+  const [draft, setDraft] = useState<PageDraft>(() => toPageDraft(page))
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
@@ -65,10 +55,16 @@ function PageCard({
   const [imageBroken, setImageBroken] = useState(false)
   const [jobProgress, setJobProgress] = useState<number | null>(null)
   const [jobMessage, setJobMessage] = useState('')
+  const [promptLoading, setPromptLoading] = useState(false)
+  const [replaceOpen, setReplaceOpen] = useState(false)
+  const [replaceMode, setReplaceMode] = useState<ReplaceMode>('specified')
+  const [replaceWord, setReplaceWord] = useState('')
+  const [replacing, setReplacing] = useState(false)
+  const [replaceError, setReplaceError] = useState('')
   const jobAbort = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    setDraft(toDraft(page))
+    setDraft(toPageDraft(page))
   }, [page])
 
   useEffect(() => {
@@ -97,23 +93,114 @@ function PageCard({
       : ''
 
   async function save() {
-    setSaving(true)
     setError('')
     setNotice('')
+    if (draft.characterIds.length < 1) {
+      setError('每页至少需要选择 1 个角色')
+      return
+    }
+    if (draft.characterIds.length > MAX_PAGE_CHARACTERS) {
+      setError(`每页最多选择 ${MAX_PAGE_CHARACTERS} 个角色`)
+      return
+    }
+    setSaving(true)
     try {
-      const updated = await projectsApi.updatePage(projectId, page.number, {
-        character_id: draft.characterId,
-        animal_cn: draft.animalCn,
-        animal_en: draft.animalEn,
-        transcript_cn: draft.transcriptCn,
-        transcript_en: draft.transcriptEn
-      })
+      const updated = await projectsApi.updatePage(
+        projectId,
+        page.number,
+        pageDraftToPayload(draft)
+      )
       onSaved(updated)
       setSaved(true)
     } catch (saveError) {
       setError(toChineseError(saveError))
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function regeneratePrompt() {
+    if (promptLoading) return
+    if (registered === false) {
+      setSaved(false)
+      setNotice('')
+      setError(ACCOUNT_UNBOUND_MESSAGE)
+      return
+    }
+    if (draft.characterIds.length < 1) {
+      setSaved(false)
+      setNotice('')
+      setError('每页至少需要选择 1 个角色')
+      return
+    }
+    if (draft.characterIds.length > MAX_PAGE_CHARACTERS) {
+      setSaved(false)
+      setNotice('')
+      setError(`每页最多选择 ${MAX_PAGE_CHARACTERS} 个角色`)
+      return
+    }
+    setPromptLoading(true)
+    setSaved(false)
+    setNotice('')
+    setError('')
+    try {
+      const savedPage = await projectsApi.updatePage(
+        projectId,
+        page.number,
+        pageDraftToPayload(draft)
+      )
+      onSaved(savedPage)
+    } catch (saveError) {
+      setError(toChineseError(saveError))
+      setPromptLoading(false)
+      return
+    }
+    try {
+      const updated = await projectsApi.regeneratePrompt(projectId, page.number)
+      onSaved(updated)
+      setNotice('生图提示词已更新')
+    } catch (promptError) {
+      setError(toGenerationError(promptError))
+    } finally {
+      setPromptLoading(false)
+    }
+  }
+
+  function openReplace() {
+    setSaved(false)
+    setNotice('')
+    setError('')
+    if (registered === false) {
+      setError(ACCOUNT_UNBOUND_MESSAGE)
+      return
+    }
+    setReplaceMode('specified')
+    setReplaceWord('')
+    setReplaceError('')
+    setReplaceOpen(true)
+  }
+
+  async function confirmReplace() {
+    const word = replaceWord.trim()
+    if (replaceMode === 'specified' && !word) {
+      setReplaceError('请填写想换成的内容，例如：消防车')
+      return
+    }
+    setReplacing(true)
+    setReplaceError('')
+    try {
+      const updated = await projectsApi.regeneratePage(
+        projectId,
+        page.number,
+        replaceMode === 'specified' ? { mode: 'specified', word_cn: word } : { mode: 'random' }
+      )
+      onSaved(updated)
+      setReplaceOpen(false)
+      setNotice(`第 ${page.number} 页内容已重新生成`)
+    } catch (replaceFailure) {
+      setReplaceError(toGenerationError(replaceFailure))
+    } finally {
+      setReplacing(false)
     }
   }
 
@@ -164,6 +251,8 @@ function PageCard({
     }
   }
 
+  const busy = saving || promptLoading || replacing || jobProgress !== null || batchBusy
+
   return (
     <article className="page-card">
       <header className="page-card-header">
@@ -185,71 +274,104 @@ function PageCard({
           />
         ) : (
           <div className="thumb-placeholder">
-            <span aria-hidden="true">{page.animal_cn ? '🐾' : '🖼️'}</span>
+            <span aria-hidden="true">{page.word_cn ? '🐾' : '🖼️'}</span>
             <small>{page.image ? '插图暂时无法读取' : '尚未生成插图'}</small>
           </div>
         )}
       </div>
 
       <div className="page-fields">
-        <label className="field">
-          <span>角色</span>
-          <select
-            value={draft.characterId}
-            onChange={(event) => setDraft({ ...draft, characterId: event.target.value })}
-          >
-            {characters.map((character) => (
-              <option key={character.id} value={character.id}>
-                {character.name_cn}{character.name_en ? `（${character.name_en}）` : ''}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="stack" style={{ gap: 6 }}>
+          <span className="muted small">角色（1–{MAX_PAGE_CHARACTERS} 个）</span>
+          <div className="inline-actions" role="group" aria-label="本页角色">
+            {characters.map((character) => {
+              const checked = draft.characterIds.includes(character.id)
+              const disabled =
+                !checked && draft.characterIds.length >= MAX_PAGE_CHARACTERS
+              return (
+                <label
+                  key={character.id}
+                  className={`button button-small${checked ? ' button-primary' : ''}`}
+                  title={
+                    disabled
+                      ? `每页最多选择 ${MAX_PAGE_CHARACTERS} 个角色`
+                      : character.name_en || character.name_cn
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        characterIds: toggleCharacterId(current.characterIds, character.id)
+                      }))
+                    }
+                  />
+                  <span>{character.name_cn || '未命名角色'}</span>
+                </label>
+              )
+            })}
+            {characters.length === 0 ? <span className="muted small">角色库为空</span> : null}
+          </div>
+          <small className="muted">
+            已选 {draft.characterIds.length} / {MAX_PAGE_CHARACTERS}，至少选择 1 个
+          </small>
+        </div>
 
         <div className="field-row">
           <label className="field">
             <span>中文单词</span>
             <input
-              value={draft.animalCn}
+              value={draft.wordCn}
               maxLength={100}
               placeholder="例如：大象"
-              onChange={(event) => setDraft({ ...draft, animalCn: event.target.value })}
+              onChange={(event) => setDraft({ ...draft, wordCn: event.target.value })}
             />
           </label>
           <label className="field">
             <span>英文单词</span>
             <input
-              value={draft.animalEn}
+              value={draft.wordEn}
               maxLength={100}
               placeholder="例如：Elephant"
-              onChange={(event) => setDraft({ ...draft, animalEn: event.target.value })}
+              onChange={(event) => setDraft({ ...draft, wordEn: event.target.value })}
             />
           </label>
         </div>
 
-        <div className="field-row">
-          <label className="field">
-            <span>中文台词</span>
-            <textarea
-              rows={2}
-              maxLength={1000}
-              placeholder="点读台词（中文）"
-              value={draft.transcriptCn}
-              onChange={(event) => setDraft({ ...draft, transcriptCn: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>英文台词</span>
-            <textarea
-              rows={2}
-              maxLength={1000}
-              placeholder="点读台词（英文）"
-              value={draft.transcriptEn}
-              onChange={(event) => setDraft({ ...draft, transcriptEn: event.target.value })}
-            />
-          </label>
-        </div>
+        <label className="field">
+          <span>中文台词</span>
+          <textarea
+            rows={2}
+            maxLength={1000}
+            placeholder="点读台词（中文）"
+            value={draft.transcriptCn}
+            onChange={(event) => setDraft({ ...draft, transcriptCn: event.target.value })}
+          />
+        </label>
+
+        <label className="field">
+          <span>画面描述</span>
+          <textarea
+            rows={3}
+            maxLength={2000}
+            placeholder="描述这一页的画面，例如：佩奇在动物园里指着大象"
+            value={draft.visualDescription}
+            onChange={(event) =>
+              setDraft({ ...draft, visualDescription: event.target.value })
+            }
+          />
+        </label>
       </div>
+
+      <details className="muted small">
+        <summary>生图提示词（只读）</summary>
+        <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '6px 0 0' }}>
+          {page.image_prompt || '暂无提示词，可点「重新生成提示词」让 AI 编写'}
+        </p>
+      </details>
 
       {error ? <ErrorBanner message={error} /> : null}
       {notice ? <NoticeBanner message={notice} /> : null}
@@ -270,26 +392,114 @@ function PageCard({
         </audio>
       ) : null}
 
-      <footer className="page-card-footer">
+      <footer className="page-card-footer" style={{ flexWrap: 'wrap' }}>
         <button
           type="button"
           className="button button-small"
-          disabled={jobProgress !== null || batchBusy}
+          disabled={busy}
           onClick={() => void regenerate()}
           title="调用本地接口重新生成这一页插图"
         >
           {jobProgress !== null ? `生成中 ${jobProgress}%` : '重新生成插图'}
         </button>
+        <button
+          type="button"
+          className="button button-small"
+          disabled={busy}
+          onClick={() => void regeneratePrompt()}
+          title="让 AI 根据本页内容重写生图提示词，不会自动生图"
+        >
+          {promptLoading ? '生成提示词中…' : '重新生成提示词'}
+        </button>
+        <button
+          type="button"
+          className="button button-small"
+          disabled={busy}
+          onClick={openReplace}
+          title="让 AI 重新生成本页的单词、台词与画面描述"
+        >
+          {replacing ? '换内容中…' : '换一个'}
+        </button>
         <span className="muted small">{saved ? '已保存' : ''}</span>
         <button
           type="button"
           className="button button-small button-primary"
-          disabled={saving}
+          disabled={saving || replacing}
           onClick={() => void save()}
         >
           {saving ? '保存中…' : '保存本页'}
         </button>
       </footer>
+
+      <Modal
+        open={replaceOpen}
+        title={`换一个 · 第 ${page.number} 页`}
+        description="AI 会按指定单词或随机主题重新生成本页内容。"
+        onClose={() => {
+          if (!replacing) setReplaceOpen(false)
+        }}
+        footer={
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={replacing}
+              onClick={() => setReplaceOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={replacing}
+              onClick={() => void confirmReplace()}
+            >
+              {replacing ? '生成中…' : '确认更换'}
+            </button>
+          </div>
+        }
+      >
+        <div className="stack">
+          <div className="banner banner-notice" role="alert">
+            <span>
+              AI 将重新生成本页内容，现有单词、台词、画面描述和提示词都会被替换，旧插图/音频会失效。
+            </span>
+          </div>
+
+          <label className="field">
+            <span>更换方式</span>
+            <select
+              value={replaceMode}
+              disabled={replacing}
+              onChange={(event) => {
+                setReplaceMode(event.target.value as ReplaceMode)
+                setReplaceError('')
+              }}
+            >
+              <option value="specified">指定内容</option>
+              <option value="random">随机内容</option>
+            </select>
+          </label>
+
+          {replaceMode === 'specified' ? (
+            <label className="field">
+              <span>想换成什么</span>
+              <input
+                value={replaceWord}
+                maxLength={100}
+                placeholder="想换成什么，例如：消防车"
+                disabled={replacing}
+                onChange={(event) => {
+                  setReplaceWord(event.target.value)
+                  if (replaceError) setReplaceError('')
+                }}
+              />
+            </label>
+          ) : null}
+
+          {replaceError ? <ErrorBanner message={replaceError} /> : null}
+        </div>
+      </Modal>
     </article>
   )
 }

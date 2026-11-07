@@ -30,25 +30,38 @@ def test_outline_mock(client):
 
     required = {
         "number",
-        "character_id",
-        "animal_cn",
-        "animal_en",
+        "character_ids",
+        "word_cn",
+        "word_en",
         "visual_description",
         "image_prompt",
         "transcript_cn",
-        "transcript_en",
         "image",
         "audio",
         "status",
     }
+    removed = {"character_id", "animal_cn", "animal_en", "transcript_en"}
     for index, page in enumerate(body["pages"], start=1):
         assert required <= set(page)
+        assert not removed & set(page)
         assert page["number"] == index
-        assert page["character_id"] == "peppa"
+        assert page["character_ids"] == ["peppa"]
         assert page["status"] == {"script": "done", "image": "pending", "audio": "pending"}
-        assert "画面要求" in page["image_prompt"]
-        assert page["image_prompt"].count("画面要求") == 1
-    assert len({page["animal_cn"] for page in body["pages"]}) == 5
+        assert page["word_cn"] and page["word_cn"] != "佩奇"
+        assert page["word_en"]
+        assert page["word_cn"] not in {
+            character["name_cn"] for character in body["characters"]
+        }
+        assert page["transcript_cn"]
+        assert "ART STYLE / 画风:" in page["image_prompt"]
+        assert "清新水彩" in page["image_prompt"]
+        assert "PAGE SCENE:" in page["image_prompt"]
+        assert "FIXED CONSTRAINTS:" in page["image_prompt"]
+        assert "纯白色背景" in page["image_prompt"]
+        assert "只出现以上角色和本页核心物体" in page["image_prompt"]
+        assert page["image_prompt"].count("ART STYLE / 画风:") == 1
+        assert page["image_prompt"].count("FIXED CONSTRAINTS:") == 1
+    assert len({page["word_cn"] for page in body["pages"]}) == 5
 
     task = client.get(
         f"/api/v1/tasks/{body['task_id']}", headers=headers(created["token"])

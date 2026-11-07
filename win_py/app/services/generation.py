@@ -35,7 +35,6 @@ TASK_TIMEOUT_SECONDS = 15 * 60
 POLL_INTERVAL_SECONDS = 3.0
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 AUDIO_SUFFIXES = {".wav", ".mp3"}
-TASK_STATUS_VALUES = {"pending", "running", "done", "failed"}
 MAX_CHARACTER_REF_BYTES = 10 * 1024 * 1024
 
 # 同一项目的图片/音频任务可能并行，保存 book.json 时必须串行化读改写。
@@ -302,6 +301,44 @@ def _selected_characters(
     return selected
 
 
+def _character_profile(
+    app_state: Any, character_id: str, fallback: dict[str, Any] | None
+) -> dict[str, Any]:
+    """优先角色库里的完整资料；缺失时退回书里保存的最小字段。"""
+    library = getattr(app_state, "characters", None)
+    if library is not None:
+        try:
+            data = library.get(character_id)
+        except (NotFoundError, ValidationError):
+            data = None
+        except Exception:  # noqa: BLE001 - 取不到资料就用书里的兜底
+            data = None
+        if isinstance(data, dict):
+            return data
+    return dict(
+        fallback
+        or {"id": character_id, "name_cn": character_id, "name_en": character_id}
+    )
+
+
+def _page_character_ids(
+    source: dict[str, Any], fallback_id: str, known: set[str]
+) -> list[str]:
+    """取云端页面的角色：只保留书中已有角色，去重后最多 3 个。"""
+    picked: list[str] = []
+    raw = source.get("character_ids")
+    if isinstance(raw, list):
+        for item in raw:
+            cid = _text(item, 64)
+            if cid in known and cid not in picked:
+                picked.append(cid)
+            if len(picked) >= 3:
+                break
+    if not picked:
+        picked = [fallback_id]
+    return picked
+
+
 def _apply_outline(
     book: dict[str, Any],
     *,
@@ -313,34 +350,29 @@ def _apply_outline(
     if not isinstance(raw_pages, list) or not raw_pages:
         raise CloudError("云端大纲没有返回可用的页面", 502)
 
-    old_pages = _page_map(book)
+    known = {
+        str(item.get("id"))
+        for item in book.get("characters") or []
+        if isinstance(item, dict) and item.get("id")
+    }
     pages: list[dict[str, Any]] = []
     for index in range(page_count):
         source = raw_pages[index] if index < len(raw_pages) and isinstance(raw_pages[index], dict) else {}
         number = index + 1
-        old = old_pages.get(number) or {}
-        old_status = old.get("status") if isinstance(old.get("status"), dict) else {}
         pages.append(
             {
                 "number": number,
-                "character_id": selected[index % len(selected)],
-                "animal_cn": _text(source.get("animal_cn"), 100),
-                "animal_en": _text(source.get("animal_en"), 100),
+                "character_ids": _page_character_ids(
+                    source, selected[index % len(selected)], known
+                ),
+                "word_cn": _text(source.get("word_cn"), 100) or "待填写",
+                "word_en": _text(source.get("word_en"), 100) or "TBD",
                 "visual_description": _text(source.get("visual_description"), 2000),
                 "image_prompt": _text(source.get("image_prompt"), 4000),
                 "transcript_cn": _text(source.get("transcript_cn"), 1000),
-                "transcript_en": _text(source.get("transcript_en"), 1000),
-                "image": str(old.get("image") or ""),
-                "audio": str(old.get("audio") or ""),
-                "status": {
-                    "script": "done",
-                    "image": old_status.get("image")
-                    if old_status.get("image") in TASK_STATUS_VALUES
-                    else "pending",
-                    "audio": old_status.get("audio")
-                    if old_status.get("audio") in TASK_STATUS_VALUES
-                    else "pending",
-                },
+                "image": "",
+                "audio": "",
+                "status": {"script": "done", "image": "pending", "audio": "pending"},
             }
         )
 
@@ -366,10 +398,18 @@ def generate_outline(
     request: dict[str, Any] = {
         "theme": payload.theme,
         "page_count": payload.page_count,
-        "characters": [by_id[cid] for cid in selected],
+        "characters": [
+            _character_profile(app_state, cid, by_id.get(cid)) for cid in selected
+        ],
     }
-    if payload.style is not None:
-        request["style"] = payload.style
+    # 优先用本次请求的画风，否则回退到项目的画风。
+    style = payload.style
+    if style is None:
+        meta = book.get("meta")
+        if isinstance(meta, dict) and isinstance(meta.get("art_style"), dict):
+            style = meta["art_style"]
+    if style is not None:
+        request["style"] = style
     client = make_client(app_state)
     try:
         result = client.outline(request)
@@ -469,8 +509,8 @@ def _read_character_image_b64(directory: Path, relative: str) -> str | None:
     return base64.b64encode(content).decode("ascii")
 
 
-def _character_ref_b64(app_state: Any, character_id: str) -> str | None:
-    """角色唯一形象图 → base64；优先 avatar，缺失时回退 ref_images[0]。"""
+def _character_ref(app_state: Any, character_id: str) -> dict[str, Any] | None:
+    """角色参考图 → {"id", "name", "image_b64"}；优先 avatar，缺失回退 ref_images[0]。"""
     cid = _text(character_id, 64)
     if not cid or not re.fullmatch(models.SLUG_PATTERN, cid):
         return None
@@ -489,18 +529,57 @@ def _character_ref_b64(app_state: Any, character_id: str) -> str | None:
     if not isinstance(data, dict):
         return None
 
+    encoded: str | None = None
     avatar = _text(data.get("avatar"), 260)
     if avatar:
         encoded = _read_character_image_b64(directory, avatar)
-        if encoded:
-            return encoded
 
-    refs = data.get("ref_images")
-    if isinstance(refs, list) and refs:
-        first = refs[0]
-        if isinstance(first, str):
-            return _read_character_image_b64(directory, first)
-    return None
+    if not encoded:
+        refs = data.get("ref_images")
+        if isinstance(refs, list) and refs:
+            first = refs[0]
+            if isinstance(first, str):
+                encoded = _read_character_image_b64(directory, first)
+    if not encoded:
+        return None
+    return {
+        "id": cid,
+        "name": _text(data.get("name_cn"), 100) or cid,
+        "image_b64": encoded,
+    }
+
+
+def _character_ref_b64(app_state: Any, character_id: str) -> str | None:
+    """角色唯一形象图的 base64；没有可用图片时返回 None。"""
+    entry = _character_ref(app_state, character_id)
+    return entry["image_b64"] if entry else None
+
+
+def _page_character_refs(
+    app_state: Any,
+    page: dict[str, Any],
+    cache: dict[str, dict[str, Any] | None],
+) -> list[dict[str, Any]]:
+    """页面的角色参考图列表（最多 3 个）；同一任务内按角色 ID 缓存。"""
+    raw = page.get("character_ids")
+    if not isinstance(raw, list):
+        return []
+    refs: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw[:3]:
+        cid = _text(item, 64)
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        if cid not in cache:
+            try:
+                cache[cid] = _character_ref(app_state, cid)
+            except Exception:  # noqa: BLE001 - 读图失败不能中断生图
+                cache[cid] = None
+        entry = cache[cid]
+        if entry:
+            refs.append(dict(entry))
+    return refs
 
 
 def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: str) -> None:
@@ -513,7 +592,7 @@ def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
         book = store.get_project(project_id)
         pages = _page_map(book)
         payload_pages: list[dict[str, Any]] = []
-        ref_cache: dict[str, str | None] = {}
+        ref_cache: dict[str, dict[str, Any] | None] = {}
         for number in numbers:
             page = pages.get(number)
             if page is None:
@@ -527,18 +606,9 @@ def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
                 "image_prompt": prompt,
                 "size": IMAGE_SIZE,
             }
-            character_id = _text(page.get("character_id"), 64)
-            if character_id:
-                if character_id not in ref_cache:
-                    try:
-                        ref_cache[character_id] = _character_ref_b64(
-                            app_state, character_id
-                        )
-                    except Exception:  # noqa: BLE001 - 读图失败不能中断生图
-                        ref_cache[character_id] = None
-                ref_b64 = ref_cache[character_id]
-                if ref_b64:
-                    item["ref_image_b64"] = ref_b64
+            refs = _page_character_refs(app_state, page, ref_cache)
+            if refs:
+                item["character_refs"] = refs
             payload_pages.append(item)
 
         pending = [int(item["number"]) for item in payload_pages]
@@ -648,8 +718,19 @@ def _run_audio_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
             if page is None:
                 jobs.page_failed(job_id, number)
                 continue
-            text = f"{_text(page.get('transcript_cn'), 1000)}{_text(page.get('transcript_en'), 1000)}"
-            voice = _voice_for(app_state, str(page.get("character_id") or "narrator"))
+            # 朗读文本统一为：中文单词，英文单词，中文台词。
+            text = "，".join(
+                value
+                for value in (
+                    _text(page.get("word_cn"), 100),
+                    _text(page.get("word_en"), 100),
+                    _text(page.get("transcript_cn"), 1000),
+                )
+                if value
+            )
+            ids = page.get("character_ids")
+            first = _text(ids[0], 64) if isinstance(ids, list) and ids else ""
+            voice = _voice_for(app_state, first or "narrator")
             items.append({"number": number, "text": text, "voice": voice})
 
         pending = [int(item["number"]) for item in items]

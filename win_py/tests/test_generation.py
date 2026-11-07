@@ -92,23 +92,52 @@ def wait_job(client, job_id: str, timeout: float = 5.0) -> dict:
 
 
 def outline_pages(count: int) -> list[dict]:
-    animals = [("大象", "Elephant"), ("猴子", "Monkey"), ("狮子", "Lion"), ("斑马", "Zebra")]
+    words = [("大象", "Elephant"), ("猴子", "Monkey"), ("狮子", "Lion"), ("斑马", "Zebra")]
     pages = []
     for number in range(1, count + 1):
-        cn, en = animals[(number - 1) % len(animals)]
+        cn, en = words[(number - 1) % len(words)]
         pages.append(
             {
                 "number": number,
-                "character_id": "peppa",
-                "animal_cn": cn,
-                "animal_en": en,
+                "character_ids": ["peppa", "george"],
+                "word_cn": cn,
+                "word_en": en,
                 "visual_description": f"第 {number} 页画面",
                 "image_prompt": f"prompt-{number}",
                 "transcript_cn": f"中文台词 {number}",
-                "transcript_en": f"English line {number}",
             }
         )
     return pages
+
+
+def create_character_with_avatar(
+    client, character_id: str, name_cn: str, name_en: str, image_bytes: bytes
+) -> dict:
+    uploaded = client.post(
+        "/characters/ref-temp",
+        files={"file": ("avatar.png", image_bytes, "image/png")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    created = client.post(
+        "/characters",
+        json={
+            "id": character_id,
+            "name_cn": name_cn,
+            "name_en": name_en,
+            "species_type": "humanoid_animal",
+            "species_name": "猪",
+            "gender": "female",
+            "age_group": "child",
+            "personality": "活泼、爱跳",
+            "appearance": "穿红色连衣裙",
+            "origin_type": "original",
+            "art_style": "3d",
+            "draft_image": uploaded.json()["path"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["avatar"] == "avatar.png"
+    return created.json()
 
 
 # --------------------------------------------------------------------------- 大纲
@@ -121,9 +150,19 @@ def test_outline_writes_book(client, local_app) -> None:
         [
             {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
             {"id": "george", "name_cn": "乔治", "name_en": "George"},
+            {"id": "suzy", "name_cn": "苏西", "name_en": "Suzy"},
+            {"id": "daddy", "name_cn": "猪爸爸", "name_en": "Daddy Pig"},
         ],
     )
     project_id = project["meta"]["id"]
+    # 第 1 页给 4 个角色（验证最多 3 个），第 2 页混入书中不存在的角色，
+    # 第 3 页 character_ids 为空（回退 selected），第 4 页正常。
+    pages = outline_pages(4)
+    pages[0]["character_ids"] = ["peppa", "george", "suzy", "daddy"]
+    pages[1]["character_ids"] = ["peppa", "unknown"]
+    pages[1].pop("word_cn")
+    pages[1].pop("word_en")
+    pages[2]["character_ids"] = []
     fake = use_fake(
         local_app,
         FakeCloud(
@@ -132,7 +171,7 @@ def test_outline_writes_book(client, local_app) -> None:
                 "page_count": 4,
                 "title_cn": "森林运动会",
                 "title_en": "Forest Games",
-                "pages": outline_pages(4),
+                "pages": pages,
                 "balance": 70,
             }
         ),
@@ -161,39 +200,55 @@ def test_outline_writes_book(client, local_app) -> None:
     assert book["meta"]["title_en"] == "Forest Games"
     assert len(book["pages"]) == 4
     assert [page["number"] for page in book["pages"]] == [1, 2, 3, 4]
-    assert [page["character_id"] for page in book["pages"]] == [
-        "george",
-        "peppa",
-        "george",
-        "peppa",
+    assert [page["character_ids"] for page in book["pages"]] == [
+        ["peppa", "george", "suzy"],
+        ["peppa"],
+        ["george"],
+        ["peppa", "george"],
     ]
 
     first = book["pages"][0]
-    assert first["animal_cn"] == "大象"
-    assert first["animal_en"] == "Elephant"
+    assert first["word_cn"] == "大象"
+    assert first["word_en"] == "Elephant"
     assert first["visual_description"] == "第 1 页画面"
     assert first["image_prompt"] == "prompt-1"
     assert first["transcript_cn"] == "中文台词 1"
-    assert first["transcript_en"] == "English line 1"
+    assert first["image"] == ""
+    assert first["audio"] == ""
     assert first["status"] == {"script": "done", "image": "pending", "audio": "pending"}
+
+    # 云端没给单词时使用通用词兜底。
+    assert book["pages"][1]["word_cn"]
+    assert book["pages"][1]["word_en"]
+
+    for page in book["pages"]:
+        for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
+            assert legacy not in page
 
     on_disk = local_app.state.data_dir / "books" / project_id / "book.json"
     stored = json.loads(on_disk.read_text(encoding="utf-8"))
-    assert stored["pages"][3]["transcript_en"] == "English line 4"
+    assert stored["pages"][3]["character_ids"] == ["peppa", "george"]
+    assert stored["pages"][0]["word_cn"] == "大象"
+    assert "transcript_en" not in stored["pages"][0]
 
 
 def test_outline_defaults_to_first_character(client, local_app) -> None:
     project = create_project(client, 3)
     project_id = project["meta"]["id"]
-    use_fake(local_app, FakeCloud(outline_result={"pages": outline_pages(3)}))
+    fake = use_fake(local_app, FakeCloud(outline_result={"pages": outline_pages(3)}))
 
     response = client.post(
         f"/projects/{project_id}/generate/outline",
         json={"theme": "动物园", "page_count": 3},
     )
     assert response.status_code == 200, response.text
-    assert {page["character_id"] for page in response.json()["pages"]} == {"peppa"}
-    assert response.json()["meta"]["title_cn"] == "生成测试"
+    book = response.json()
+    # 云端给了书里没有的角色时，只保留已有角色。
+    assert [page["character_ids"] for page in book["pages"]] == [["peppa"]] * 3
+    assert book["meta"]["title_cn"] == "生成测试"
+    # 请求没带 style 时回退到书的画风。
+    assert fake.outline_payload is not None
+    assert fake.outline_payload["style"] == project["meta"]["art_style"]
 
 
 # --------------------------------------------------------------------------- 图片
@@ -225,7 +280,8 @@ def test_image_job_lands_assets(client, local_app) -> None:
     assert task_type == "image"
     assert [page["number"] for page in payload["pages"]] == [1, 2]
     assert all(page["size"] == "1024x1024" for page in payload["pages"])
-    # 默认角色（库里没有形象图）不带参考图。
+    # 默认角色（库里没有形象图）不带任何参考图。
+    assert all("character_refs" not in page for page in payload["pages"])
     assert all("ref_image_b64" not in page for page in payload["pages"])
 
     project_dir = local_app.state.data_dir / "books" / project_id
@@ -282,8 +338,9 @@ def test_audio_job_lands_assets(client, local_app) -> None:
         response = client.put(
             f"/projects/{project_id}/pages/{number}",
             json={
-                "transcript_cn": f"中文 {number}",
-                "transcript_en": f"English {number}",
+                "word_cn": "苹果",
+                "word_en": "Apple",
+                "transcript_cn": f"台词 {number}",
             },
         )
         assert response.status_code == 200, response.text
@@ -304,9 +361,11 @@ def test_audio_job_lands_assets(client, local_app) -> None:
     task_type, payload = fake.created[0]
     assert task_type == "tts"
     assert [item["number"] for item in payload["items"]] == [1, 2]
-    assert payload["items"][0]["text"] == "中文 1English 1"
+    # 朗读文本 = 中文单词，英文单词，中文台词。
+    assert payload["items"][0]["text"] == "苹果，Apple，台词 1"
     assert payload["items"][0]["voice"] == "zh_female"
-    assert payload["texts"] == ["中文 1English 1", "中文 2English 2"]
+    assert payload["items"][1]["voice"] == "zh_female"
+    assert payload["texts"] == ["苹果，Apple，台词 1", "苹果，Apple，台词 2"]
 
     project_dir = local_app.state.data_dir / "books" / project_id
     assert (project_dir / "audio" / "001.wav").read_bytes() == b"RIFF-1"
@@ -361,46 +420,32 @@ def test_job_fails_when_cloud_task_fails(client, local_app) -> None:
 # --------------------------------------------------------------------------- 角色参考图
 
 
-def test_image_job_sends_character_ref_image(client, local_app) -> None:
-    image_bytes = b"\x89PNG-character-avatar"
-    uploaded = client.post(
-        "/characters/ref-temp",
-        files={"file": ("avatar.png", image_bytes, "image/png")},
-    )
-    assert uploaded.status_code == 200, uploaded.text
-    draft = uploaded.json()["path"]
-
-    created = client.post(
-        "/characters",
-        json={
-            "id": "peppa",
-            "name_cn": "佩奇",
-            "name_en": "Peppa",
-            "species_type": "humanoid_animal",
-            "species_name": "猪",
-            "gender": "female",
-            "age_group": "child",
-            "personality": "活泼、爱跳",
-            "appearance": "穿红色连衣裙",
-            "origin_type": "original",
-            "art_style": "3d",
-            "draft_image": draft,
-        },
-    )
-    assert created.status_code == 201, created.text
-    assert created.json()["avatar"] == "avatar.png"
+def test_image_job_sends_character_refs(client, local_app) -> None:
+    peppa_bytes = b"\x89PNG-peppa-avatar"
+    george_bytes = b"\x89PNG-george-avatar"
+    create_character_with_avatar(client, "peppa", "佩奇", "Peppa", peppa_bytes)
+    create_character_with_avatar(client, "george", "乔治", "George", george_bytes)
 
     project = create_project(
         client,
         3,
-        [{"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"}],
+        [
+            {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
+            {"id": "george", "name_cn": "乔治", "name_en": "George"},
+        ],
     )
     project_id = project["meta"]["id"]
+    for number in (1, 2):
+        response = client.put(
+            f"/projects/{project_id}/pages/{number}",
+            json={"character_ids": ["peppa", "george"]},
+        )
+        assert response.status_code == 200, response.text
+
     fake = use_fake(
         local_app,
         FakeCloud(assets={"001.png": b"1", "002.png": b"2"}),
     )
-
     response = client.post(
         f"/projects/{project_id}/generate/images",
         json={"numbers": [1, 2]},
@@ -411,16 +456,41 @@ def test_image_job_sends_character_ref_image(client, local_app) -> None:
 
     task_type, payload = fake.created[0]
     assert task_type == "image"
-    expected = base64.b64encode(image_bytes).decode("ascii")
+    peppa_b64 = base64.b64encode(peppa_bytes).decode("ascii")
+    george_b64 = base64.b64encode(george_bytes).decode("ascii")
+    expected = [
+        {"id": "peppa", "name": "佩奇", "image_b64": peppa_b64},
+        {"id": "george", "name": "乔治", "image_b64": george_b64},
+    ]
     assert [page["number"] for page in payload["pages"]] == [1, 2]
-    # 每页按 character_id 带上角色唯一形象图。
-    assert [page["ref_image_b64"] for page in payload["pages"]] == [expected, expected]
+    assert [page["character_refs"] for page in payload["pages"]] == [expected, expected]
+    # 旧版单张参考图字段不再发送。
+    assert all("ref_image_b64" not in page for page in payload["pages"])
 
 
 def test_character_ref_b64_returns_none_for_missing_character(local_app) -> None:
     from app.services.generation import _character_ref_b64
 
     assert _character_ref_b64(local_app.state, "nobody") is None
+
+
+def test_character_ref_b64_falls_back_to_ref_images(client, local_app) -> None:
+    created = client.post(
+        "/characters",
+        json={"id": "george", "name_cn": "乔治", "name_en": "George"},
+    )
+    assert created.status_code == 201, created.text
+    ref_bytes = b"\x89PNG-george-ref"
+    uploaded = client.post(
+        "/characters/george/ref",
+        files={"file": ("george.png", ref_bytes, "image/png")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+    from app.services.generation import _character_ref_b64
+
+    expected = base64.b64encode(ref_bytes).decode("ascii")
+    assert _character_ref_b64(local_app.state, "george") == expected
 
 
 def test_character_ref_upload(client, local_app) -> None:

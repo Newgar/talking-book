@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 import json
 
-from app.models import validate_book
+from app import models
+from app.models import DEFAULT_ART_STYLE, validate_book
 
 
 def make_project(client, pages: int = 3) -> dict:
@@ -67,18 +69,27 @@ def test_migrate_v1(client, local_app) -> None:
     migrated = response.json()
     validate_book(migrated)
 
+    assert migrated["schema_version"] == 3
     assert migrated["meta"]["page_count"] == 4
     assert migrated["meta"]["title_cn"] == "动物园"
     assert migrated["meta"]["title_en"] == "Zoo"
+    assert migrated["meta"]["art_style"] == DEFAULT_ART_STYLE
     assert len(migrated["pages"]) == 4
     assert [page["number"] for page in migrated["pages"]] == [1, 2, 3, 4]
-    assert migrated["pages"][0]["animal_cn"] == "大象"
+    assert migrated["pages"][0]["character_ids"] == ["peppa"]
+    assert migrated["pages"][0]["word_cn"] == "大象"
+    assert migrated["pages"][0]["word_en"] == "Elephant"
     assert migrated["pages"][0]["transcript_cn"] == "大象的鼻子长长的"
     assert migrated["pages"][0]["status"]["script"] == "done"
+    assert "character_id" not in migrated["pages"][0]
+    assert "animal_cn" not in migrated["pages"][0]
+    assert "animal_en" not in migrated["pages"][0]
+    assert "transcript_en" not in migrated["pages"][0]
     assert {person["id"] for person in migrated["characters"]} == {"peppa", "george"}
 
     on_disk = local_app.state.data_dir / "books" / project_id / "book.json"
     stored = json.loads(on_disk.read_text(encoding="utf-8"))
+    assert stored["schema_version"] == 3
     assert stored["pages"][3]["transcript_cn"] == "火烈鸟是粉色的"
 
 
@@ -118,3 +129,124 @@ def test_migrate_path_traversal_rejected(client, local_app) -> None:
         json={"path": "../outside.json"},
     )
     assert response.status_code == 400
+
+
+def v2_book() -> dict:
+    return {
+        "schema_version": 2,
+        "meta": {
+            "id": "v2book",
+            "title_cn": "旧书",
+            "title_en": "Old Book",
+            "page_count": 3,
+            "template_id": "peppa-zoo",
+            "template_version": 1,
+            "style_id": "default",
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+        "style": models.default_style(),
+        "characters": [
+            {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
+            {"id": "george", "name_cn": "乔治", "name_en": "George"},
+        ],
+        "pages": [
+            {
+                "number": 1,
+                "character_id": "george",
+                "animal_cn": "大象",
+                "animal_en": "Elephant",
+                "visual_description": "佩奇看着大象",
+                "image_prompt": "Peppa looking at an elephant",
+                "transcript_cn": "大象的鼻子长长的",
+                "transcript_en": "The elephant has a long trunk",
+                "image": "pages/001.png",
+                "audio": "audio/001.mp3",
+                "status": {"script": "done", "image": "done", "audio": "done"},
+            },
+            {
+                "number": 2,
+                "animal_cn": "猴子",
+                "animal_en": "Monkey",
+                "visual_description": "",
+                "image_prompt": "",
+                "transcript_cn": "",
+                "transcript_en": "",
+                "image": "",
+                "audio": "",
+                "status": {"script": "pending", "image": "pending", "audio": "pending"},
+            },
+            {
+                "number": 3,
+                "character_id": "george",
+                "animal_cn": "北极熊",
+                "animal_en": "Polar Bear",
+                "visual_description": "",
+                "image_prompt": "",
+                "transcript_cn": "北极熊住在冰上",
+                "transcript_en": "",
+                "image": "",
+                "audio": "",
+                "status": {"script": "done", "image": "pending", "audio": "pending"},
+            },
+        ],
+    }
+
+
+def test_migrate_v2_to_v3() -> None:
+    book = v2_book()
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["schema_version"] == 3
+    assert migrated["meta"]["art_style"] == DEFAULT_ART_STYLE
+    assert migrated["pages"][0]["character_ids"] == ["george"]
+    assert migrated["pages"][0]["word_cn"] == "大象"
+    assert migrated["pages"][0]["word_en"] == "Elephant"
+    assert migrated["pages"][0]["transcript_cn"] == "大象的鼻子长长的"
+    # 缺少 character_id 时回退到书里的第一个角色
+    assert migrated["pages"][1]["character_ids"] == ["peppa"]
+    for page in migrated["pages"]:
+        for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
+            assert legacy not in page
+    validate_book(migrated)
+
+
+def test_migrate_v2_to_v3_is_idempotent() -> None:
+    book = models.migrate_v2_to_v3(v2_book())
+    snapshot = copy.deepcopy(book)
+
+    again = models.migrate_v2_to_v3(book)
+
+    assert again is book
+    assert again == snapshot
+
+
+def test_get_project_migrates_without_writing(client, local_app) -> None:
+    created = make_project(client, 3)
+    project_id = created["meta"]["id"]
+    book_file = local_app.state.data_dir / "books" / project_id / "book.json"
+
+    legacy = copy.deepcopy(created)
+    legacy["schema_version"] = 2
+    legacy["meta"].pop("art_style", None)
+    legacy["pages"][0]["character_id"] = "peppa"
+    legacy["pages"][0]["animal_cn"] = "大象"
+    legacy["pages"][0]["animal_en"] = "Elephant"
+    legacy["pages"][0]["transcript_en"] = ""
+    for page in legacy["pages"]:
+        page.pop("character_ids")
+        page.pop("word_cn")
+        page.pop("word_en")
+    book_file.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+
+    response = client.get(f"/projects/{project_id}")
+    assert response.status_code == 200, response.text
+    migrated = response.json()
+    assert migrated["schema_version"] == 3
+    assert migrated["meta"]["art_style"] == DEFAULT_ART_STYLE
+    assert migrated["pages"][0]["character_ids"] == ["peppa"]
+    assert migrated["pages"][0]["word_cn"] == "大象"
+
+    # 读取只做内存迁移，不修改磁盘上的旧文件
+    on_disk = json.loads(book_file.read_text(encoding="utf-8"))
+    assert on_disk["schema_version"] == 2

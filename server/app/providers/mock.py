@@ -97,32 +97,41 @@ class MockChatProvider(ChatProvider):
         characters = request.get("characters") or [
             {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"}
         ]
-        from ..orchestrator.prompt import rebuild_prompt
 
         pages = []
         for index in range(page_count):
-            animal_cn, animal_en = _ANIMALS[index % len(_ANIMALS)]
+            word_cn, word_en = _ANIMALS[index % len(_ANIMALS)]
             character = characters[index % len(characters)]
             number = index + 1
-            visual = (
-                f"{character.get('name_cn', '佩奇')}在{theme}里遇到了{animal_cn}，"
-                f"他们一起做了第{number}个动作。"
+            name_cn = character.get("name_cn") or character.get("id") or "佩奇"
+            name_en = character.get("name_en") or character.get("id") or "Peppa"
+            pages.append(
+                {
+                    "number": number,
+                    "character_ids": [character["id"]],
+                    "word_cn": word_cn,
+                    "word_en": word_en,
+                    "visual_description": (
+                        f"{name_cn}在{theme}里遇到了{word_cn}，"
+                        f"他们一起做了第{number}个有趣的动作。"
+                    ),
+                    "image_prompt": (
+                        f"{name_en} meets a {word_en} in a cheerful scene, "
+                        f"{name_en} smiling and playing with the {word_en}"
+                    ),
+                    "transcript_cn": (
+                        f"哇，{name_cn}发现了{word_cn}，"
+                        f"它兴奋地围着{word_cn}转起了圈！"
+                    ),
+                    "image": "",
+                    "audio": "",
+                    "status": {
+                        "script": "done",
+                        "image": "pending",
+                        "audio": "pending",
+                    },
+                }
             )
-            page = {
-                "number": number,
-                "character_id": character["id"],
-                "animal_cn": animal_cn,
-                "animal_en": animal_en,
-                "visual_description": visual,
-                "image_prompt": "",
-                "transcript_cn": f"{character.get('name_cn', '佩奇')}看见了{animal_cn}。",
-                "transcript_en": f"{character.get('name_en', 'Peppa')} sees the {animal_en}.",
-                "image": "",
-                "audio": "",
-                "status": {"script": "done", "image": "pending", "audio": "pending"},
-            }
-            page["image_prompt"] = rebuild_prompt(page, request.get("style"), character)
-            pages.append(page)
         return json.dumps({"pages": pages}, ensure_ascii=False)
 
 

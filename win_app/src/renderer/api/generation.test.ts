@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { charactersApi, generationApi } from './local'
+import { charactersApi, generationApi, projectsApi } from './local'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -124,6 +124,67 @@ describe('generation api', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('http://127.0.0.1:8765/jobs/job-1')
     expect(init?.method).toBe('GET')
+  })
+})
+
+describe('projects page regenerate api', () => {
+  it('换一个（指定内容）使用 POST /projects/{id}/pages/{n}/regenerate', async () => {
+    setBridge()
+    const updated = {
+      number: 2,
+      character_ids: ['peppa'],
+      word_cn: '消防车',
+      word_en: 'Fire engine',
+      visual_description: '佩奇坐上消防车',
+      image_prompt: 'peppa driving a fire engine',
+      transcript_cn: '这是消防车',
+      image: '',
+      audio: '',
+      status: { script: 'done', image: 'pending', audio: 'pending' }
+    }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(updated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await projectsApi.regeneratePage('book-1', 2, {
+      mode: 'specified',
+      word_cn: '消防车'
+    })
+
+    expect(result).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/pages/2/regenerate')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ mode: 'specified', word_cn: '消防车' })
+  })
+
+  it('换一个（随机内容）只提交 mode', async () => {
+    setBridge()
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ number: 3, word_cn: '长颈鹿' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await projectsApi.regeneratePage('book-1', 3, { mode: 'random' })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/pages/3/regenerate')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ mode: 'random' })
+  })
+
+  it('重新生成提示词使用 POST /projects/{id}/pages/{n}/prompt', async () => {
+    setBridge()
+    const updated = { number: 4, image_prompt: 'new prompt' }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(updated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await projectsApi.regeneratePrompt('book-1', 4)
+
+    expect(result).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/pages/4/prompt')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBeUndefined()
   })
 })
 

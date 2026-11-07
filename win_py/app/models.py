@@ -64,6 +64,12 @@ DEFAULT_STYLE: dict[str, Any] = {
     },
 }
 
+DEFAULT_ART_STYLE: dict[str, Any] = {
+    "id": "3d",
+    "name": "3D",
+    "prompt": "3D cartoon character, soft shading, clean render",
+}
+
 
 # --------------------------------------------------------------------------- pydantic
 
@@ -132,6 +138,12 @@ class VoiceRerollIn(ApiModel):
     seed: int | None = Field(default=None, ge=0, le=65535)
 
 
+class ArtStyleIn(ApiModel):
+    id: str = Field(pattern=SLUG_PATTERN, max_length=64)
+    name: str = Field(min_length=1, max_length=100)
+    prompt: str = Field(default="", max_length=1000)
+
+
 class ProjectCreate(ApiModel):
     title_cn: str = Field(default="", max_length=200)
     title_en: str = Field(default="", max_length=200)
@@ -139,6 +151,7 @@ class ProjectCreate(ApiModel):
     template_id: str = Field(default="peppa-zoo", pattern=SLUG_PATTERN, max_length=64)
     template_version: int = Field(default=1, ge=1)
     style_id: str = Field(default="default", pattern=SLUG_PATTERN, max_length=64)
+    art_style: ArtStyleIn | None = None
     characters: list[CharacterIn] | None = None
 
 
@@ -158,16 +171,20 @@ class StatusPatch(ApiModel):
 
 
 class PageUpdate(ApiModel):
-    character_id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
-    animal_cn: str | None = Field(default=None, max_length=100)
-    animal_en: str | None = Field(default=None, max_length=100)
+    character_ids: list[str] | None = Field(default=None, max_length=3)
+    word_cn: str | None = Field(default=None, max_length=100)
+    word_en: str | None = Field(default=None, max_length=100)
     visual_description: str | None = Field(default=None, max_length=2000)
     image_prompt: str | None = Field(default=None, max_length=4000)
     transcript_cn: str | None = Field(default=None, max_length=1000)
-    transcript_en: str | None = Field(default=None, max_length=1000)
     image: str | None = Field(default=None, max_length=260)
     audio: str | None = Field(default=None, max_length=260)
     status: StatusPatch | None = None
+
+
+class PageRegenerateIn(ApiModel):
+    mode: Literal["specified", "random"] = "random"
+    word_cn: str | None = Field(default=None, max_length=100)
 
 
 class ExportRequest(ApiModel):
@@ -242,7 +259,9 @@ def validate_book(book: dict[str, Any]) -> dict[str, Any]:
         if page["number"] != index:
             raise ValidationError(f"页码必须从 1 连续递增，第 {index} 页写成了 {page['number']}")
     character_ids = {item["id"] for item in book["characters"]}
-    unknown = sorted({page["character_id"] for page in pages} - character_ids)
+    unknown = sorted(
+        {cid for page in pages for cid in page.get("character_ids", [])} - character_ids
+    )
     if unknown:
         raise ValidationError(f"页面引用了不存在的角色：{', '.join(unknown)}")
     return book
@@ -270,16 +289,37 @@ def default_style() -> dict[str, Any]:
     return copy.deepcopy(DEFAULT_STYLE)
 
 
-def new_page(number: int, character_id: str) -> dict[str, Any]:
+def default_art_style() -> dict[str, Any]:
+    return copy.deepcopy(DEFAULT_ART_STYLE)
+
+
+def normalize_art_style(value: Any) -> dict[str, Any]:
+    """合并到默认画风，保证 id/name/prompt 都符合 schema。"""
+    result = default_art_style()
+    if isinstance(value, dict):
+        for key in ("id", "name", "prompt"):
+            raw = value.get(key)
+            if raw is None:
+                continue
+            text = str(raw).strip()
+            if text:
+                result[key] = text
+    return result
+
+
+def new_page(number: int, character_ids: list[str] | str) -> dict[str, Any]:
+    ids = [character_ids] if isinstance(character_ids, str) else list(character_ids)
+    ids = [str(item).strip() for item in ids if str(item).strip()][:3]
+    if not ids:
+        raise ValidationError("页面至少需要 1 个角色")
     return {
         "number": number,
-        "character_id": character_id,
-        "animal_cn": "",
-        "animal_en": "",
+        "character_ids": ids,
+        "word_cn": "待填写",
+        "word_en": "TBD",
         "visual_description": "",
         "image_prompt": "",
         "transcript_cn": "",
-        "transcript_en": "",
         "image": "",
         "audio": "",
         "status": {"script": "pending", "image": "pending", "audio": "pending"},
@@ -297,6 +337,7 @@ def build_book(
     style_id: str,
     style: dict[str, Any] | None = None,
     characters: list[dict[str, str]] | None = None,
+    art_style: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not 3 <= int(page_count) <= 30:
         raise ValidationError("页数必须在 3–30 之间")
@@ -305,7 +346,7 @@ def build_book(
         people = default_characters()
     character_id = people[0]["id"]
     book = {
-        "schema_version": 2,
+        "schema_version": 3,
         "meta": {
             "id": project_id,
             "title_cn": title_cn,
@@ -314,11 +355,14 @@ def build_book(
             "template_id": template_id,
             "template_version": int(template_version),
             "style_id": style_id,
+            "art_style": normalize_art_style(art_style),
             "created_at": now_iso(),
         },
         "style": copy.deepcopy(style or default_style()),
         "characters": people,
-        "pages": [new_page(number, character_id) for number in range(1, int(page_count) + 1)],
+        "pages": [
+            new_page(number, [character_id]) for number in range(1, int(page_count) + 1)
+        ],
     }
     return validate_book(book)
 
@@ -378,6 +422,55 @@ def _parse_character(raw: Any, existing: list[dict[str, str]]) -> dict[str, str]
 
 def _status(value: str) -> TaskStatus:
     return value if value in {"pending", "running", "done", "failed"} else "pending"  # type: ignore[return-value]
+
+
+def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
+    """把 schema v2 的页面结构升级为 v3；已是 v3 时原样返回。
+
+    迁移在内存中完成，调用方（store.save_book）决定是否落盘。
+    """
+    if not isinstance(book, dict):
+        return book
+    try:
+        version = int(book.get("schema_version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version >= 3:
+        return book
+
+    meta = book.get("meta")
+    if not isinstance(meta, dict):
+        meta = {}
+        book["meta"] = meta
+    meta["art_style"] = normalize_art_style(meta.get("art_style"))
+
+    characters = book.get("characters") if isinstance(book.get("characters"), list) else []
+    first = characters[0] if characters and isinstance(characters[0], dict) else {}
+    fallback_id = str(first.get("id") or "peppa")
+    fallback_cn = str(first.get("name_cn") or "").strip()
+    fallback_en = str(first.get("name_en") or "").strip()
+
+    pages = book.get("pages") if isinstance(book.get("pages"), list) else []
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        raw_ids = page.get("character_ids")
+        if isinstance(raw_ids, list) and raw_ids:
+            character_ids = [str(item) for item in raw_ids if str(item).strip()]
+        else:
+            character_ids = [str(page.get("character_id") or fallback_id)]
+        page["character_ids"] = character_ids[:3] or [fallback_id]
+
+        word_cn = str(page.get("word_cn") or page.get("animal_cn") or "").strip()
+        word_en = str(page.get("word_en") or page.get("animal_en") or "").strip()
+        page["word_cn"] = word_cn[:100] or fallback_cn[:100] or "待填写"
+        page["word_en"] = word_en[:100] or fallback_en[:100] or "TBD"
+
+        for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
+            page.pop(legacy, None)
+
+    book["schema_version"] = 3
+    return book
 
 
 def migrate_v1(book: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
@@ -462,7 +555,9 @@ def migrate_v1(book: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
     book["meta"]["page_count"] = len(pages)
     book["characters"] = existing
     book["pages"] = pages
-    return validate_book(book)
+    book["schema_version"] = 2
+    # 这里仍产出 v2 结构，由 store.save_book 统一走 v2→v3 迁移与校验。
+    return book
 
 
 def project_id() -> str:

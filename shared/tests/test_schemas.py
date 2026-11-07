@@ -63,13 +63,12 @@ def make_book(page_count: int = 3) -> dict:
     pages = [
         {
             "number": number,
-            "character_id": "peppa",
-            "animal_cn": "大象",
-            "animal_en": "Elephant",
+            "character_ids": ["peppa"],
+            "word_cn": "大象",
+            "word_en": "Elephant",
             "visual_description": "佩奇在草地上向大象挥手",
             "image_prompt": "Peppa waving to an elephant, white background",
             "transcript_cn": "你好，大象！",
-            "transcript_en": "Hello, Elephant!",
             "image": f"pages/{number:03d}.png",
             "audio": f"audio/{number:03d}.mp3",
             "status": {"script": "done", "image": "done", "audio": "pending"},
@@ -77,7 +76,7 @@ def make_book(page_count: int = 3) -> dict:
         for number in range(1, page_count + 1)
     ]
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "meta": {
             "id": "0f5c3f8e-1f2a-4c3d-9e4f-5a6b7c8d9e0f",
             "title_cn": "佩奇逛动物园",
@@ -86,6 +85,11 @@ def make_book(page_count: int = 3) -> dict:
             "template_id": "peppa-zoo",
             "template_version": 1,
             "style_id": "default",
+            "art_style": {
+                "id": "peppa-watercolor",
+                "name": "佩奇水彩",
+                "prompt": "soft watercolor picture book illustration, clean lines",
+            },
             "created_at": "2026-11-02T10:00:00Z",
         },
         "style": json.loads(PEPPA_STYLE.read_text(encoding="utf-8")),
@@ -137,10 +141,50 @@ def test_missing_schema_version_fails(book_validator: Draft202012Validator) -> N
     assert any("schema_version" in message for message in messages)
 
 
-def test_schema_version_must_be_2(book_validator: Draft202012Validator) -> None:
+def test_schema_version_must_be_3(book_validator: Draft202012Validator) -> None:
     book = make_book()
-    book["schema_version"] = 1
-    assert not book_validator.is_valid(book)
+    book["schema_version"] = 2
+    errors = _error_paths(book_validator, book)
+    assert ["schema_version"] in errors
+
+
+def test_missing_art_style_fails(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    del book["meta"]["art_style"]
+    errors = _error_paths(book_validator, book)
+    assert ["meta"] in errors
+
+
+def test_multi_character_page_passes(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["characters"].append({"id": "george", "name_cn": "乔治", "name_en": "George"})
+    book["pages"][0]["character_ids"] = ["peppa", "george"]
+    book_validator.validate(book)
+
+
+@pytest.mark.parametrize("character_ids", [[], ["peppa", "george", "daddy", "mommy"]])
+def test_character_ids_count_out_of_range_fails(
+    book_validator: Draft202012Validator, character_ids: list[str]
+) -> None:
+    book = make_book()
+    book["pages"][0]["character_ids"] = character_ids
+    errors = _error_paths(book_validator, book)
+    assert ["pages", "0", "character_ids"] in errors
+
+
+def test_legacy_animal_field_rejected(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["pages"][0]["animal_cn"] = "大象"
+    errors = _error_paths(book_validator, book)
+    assert ["pages", "0"] in errors
+
+
+@pytest.mark.parametrize("field", ["word_cn", "word_en"])
+def test_empty_word_fails(book_validator: Draft202012Validator, field: str) -> None:
+    book = make_book()
+    book["pages"][0][field] = ""
+    errors = _error_paths(book_validator, book)
+    assert ["pages", "0", field] in errors
 
 
 @pytest.mark.parametrize(

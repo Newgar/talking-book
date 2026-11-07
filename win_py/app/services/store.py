@@ -105,6 +105,34 @@ def _project_id(value: str) -> str:
     return value
 
 
+def _normalize_character_ids(value: Any) -> list[str]:
+    """去空、去重、截断到 3 个，用于内容变化比较。"""
+    ids: list[str] = []
+    for raw in value or []:
+        cid = str(raw).strip()
+        if cid and cid not in ids:
+            ids.append(cid)
+    return ids[:3]
+
+
+def _content_changed(
+    page: dict[str, Any], values: dict[str, Any], content_fields: set[str]
+) -> bool:
+    """判断补丁中的内容字段是否相对当前页真实发生变化。"""
+    for key in content_fields:
+        if key not in values:
+            continue
+        new_value = values[key]
+        if key == "character_ids":
+            if _normalize_character_ids(new_value) != _normalize_character_ids(
+                page.get("character_ids")
+            ):
+                return True
+        elif str(new_value).strip() != str(page.get(key) or "").strip():
+            return True
+    return False
+
+
 class SettingsStore:
     """data/settings.json 的读写；缺省值可用环境变量覆盖。"""
 
@@ -249,6 +277,7 @@ class LibraryStore:
         style_id: str = "default",
         characters: list[dict[str, str]] | None = None,
         style: dict[str, Any] | None = None,
+        art_style: dict[str, Any] | None = None,
         project_id: str | None = None,
     ) -> dict[str, Any]:
         pid = _project_id(project_id) if project_id else models.project_id()
@@ -270,6 +299,7 @@ class LibraryStore:
                 style_id=style_id,
                 style=style,
                 characters=characters,
+                art_style=art_style,
             )
             self.save_book(pid, book)
         except BaseException:
@@ -284,10 +314,12 @@ class LibraryStore:
         book = read_json(path)
         if not isinstance(book, dict):
             raise ValidationError("book.json 结构不正确")
-        return book
+        # 读取时只做内存迁移，下次保存再落盘为 v3。
+        return models.migrate_v2_to_v3(book)
 
     def save_book(self, project_id: str, book: dict[str, Any]) -> dict[str, Any]:
         pid = _project_id(project_id)
+        models.migrate_v2_to_v3(book)
         self._validate_assets(pid, book)
         models.validate_book(book)
         meta_id = (book.get("meta") or {}).get("id")
@@ -320,7 +352,7 @@ class LibraryStore:
         elif len(pages) < page_count:
             character_id = book["characters"][0]["id"] if book.get("characters") else "peppa"
             for number in range(len(pages) + 1, page_count + 1):
-                pages.append(models.new_page(number, character_id))
+                pages.append(models.new_page(number, [character_id]))
 
         return self.save_book(project_id, book)
 
@@ -337,13 +369,12 @@ class LibraryStore:
         page = book["pages"][number - 1]
 
         allowed = {
-            "character_id",
-            "animal_cn",
-            "animal_en",
+            "character_ids",
+            "word_cn",
+            "word_en",
             "visual_description",
             "image_prompt",
             "transcript_cn",
-            "transcript_en",
             "image",
             "audio",
             "status",
@@ -352,13 +383,51 @@ class LibraryStore:
         if unknown:
             raise ValidationError(f"不能更新的页面字段：{', '.join(unknown)}")
 
-        for key, value in patch.items():
-            if value is None:
-                continue
+        values = {key: value for key, value in patch.items() if value is not None}
+
+        # 内容真正变化后旧图旧音才失效：清空资源并重置状态。
+        content_fields = {
+            "character_ids",
+            "word_cn",
+            "word_en",
+            "visual_description",
+            "transcript_cn",
+        }
+        if _content_changed(page, values, content_fields):
+            page["image"] = ""
+            page["audio"] = ""
+            status = dict(page.get("status") or {})
+            status["image"] = "pending"
+            status["audio"] = "pending"
+            page["status"] = status
+
+        known_characters = {item["id"] for item in book.get("characters") or []}
+        for key, value in values.items():
             if key == "status" and isinstance(value, dict):
                 merged = dict(page.get("status") or {})
                 merged.update({k: v for k, v in value.items() if v is not None})
                 page["status"] = merged
+            elif key == "character_ids":
+                ids: list[str] = []
+                for raw in value:
+                    cid = str(raw).strip()
+                    if cid and cid not in ids:
+                        ids.append(cid)
+                if not ids:
+                    raise ValidationError("每页至少需要 1 个角色")
+                if len(ids) > 3:
+                    raise ValidationError("每页最多 3 个角色")
+                unknown_characters = [cid for cid in ids if cid not in known_characters]
+                if unknown_characters:
+                    raise ValidationError(
+                        f"页面引用了不存在的角色：{', '.join(unknown_characters)}"
+                    )
+                page["character_ids"] = ids
+            elif key in {"word_cn", "word_en"}:
+                text = str(value).strip()
+                if not text:
+                    raise ValidationError("核心单词不能为空")
+                page[key] = text[:100]
             else:
                 page[key] = value
 

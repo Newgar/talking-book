@@ -18,6 +18,7 @@ import type {
   GenerationAccepted,
   GenerationJob,
   OutlinePayload,
+  PageRegeneratePayload,
   PageUpdatePayload,
   ProjectCreatePayload,
   ProjectSummary,
@@ -211,6 +212,12 @@ export const projectsApi = {
   remove: (projectId: string) => local.del<{ ok: boolean }>(`/projects/${id(projectId)}`),
   updatePage: (projectId: string, number: number, payload: PageUpdatePayload) =>
     local.put<BookPage>(`/projects/${id(projectId)}/pages/${number}`, payload),
+  /** AI 按指定/随机内容重写整页；后端会清空旧插图与音频。 */
+  regeneratePage: (projectId: string, number: number, payload: PageRegeneratePayload) =>
+    local.post<BookPage>(`/projects/${id(projectId)}/pages/${number}/regenerate`, payload),
+  /** 只让 AI 重写本页的 image_prompt，不改其它字段。 */
+  regeneratePrompt: (projectId: string, number: number) =>
+    local.post<BookPage>(`/projects/${id(projectId)}/pages/${number}/prompt`),
   exportDocx: (projectId: string, templateId?: string) =>
     local.post<ExportResult>(`/projects/${id(projectId)}/export`, {
       template_id: templateId ?? null

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 
 from .. import models
 from ..errors import NotFoundError, ValidationError
+from ..services.cloud import CloudClient, read_session
 from ..services.store import read_json
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -14,6 +15,71 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 
 def _store(request: Request):
     return request.app.state.projects
+
+
+def _cloud_client(request: Request):
+    factory = getattr(request.app.state, "cloud_client_factory", None)
+    if factory is not None:
+        return factory() if callable(factory) else factory
+    settings = request.app.state.settings.get()
+    session = read_session(request.app.state.data_dir)
+    return CloudClient(
+        settings["cloud_base_url"],
+        token=session.get("token") or "",
+        data_dir=request.app.state.data_dir,
+    )
+
+
+def _close(client: Any) -> None:
+    try:
+        client.close()
+    except Exception:  # noqa: BLE001 - 关闭失败不影响业务结果
+        pass
+
+
+def _page_or_404(book: dict[str, Any], number: int) -> dict[str, Any]:
+    pages = book.get("pages") or []
+    if not 1 <= number <= len(pages):
+        raise NotFoundError(f"第 {number} 页不存在")
+    return pages[number - 1]
+
+
+def _current_page(page: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "number": page.get("number"),
+        "character_ids": list(page.get("character_ids") or []),
+        "word_cn": page.get("word_cn", ""),
+        "word_en": page.get("word_en", ""),
+        "visual_description": page.get("visual_description", ""),
+        "image_prompt": page.get("image_prompt", ""),
+        "transcript_cn": page.get("transcript_cn", ""),
+    }
+
+
+def _page_characters(
+    request: Request, book: dict[str, Any], page: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """优先取角色库完整资料；缺失时退回书里保存的最小字段。"""
+    by_id = {
+        str(item.get("id")): item
+        for item in book.get("characters") or []
+        if isinstance(item, dict)
+    }
+    result: list[dict[str, Any]] = []
+    for raw_id in page.get("character_ids") or []:
+        cid = str(raw_id)
+        try:
+            result.append(request.app.state.characters.get(cid))
+        except NotFoundError:
+            person = by_id.get(cid) or {}
+            result.append(
+                {
+                    "id": cid,
+                    "name_cn": person.get("name_cn") or cid,
+                    "name_en": person.get("name_en", ""),
+                }
+            )
+    return result
 
 
 def _characters(payload: models.ProjectCreate) -> list[dict[str, str]] | None:
@@ -47,6 +113,7 @@ def create_project(payload: models.ProjectCreate, request: Request) -> dict[str,
         template_version=payload.template_version,
         style_id=payload.style_id,
         characters=_characters(payload),
+        art_style=payload.art_style.model_dump() if payload.art_style else None,
     )
 
 
@@ -87,6 +154,98 @@ def update_page(
         else:
             patch[key] = value
     return _store(request).update_page(project_id, number, patch)
+
+
+@router.post("/{project_id}/pages/{number}/regenerate")
+def regenerate_page(
+    project_id: str,
+    number: int,
+    payload: models.PageRegenerateIn,
+    request: Request,
+) -> dict[str, Any]:
+    if payload.mode == "specified" and not (payload.word_cn or "").strip():
+        raise ValidationError("指定模式需要提供核心单词")
+
+    store = _store(request)
+    book = store.get_project(project_id)
+    page = _page_or_404(book, number)
+    meta = book.get("meta") or {}
+
+    cloud_payload = {
+        "mode": "content",
+        "theme": meta.get("title_cn") or meta.get("title_en") or "",
+        "page_number": page.get("number"),
+        "page_count": meta.get("page_count"),
+        "characters": _page_characters(request, book, page),
+        "style": meta.get("art_style"),
+        "current": _current_page(page),
+        "replacement": {"mode": payload.mode, "word_cn": payload.word_cn},
+    }
+
+    client = _cloud_client(request)
+    try:
+        result = client.page(cloud_payload)
+    finally:
+        _close(client)
+
+    remote = result.get("page") if isinstance(result, dict) else None
+    if not isinstance(remote, dict):
+        raise ValidationError("云端没有返回有效的页面内容")
+
+    patch: dict[str, Any] = {}
+    for key in (
+        "character_ids",
+        "word_cn",
+        "word_en",
+        "visual_description",
+        "image_prompt",
+        "transcript_cn",
+    ):
+        value = remote.get(key)
+        if value is not None:
+            patch[key] = value
+    if not (
+        {"character_ids", "word_cn", "word_en", "visual_description", "transcript_cn"}
+        & set(patch)
+    ):
+        # 即使云端只返回部分字段，也强制走一次内容更新以清空旧图旧音。
+        patch["visual_description"] = page.get("visual_description", "")
+
+    saved = store.update_page(project_id, number, patch)
+    response = dict(saved)
+    if isinstance(result, dict) and result.get("balance") is not None:
+        response["balance"] = result["balance"]
+    return response
+
+
+@router.post("/{project_id}/pages/{number}/prompt")
+def rebuild_page_prompt(
+    project_id: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    store = _store(request)
+    book = store.get_project(project_id)
+    page = _page_or_404(book, number)
+    meta = book.get("meta") or {}
+
+    cloud_payload = {
+        "mode": "prompt",
+        "current": _current_page(page),
+        "characters": _page_characters(request, book, page),
+        "style": meta.get("art_style"),
+    }
+
+    client = _cloud_client(request)
+    try:
+        result = client.page(cloud_payload)
+    finally:
+        _close(client)
+
+    image_prompt = result.get("image_prompt") if isinstance(result, dict) else None
+    if not isinstance(image_prompt, str) or not image_prompt.strip():
+        raise ValidationError("云端没有返回有效的生图提示词")
+    return store.update_page(project_id, number, {"image_prompt": image_prompt})
 
 
 @router.post("/{project_id}/import")

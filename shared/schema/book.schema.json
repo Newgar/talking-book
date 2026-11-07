@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.diandushu.local/book.schema.json",
-  "title": "点读书项目 book.json（schema v2）",
-  "description": "单本绘本的本地项目文件契约。schema_version=2 起用；页面顺序与数量一致性由应用层校验（见 shared/README.md）。",
+  "title": "点读书项目 book.json（schema v3）",
+  "description": "单本绘本的本地项目文件契约。schema_version=3 起用：页面为「核心单词 + 多角色 + 中文台词 + 画面描述 + LLM 生图提示词」，书籍新增插画风格。页面顺序与数量一致性由应用层校验（见 shared/README.md）。",
   "type": "object",
   "required": ["schema_version", "meta", "style", "characters", "pages"],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": 2,
+      "const": 3,
       "description": "契约主版本。破坏性变更时递增，并同步更新 shared/README.md 的迁移说明。"
     },
     "meta": {
@@ -79,6 +79,7 @@
         "template_id",
         "template_version",
         "style_id",
+        "art_style",
         "created_at"
       ],
       "additionalProperties": false,
@@ -113,6 +114,26 @@
         "style_id": {
           "$ref": "#/$defs/slug"
         },
+        "art_style": {
+          "type": "object",
+          "required": ["id", "name", "prompt"],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/slug"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          }
+        },
         "created_at": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?$",
@@ -143,13 +164,12 @@
       "type": "object",
       "required": [
         "number",
-        "character_id",
-        "animal_cn",
-        "animal_en",
+        "character_ids",
+        "word_cn",
+        "word_en",
         "visual_description",
         "image_prompt",
         "transcript_cn",
-        "transcript_en",
         "image",
         "audio",
         "status"
@@ -161,15 +181,23 @@
           "minimum": 1,
           "maximum": 30
         },
-        "character_id": {
-          "$ref": "#/$defs/slug"
+        "character_ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/slug"
+          }
         },
-        "animal_cn": {
+        "word_cn": {
           "type": "string",
+          "minLength": 1,
           "maxLength": 100
         },
-        "animal_en": {
+        "word_en": {
           "type": "string",
+          "minLength": 1,
           "maxLength": 100
         },
         "visual_description": {
@@ -181,10 +209,6 @@
           "maxLength": 4000
         },
         "transcript_cn": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "transcript_en": {
           "type": "string",
           "maxLength": 1000
         },
