@@ -730,7 +730,9 @@ class CharacterLibrary:
             subject = "，".join(
                 [f"角色名：{_text(name_cn)}", *image_phrases(profile)]
             )
-            prompt = build_character_sheet_prompt(subject, style_prompt)
+            prompt = build_character_sheet_prompt(
+                subject, style_prompt, has_reference=bool(ref_b64)
+            )
         else:
             # 已有角色保留单图预览能力（前端不再调用，接口能力保留）。
             prompt = ", ".join(

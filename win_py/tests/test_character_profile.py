@@ -225,6 +225,53 @@ def test_preview_original_uses_character_sheet_prompt(client, local_app) -> None
     assert "soft watercolor illustration, paper texture" in prompt
     # 原创角色只生成多视角参考表，不带上参考图。
     assert "ref_image_b64" not in page
+    # 没有参考图时不能出现参考图使用说明。
+    assert "REFERENCE IMAGE USAGE" not in prompt
+    assert "参考图使用" not in prompt
+    # 无论有没有参考图，都要约束中性表情与文字资料决定服装。
+    assert "Neutral, friendly expression" in prompt
+    assert "outfit is defined by the subject description" in prompt
+
+
+def test_preview_original_with_reference_marks_identity_only(client, local_app) -> None:
+    ref_path = upload_temp_ref(client, "identity.png", b"\x89PNG-identity")
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            styles=[
+                {
+                    "id": "watercolor",
+                    "name": "水彩",
+                    "prompt": "soft watercolor illustration, paper texture",
+                }
+            ],
+            assets={"001.png": b"\x89PNG-sheet-ref"},
+        ),
+    )
+
+    response = client.post(
+        "/characters/preview",
+        json={
+            "name_cn": "佩奇",
+            **profile(personality="爱笑", appearance="穿红裙子、爱跳泥坑"),
+            "origin_type": "original",
+            "art_style": "watercolor",
+            "ref_image_path": ref_path,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    page = payload["pages"][0]
+    prompt = page["image_prompt"]
+    # 有参考图时必须声明只取身份特征，禁止照搬表情/服装/姿势/背景。
+    assert "REFERENCE IMAGE USAGE (identity only)" in prompt
+    assert "Do NOT copy" in prompt
+    assert "参考图使用｜仅身份" in prompt
+    assert "服装、发型、配饰以文字资料为准" in prompt
+    # 参考图仍然作为身份参考传给云端。
+    assert page["ref_image_b64"] == base64.b64encode(b"\x89PNG-identity").decode("ascii")
 
 
 def test_preview_cloud_failure_is_chinese(client, local_app) -> None:
