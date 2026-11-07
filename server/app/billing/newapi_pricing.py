@@ -6,7 +6,9 @@
 - ``fixed(amount)`` 内部返回 ``amount * 1_000_000``，与 new-api 的 quota 口径一致；
 - 含 ``u("key")`` 的任务用量表达式直接返回本次美元成本，不再除以 1e6；
 - new-api 牌价虽以美元标价，但本项目**直接当人民币用**，不做汇率换算；
-- 旧字段兜底：``model_price``（按次）/ ``model_ratio + quota_per_unit``（按 token）。
+- cache 归一化：仅当表达式显式引用 ``cr`` 时，才把 cache token 从 ``p`` 扣除；
+- 旧字段兜底：``model_price``（按次，单次调用）/ ``model_ratio + quota_per_unit``
+  （按 token，输入用完整 prompt，不拆 cache）。
 
 只做安全求值：不 ``eval``，不依赖外部包，失败一律返回 ``None``。
 """
@@ -25,6 +27,7 @@ __all__ = ["evaluate_cost_yuan"]
 
 _NUM_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _TASK_USAGE_RE = re.compile(r"\bu\s*\(", re.I)
+_CR_RE = re.compile(r"\bcr\b", re.I)
 
 #: billing_expr 中的 token / 数量变量，未显式赋值时按 0 处理。
 _TOKEN_VARS = (
@@ -440,6 +443,7 @@ def _build_env(
     cache_tokens: int,
     image_count: int,
     usage_facts: dict[str, float] | None,
+    uses_cache: bool,
 ) -> dict[str, Any]:
     prompt = max(_as_int(prompt_tokens), 0)
     cache = max(_as_int(cache_tokens), 0)
@@ -447,10 +451,16 @@ def _build_env(
     count = max(1, _as_int(image_count))
 
     env: dict[str, Any] = {name: Decimal(0) for name in _TOKEN_VARS}
-    env["p"] = Decimal(max(prompt - cache, 0))
+    # 对齐 new-api：只有表达式显式引用 cr 时才把 cache 从 prompt 中拆出；
+    # 否则 p 保持完整 prompt，cache 不参与输入成本。
+    if uses_cache:
+        env["p"] = Decimal(max(prompt - cache, 0))
+        env["cr"] = Decimal(cache)
+    else:
+        env["p"] = Decimal(prompt)
+        env["cr"] = Decimal(0)
     env["c"] = Decimal(completion)
     env["len"] = Decimal(prompt)
-    env["cr"] = Decimal(cache)
     env["image_count"] = Decimal(count)
 
     for key, raw in (usage_facts or {}).items():
@@ -481,6 +491,7 @@ def _cost_from_expr(
         cache_tokens=cache_tokens,
         image_count=image_count,
         usage_facts=usage_facts,
+        uses_cache=bool(_CR_RE.search(text)),
     )
     value = _evaluate(text, env)
     if value is None:
@@ -505,8 +516,8 @@ def _cost_from_legacy(
 ) -> float | None:
     price = _as_decimal(item.get("model_price"))
     if price is not None and price > 0:
-        count = max(1, _as_int(image_count))
-        return _as_cost(price * Decimal(count))
+        # 按次牌价：单次 evaluate 即一次请求，不随 image_count 放大。
+        return _as_cost(price)
 
     ratio = _as_decimal(item.get("model_ratio"))
     if ratio is None or ratio <= 0:
@@ -523,7 +534,8 @@ def _cost_from_legacy(
     input_per_m = ratio * _ONE_MILLION / per_unit
     output_per_m = input_per_m * completion_ratio
 
-    prompt = max(_as_int(prompt_tokens) - max(_as_int(cache_tokens), 0), 0)
+    # 旧字段没有 cache 概念，输入按完整 prompt 计，不扣 cache。
+    prompt = max(_as_int(prompt_tokens), 0)
     completion = max(_as_int(completion_tokens), 0)
     cost = (
         Decimal(prompt) / _ONE_MILLION * input_per_m

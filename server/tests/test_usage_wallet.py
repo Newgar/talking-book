@@ -201,7 +201,7 @@ def _real_usage_env(monkeypatch, *, points_per_yuan: int = 100) -> None:
         ),
     )
     monkeypatch.setattr(newapi_admin, "get_quota_per_unit", lambda: 500000.0)
-    # 真实模式的结算测试不得联网：默认没有牌价，回退 quota 成本。
+    # 真实模式的结算测试不得联网：默认没有牌价，成本记 0（不再回退 quota）。
     monkeypatch.setattr(newapi_admin, "get_pricing_items", lambda: [])
     monkeypatch.setattr(
         newapi_admin,
@@ -218,7 +218,7 @@ def _use_pricing(monkeypatch, items: list[dict]) -> None:
     monkeypatch.setattr(newapi_admin, "get_pricing_items", lambda: list(items))
 
 
-def test_resolve_usage_real_mode_records_upstream_cost(monkeypatch):
+def test_resolve_usage_real_mode_without_pricing_keeps_cost_zero(monkeypatch):
     _real_usage_env(monkeypatch)
     actual, entries = usage.resolve_usage(
         [
@@ -239,8 +239,9 @@ def test_resolve_usage_real_mode_records_upstream_cost(monkeypatch):
     assert len(entries) == 1
     entry = entries[0]
     assert entry["points"] == 12
-    assert entry["cost_yuan"] == pytest.approx(0.12)
-    assert entry["cost_points"] == pytest.approx(12)
+    # quota=60000 只影响积分，不再换算成上游成本。
+    assert entry["cost_yuan"] == 0.0
+    assert entry["cost_points"] == 0.0
     assert entry["upstream_quota"] == 60000
 
 
@@ -265,8 +266,8 @@ def test_resolve_usage_ratio_argument_overrides_settings(monkeypatch):
     assert actual == 6
     entry = entries[0]
     assert entry["points"] == 6
-    assert entry["cost_yuan"] == pytest.approx(0.12)
-    assert entry["cost_points"] == pytest.approx(6)
+    assert entry["cost_yuan"] == 0.0
+    assert entry["cost_points"] == 0.0
 
 
 def test_resolve_usage_fallback_keeps_cost_zero(monkeypatch):
@@ -300,6 +301,10 @@ def test_settle_persists_upstream_cost(client, monkeypatch):
     created = register(client)
     user_id = created["user"]["id"]
     _real_usage_env(monkeypatch)
+    _use_pricing(
+        monkeypatch,
+        [{"model_name": "gpt-image-x", "billing_expr": 'tier("base", fixed(1))'}],
+    )
     _actual, entries = usage.resolve_usage(
         [
             {
@@ -320,8 +325,8 @@ def test_settle_persists_upstream_cost(client, monkeypatch):
 
     rows = usage_rows(user_id)
     assert len(rows) == 1
-    assert rows[0].cost_yuan == pytest.approx(0.12)
-    assert rows[0].cost_points == pytest.approx(12)
+    assert rows[0].cost_yuan == pytest.approx(1.0)
+    assert rows[0].cost_points == pytest.approx(100.0)
     assert rows[0].upstream_quota == pytest.approx(60000)
 
 
@@ -355,6 +360,42 @@ def test_resolve_usage_pricing_overrides_quota_cost(monkeypatch):
     assert entry["upstream_quota"] == pytest.approx(60000)
 
 
+@pytest.mark.parametrize("quota", [60000, 0])
+def test_resolve_usage_cost_is_independent_of_quota(monkeypatch, quota):
+    # 同样的牌价，quota 无论多少，上游成本都不变。
+    _real_usage_env(monkeypatch)
+    monkeypatch.setattr(
+        newapi_admin,
+        "get_request_log",
+        lambda request_id: {
+            "quota": quota,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        },
+    )
+    _use_pricing(
+        monkeypatch,
+        [{"model_name": "img-priced", "billing_expr": 'tier("base", fixed(1))'}],
+    )
+    _actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "img-priced",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert entries[0]["cost_yuan"] == pytest.approx(1.0)
+    assert entries[0]["upstream_quota"] == pytest.approx(quota)
+
+
 def test_resolve_usage_text_pricing_uses_tokens(monkeypatch):
     # 文本按 p * 2 + c * 8 元/百万 token 计算，quota 扣费保持原逻辑。
     _real_usage_env(monkeypatch)
@@ -384,6 +425,34 @@ def test_resolve_usage_text_pricing_uses_tokens(monkeypatch):
     assert entry["points"] == 12
     assert entry["cost_yuan"] == pytest.approx(0.006)
     assert entry["cost_points"] == pytest.approx(0.6)
+
+
+def test_resolve_usage_text_cost_ignores_quota(monkeypatch):
+    # quota=0 时积分走预扣额回退，但文本成本仍严格按 token 计算。
+    _real_usage_env(monkeypatch)
+    monkeypatch.setattr(
+        newapi_admin,
+        "get_request_log",
+        lambda request_id: {
+            "quota": 0,
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+        },
+    )
+    _use_pricing(
+        monkeypatch,
+        [{"model_name": "txt", "billing_expr": 'tier("base", p * 2 + c * 8)'}],
+    )
+    _actual, entries = usage.resolve_usage(
+        [{"modality": "text", "model": "txt", "qty": 1500, "request_id": "t1"}],
+        task_type="text",
+        units=1,
+        unit_price=1,
+        reserved=5,
+        ratio=100,
+    )
+    assert entries[0]["cost_yuan"] == pytest.approx(0.006)
+    assert entries[0]["cost_points"] == pytest.approx(0.6)
 
 
 def test_resolve_usage_image_facts_feed_billing_expr(monkeypatch):
@@ -426,7 +495,7 @@ def test_resolve_usage_image_facts_feed_billing_expr(monkeypatch):
     assert entries[0]["cost_points"] == pytest.approx(12)
 
 
-def test_resolve_usage_without_pricing_falls_back_to_quota(monkeypatch):
+def test_resolve_usage_without_pricing_keeps_cost_zero(monkeypatch):
     _real_usage_env(monkeypatch)
     _use_pricing(monkeypatch, [])
     _actual, entries = usage.resolve_usage(
@@ -444,10 +513,12 @@ def test_resolve_usage_without_pricing_falls_back_to_quota(monkeypatch):
         reserved=12,
         ratio=100,
     )
-    assert entries[0]["cost_yuan"] == pytest.approx(0.12)
+    # 没有牌价时成本记 0，绝不拿 quota（60000）顶替成 0.12。
+    assert entries[0]["cost_yuan"] == 0.0
+    assert entries[0]["cost_points"] == 0.0
 
 
-def test_resolve_usage_pricing_error_falls_back_to_quota(monkeypatch):
+def test_resolve_usage_pricing_error_keeps_cost_zero(monkeypatch):
     _real_usage_env(monkeypatch)
 
     def _raise_pricing():
@@ -469,10 +540,10 @@ def test_resolve_usage_pricing_error_falls_back_to_quota(monkeypatch):
         reserved=12,
         ratio=100,
     )
-    assert entries[0]["cost_yuan"] == pytest.approx(0.12)
+    assert entries[0]["cost_yuan"] == 0.0
 
 
-def test_resolve_usage_model_not_in_pricing_falls_back_to_quota(monkeypatch):
+def test_resolve_usage_model_not_in_pricing_keeps_cost_zero(monkeypatch):
     _real_usage_env(monkeypatch)
     _use_pricing(
         monkeypatch,
@@ -493,4 +564,4 @@ def test_resolve_usage_model_not_in_pricing_falls_back_to_quota(monkeypatch):
         reserved=12,
         ratio=100,
     )
-    assert entries[0]["cost_yuan"] == pytest.approx(0.12)
+    assert entries[0]["cost_yuan"] == 0.0

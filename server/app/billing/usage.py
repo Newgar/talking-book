@@ -12,6 +12,9 @@ from .pricing import UNIT_BY_KIND, price_kind
 
 logger = logging.getLogger("diandushu.billing")
 
+#: 已提示过缺少牌价的模型，避免每次结算刷屏。
+_missing_pricing_warned: set[str] = set()
+
 
 def modality_for_task(task_type: str) -> str:
     if task_type == "image":
@@ -54,8 +57,9 @@ def resolve_usage(
     """返回 (实际结算积分, 用量明细列表)。
 
     真实模式且能从 new-api 日志拿到 quota 时，按
-    ``quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × 每元积分`` 计算积分，
-    同时把 quota 换算成上游成本写入 ``cost_yuan`` / ``cost_points``。
+    ``quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × 每元积分`` 计算积分。
+    ``cost_yuan`` / ``cost_points`` 只由 ``billing_expr`` 牌价计算，与 quota 无关；
+    拿不到牌价时成本记 0，不再回退 quota 换算。
     ``ratio`` 为当前积分比例（1 元兑换多少积分），为空时回退配置默认值。
     否则按预扣额结算。
     """
@@ -100,7 +104,7 @@ def resolve_usage(
         logger.warning("读取 new-api quota_per_unit 失败，使用环境默认值：%s", exc)
         quota_per_unit = settings.newapi_quota_per_unit
 
-    # 牌价每轮结算只拉一次（内部另有 60 秒缓存），失败时全部回退 quota 成本。
+    # 牌价每轮结算只拉一次（内部另有 60 秒缓存），失败时成本记 0。
     pricing_by_model: dict[str, dict] = {}
     try:
         for item in newapi_admin.get_pricing_items():
@@ -108,7 +112,7 @@ def resolve_usage(
             if name:
                 pricing_by_model[name] = item
     except newapi_admin.NewAPIError as exc:
-        logger.warning("读取 new-api 牌价失败，成本回退 quota：%s", exc)
+        logger.warning("读取 new-api 牌价失败，上游成本记 0：%s", exc)
 
     entries: list[dict[str, Any]] = []
     logged_points: list[int] = []
@@ -152,9 +156,10 @@ def resolve_usage(
                     quota_per_unit,
                     points_per_yuan=effective_ratio,
                 )
-        # 成本优先用牌价；拿不到牌价（模型未收录 / 求值失败 / 牌价接口异常）
-        # 再回退 quota 换算。扣费积分始终只由 quota 决定。
-        item = pricing_by_model.get(str(call.get("model") or "").strip())
+        # 成本只认牌价；拿不到牌价（模型未收录 / 求值失败 / 牌价接口异常）
+        # 时成本记 0，绝不用 quota 顶替。扣费积分始终只由 quota 决定。
+        model_name = str(call.get("model") or "").strip()
+        item = pricing_by_model.get(model_name)
         pricing_cost = newapi_pricing.evaluate_cost_yuan(
             item,
             prompt_tokens=prompt_tokens,
@@ -166,10 +171,12 @@ def resolve_usage(
         )
         if pricing_cost is not None:
             cost_yuan = pricing_cost
-        elif quota is not None:
-            cost_yuan = newapi_admin.quota_to_cost_yuan(quota, quota_per_unit)
         else:
             cost_yuan = 0.0
+            warn_key = model_name or "<unknown>"
+            if warn_key not in _missing_pricing_warned:
+                _missing_pricing_warned.add(warn_key)
+                logger.warning("模型 %s 缺少 new-api 牌价，上游成本记 0", warn_key)
         logged_points.append(points)
         entries.append(
             {

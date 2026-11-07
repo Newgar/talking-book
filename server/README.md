@@ -30,9 +30,11 @@ uvicorn app.main:app --reload
 - 能按 `request_id` 查到上游日志时，按
   `quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × POINTS_PER_YUAN` 计算实际积分；
   否则按预扣额结算。
-- 上游成本优先按 `/api/pricing` 的 `billing_expr` 牌价计算（美元直接当人民币）；
-  牌价缺失或解析失败时回退 `quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT`；
-  **用户扣费仍只按 new-api 日志的 quota**。
+- 上游成本只按 `/api/pricing` 的 `billing_expr` 牌价计算（美元直接当人民币），
+  **和 quota 完全无关**：按次 `cost_yuan = 请求次数 × 牌价`，按 token
+  `cost_yuan = p/1e6 × 输入牌价 + c/1e6 × 输出牌价`；
+  无牌价或解析失败时成本记 **0**，**不回退 quota**；
+  **用户扣费仍只按 new-api 日志的 quota**，quota 不参与成本。
 - 用户可查 `GET /api/v1/usage` 与 `GET /api/v1/wallet/ledger`。
 
 ## 环境变量

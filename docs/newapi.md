@@ -101,18 +101,23 @@ INITIAL_POINTS=1000
 - 创建设备用户/后台用户时会立即尝试建令牌；失败只记日志、不影响开户，任务开始时再补建；
 - 老版本的 `pb-{user.id}` 令牌会在下次任务时先按 `user_id` 搜索，找不到再回退找到旧令牌并**原地改名**，不重建；
 - 积分每次变化（预扣/结算/退款/充值/管理员调整）后，都会按 `points_balance` 反算 `remain_quota` 并同步到令牌；失败只记日志，不阻塞本地积分，下次任务或积分变动会重试；
-- 初始化额度按当前积分反算：`quota = ceil(points / points_per_yuan × NEWAPI_PRICE_PER_UNIT × quota_per_unit)`；`quota_per_unit` 优先取 `/api/status`，失败回退 `NEWAPI_QUOTA_PER_UNIT`。
+- 初始化额度按当前积分反算：`quota = ceil(points / points_per_yuan × NEWAPI_PRICE_PER_UNIT × quota_per_unit)`；`quota_per_unit` 优先取 `/api/status`，取不到时使用 `NEWAPI_QUOTA_PER_UNIT`。
 
 ### 成本与牌价
 
-- **用户扣费按日志的 `quota`**，**上游成本按 `/api/pricing` 的 `billing_expr`**，两者分开计算；
+- **用户扣费按日志的 `quota`**，**上游成本只按 `/api/pricing` 的 `billing_expr` 牌价**，两者完全独立，成本与 quota 无关；
 - 三种典型写法：
-  - `fixed(1)`：按次 1 元；
+  - `fixed(1)`：按次 1 元/次；
   - `p * 2 + c * 8`：输入 2 元/百万 token、输出 8 元/百万 token；
   - `u("images_up_to_1_5k") * 0.12`：1K 图 0.12 元/张；
+- 成本公式：
+  - 按次：`cost_yuan = 请求次数 × 牌价`；单次调用就是一次请求，`fixed(1)` = 1 元/次；
+  - 按 token：`cost_yuan = p / 1e6 × 输入牌价 + c / 1e6 × 输出牌价`；
+  - cache 归一化：只有表达式显式引用 `cr` 时，才把 cache token 从 `p` 扣除；否则 `p` 用完整 prompt；
 - 表达式含 `u(` 时按任务用量直接取结果，否则结果 ÷ `1e6`；图片会按请求 `size` 和是否有参考图填入 `images_up_to_1_5k` / `images_above_1_5k` / `input_images`；
 - 牌价以美元标价，但本项目**直接当人民币 1:1 使用，不做汇率换算**；
-- `/api/pricing` 缓存 60 秒；接口异常或表达式解析失败时，成本回退 `quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT`；
+- `/api/pricing` 缓存 60 秒；**无牌价或解析失败时成本记 0，不回退 quota**；
+- `quota` 只用于用户扣积分和 `upstream_quota` 记录，**不参与成本**；
 - 无 `billing_expr` 的旧模型按 `model_price`（按次）或 `model_ratio + completion_ratio`（按 token）计算。
 
 ## 3. 重启

@@ -52,7 +52,7 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 - 豆包语音时长取上游 `original_duration`（Seed-Audio 的计费依据），倍速不影响
 - 百炼语音时长从返回的 WAV 头解析，成本按上游 `task-finished` 里的 token 用量实算
 - 语音按「段」各记一条 `ai_usage_ledger`
-- 文本与图片仍以 new-api 日志的 quota 结算，`price_yuan` 仅作快照
+- 文本与图片的用户扣费仍以 new-api 日志的 quota 结算，`price_yuan` 仅作快照；上游成本另按牌价计算
 
 ### 成本 vs 扣费
 
@@ -62,7 +62,19 @@ cost_yuan = (输入 token × 1.5 + 输出 token × 12) / 1e6  # 百炼，覆盖�
 points = ceil(quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × points_per_yuan)
 ```
 
-**上游成本优先按 `/api/pricing` 的 `billing_expr` 牌价计算**，与用户扣费相互独立：
+**上游成本只按 `/api/pricing` 的牌价计算，和 quota 完全无关**：
+
+```
+按次（表达式含 fixed 或按次定价）：cost_yuan = 请求次数 × 牌价
+按 token：                         cost_yuan = p / 1e6 × 输入牌价 + c / 1e6 × 输出牌价
+```
+
+- 按次图片模型：一次调用就是一次请求，`fixed(1)` = 1 元/次，成本 = 请求条数 × 1 元。
+- 按 token 文本模型：`p` 是输入 token 数、`c` 是输出 token 数，分别乘对应牌价再除以 `1e6`。
+- cache 归一化：**只有表达式显式引用 `cr` 时**，才把 cache token 从 `p` 中扣除；否则 `p` 使用完整 prompt token 数。
+- 拿不到牌价或解析失败时，成本记 **0**，**不回退 quota**。
+
+`billing_expr` 的常见写法与含义：
 
 | 表达式 | 含义 | 示例 |
 |---|---|---|
@@ -70,12 +82,13 @@ points = ceil(quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × points_per_yuan)
 | `p * 2 + c * 8` | 输入 2 元/百万 token、输出 8 元/百万 token | 输入 1000、输出 500 → `(1000×2 + 500×8) / 1e6 = 0.006` 元 |
 | `u("images_up_to_1_5k") * 0.12` | 按任务用量直接取结果 | 1K 图 0.12 元/张 |
 
-- 表达式支持 `tier` / `fixed` / `u`、加减乘除、三元、比较，以及 `max/min/abs/ceil/floor`；服务端做安全求值，不使用 `eval`
+- 表达式支持 `tier` / `fixed` / `u` / `cr`、加减乘除、三元、比较，以及 `max/min/abs/ceil/floor`；服务端做安全求值，不使用 `eval`
 - 表达式含 `u(` 时按任务用量直接取结果，否则结果 ÷ `1e6`
 - 图片会按请求 `size` 和是否有参考图填入 `images_up_to_1_5k` / `images_above_1_5k` / `input_images`
 - 没有 `billing_expr` 的旧字段：`model_price` 按次；`model_ratio + completion_ratio` 按输入/输出 token
 - new-api 牌价以美元标价，本项目**直接当人民币 1:1 使用，不做汇率换算**
-- `/api/pricing` 进程内缓存 60 秒；取不到或解析失败时，成本回退 `quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT`
+- `/api/pricing` 进程内缓存 60 秒；取不到或解析失败时成本记 0，**不回退 quota**
+- `quota` 只用于用户扣积分和记录 `upstream_quota`，**不参与成本计算**
 - `price_yuan` 只是配置的用户单价快照，**不决定真实扣费**；真实扣费始终按 quota
 
 ## 账本字段
@@ -83,7 +96,8 @@ points = ceil(quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × points_per_yuan)
 `ai_usage_ledger`：`unit`、`price_yuan`、`ratio_snapshot`、`cost_yuan`、`cost_points`
 `wallet_txns`：`ratio_snapshot`、`amount_yuan`
 
-`cost_yuan` / `cost_points` 来自牌价（或 quota 回退），`points` 来自 quota；
+`cost_yuan` / `cost_points` 只来自牌价，拿不到牌价时记 0；`points` 来自 quota；
+`upstream_quota` 只保存上游 quota 原值，不参与成本；
 `price_yuan` 只记录下单时的用户单价快照。
 
 后台「用量统计」显示：数量 + 单位、单价（元）、扣积分、成本（元）。

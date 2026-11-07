@@ -44,6 +44,49 @@ def test_cache_tokens_are_split_out_of_prompt() -> None:
     assert cost == pytest.approx(expected)
 
 
+def test_prompt_keeps_cache_tokens_when_expr_has_no_cr() -> None:
+    # 表达式没有引用 cr，p 必须是完整 prompt，cache 不得减少输入成本。
+    cost = evaluate_cost_yuan(
+        _expr('tier("base", p * 2 + c * 8)'),
+        prompt_tokens=1000,
+        completion_tokens=500,
+        cache_tokens=200,
+    )
+    expected = (1000 * 2 + 500 * 8) / 1_000_000
+    assert cost == pytest.approx(expected)
+    assert cost == pytest.approx(0.006)
+
+
+def test_prompt_excludes_cache_tokens_when_expr_references_cr() -> None:
+    cost = evaluate_cost_yuan(
+        _expr('tier("base", p * 2 + c * 8 + cr * 0.04)'),
+        prompt_tokens=1000,
+        completion_tokens=500,
+        cache_tokens=200,
+    )
+    expected = (800 * 2 + 500 * 8 + 200 * 0.04) / 1_000_000
+    assert cost == pytest.approx(expected)
+    assert cost == pytest.approx(0.005608)
+
+
+def test_fixed_cost_is_per_request_regardless_of_usage() -> None:
+    assert evaluate_cost_yuan(_expr('tier("image", fixed(1))')) == pytest.approx(1.0)
+    assert evaluate_cost_yuan(
+        _expr('tier("image", fixed(1))'), image_count=5
+    ) == pytest.approx(1.0)
+    assert evaluate_cost_yuan(
+        _expr('tier("image", fixed(0.23))')
+    ) == pytest.approx(0.23)
+
+
+def test_image_count_only_multiplies_when_expression_references_it() -> None:
+    cost = evaluate_cost_yuan(
+        _expr('tier("image", fixed(1)) * image_count'),
+        image_count=2,
+    )
+    assert cost == pytest.approx(2.0)
+
+
 def test_task_usage_fact_billed_as_request_cost() -> None:
     cost = evaluate_cost_yuan(
         _expr('tier("base", u("images_up_to_1_5k") * 0.12)'),
@@ -63,14 +106,11 @@ def test_task_usage_with_explicit_zero_unit_price() -> None:
     assert cost == pytest.approx(0.12)
 
 
-def test_legacy_model_price_is_per_image() -> None:
+def test_legacy_model_price_is_per_request() -> None:
     assert evaluate_cost_yuan({"model_price": 0.25}) == pytest.approx(0.25)
+    # 按次字段是单次调用成本，不随 image_count 放大。
     assert evaluate_cost_yuan(
         {"model_price": 0.25}, image_count=3
-    ) == pytest.approx(0.75)
-    # image_count 小于 1 时按 1 次处理
-    assert evaluate_cost_yuan(
-        {"model_price": 0.25}, image_count=0
     ) == pytest.approx(0.25)
 
 
@@ -83,6 +123,18 @@ def test_legacy_model_ratio_uses_quota_per_unit() -> None:
     )
     # input_per_m = 37.5 * 1e6 / 500000 = 75；output_per_m = 150
     assert cost == pytest.approx(1000 / 1_000_000 * 75 + 500 / 1_000_000 * 150)
+    assert cost == pytest.approx(0.15)
+
+
+def test_legacy_model_ratio_keeps_full_prompt_without_cache_split() -> None:
+    # 旧字段没有 cache 概念，prompt 用完整值，不扣 cache。
+    cost = evaluate_cost_yuan(
+        {"model_ratio": 37.5, "completion_ratio": 2},
+        prompt_tokens=1000,
+        completion_tokens=500,
+        cache_tokens=200,
+        quota_per_unit=500000,
+    )
     assert cost == pytest.approx(0.15)
 
 
