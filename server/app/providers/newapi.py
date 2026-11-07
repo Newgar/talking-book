@@ -47,6 +47,7 @@ def _record_call(
     model: str,
     qty: float,
     payload: dict | None = None,
+    facts: dict[str, Any] | None = None,
 ) -> None:
     sink = _usage_sink.get()
     if sink is None:
@@ -68,6 +69,7 @@ def _record_call(
             request_id = value
     prompt_tokens = 0
     completion_tokens = 0
+    cache_tokens = 0
     if isinstance(payload, dict) and isinstance(payload.get("usage"), dict):
         usage = payload["usage"]
         try:
@@ -75,6 +77,12 @@ def _record_call(
             completion_tokens = int(usage.get("completion_tokens") or 0)
         except (TypeError, ValueError):
             prompt_tokens = completion_tokens = 0
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            try:
+                cache_tokens = max(0, int(details.get("cached_tokens") or 0))
+            except (TypeError, ValueError):
+                cache_tokens = 0
     sink.append(
         {
             "modality": modality,
@@ -83,6 +91,8 @@ def _record_call(
             "request_id": request_id,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
+            "cache_tokens": cache_tokens,
+            "facts": dict(facts or {}),
         }
     )
 
@@ -212,6 +222,30 @@ class NewApiChatProvider(ChatProvider):
         return content
 
 
+_IMAGE_SIZE_RE = re.compile(r"^\s*(\d+)\s*[xX×]\s*(\d+)\s*$")
+
+
+def _image_usage_facts(image: bytes, size: str) -> dict[str, int]:
+    """把图片尺寸与是否有参考图转成结算用的用量事实。
+
+    解析失败按 1K 处理；宽高取最大值与 1536 比较，避免 16:9 等比例误判。
+    """
+    facts: dict[str, int] = {
+        "image_count": 1,
+        "images_up_to_1_5k": 1,
+        "images_above_1_5k": 0,
+        "input_images": 1 if image else 0,
+        "layer_decomposition": 0,
+    }
+    match = _IMAGE_SIZE_RE.match(str(size or ""))
+    if match:
+        longest = max(int(match.group(1)), int(match.group(2)))
+        if longest > 1536:
+            facts["images_up_to_1_5k"] = 0
+            facts["images_above_1_5k"] = 1
+    return facts
+
+
 class NewApiImageProvider(ImageProvider):
     def __init__(self, api_key: str | None = None, model: str = "") -> None:
         self.api_key = api_key
@@ -252,6 +286,7 @@ class NewApiImageProvider(ImageProvider):
             modality="image",
             model=self.model,
             qty=1.0,
+            facts=_image_usage_facts(image, size),
         )
         return data
 

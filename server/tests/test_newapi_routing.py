@@ -259,3 +259,92 @@ def test_post_success_response_is_returned_unchanged(monkeypatch) -> None:
 
     assert result is response
     assert result.json() == payload
+
+
+def test_image_edit_records_1k_reference_facts(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi, "_post", lambda path, **kwargs: _FakeResponse(b"PNG-BYTES")
+    )
+    sink = newapi.start_usage_collection()
+
+    newapi.NewApiImageProvider(model="gpt-image-1").edit(
+        b"reference", "same character", "1024x1024"
+    )
+
+    assert len(sink) == 1
+    facts = sink[0]["facts"]
+    assert facts["image_count"] == 1
+    assert facts["images_up_to_1_5k"] == 1
+    assert facts["images_above_1_5k"] == 0
+    assert facts["input_images"] == 1
+
+
+def test_image_edit_records_2k_generation_facts(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi, "_post", lambda path, **kwargs: _FakeResponse(b"PNG-BYTES")
+    )
+    sink = newapi.start_usage_collection()
+
+    newapi.NewApiImageProvider(model="gpt-image-1").edit(
+        b"", "a pink pig", "2048x2048"
+    )
+
+    facts = sink[0]["facts"]
+    assert facts["images_up_to_1_5k"] == 0
+    assert facts["images_above_1_5k"] == 1
+    assert facts["input_images"] == 0
+
+
+def test_image_edit_invalid_size_defaults_to_1k(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi, "_post", lambda path, **kwargs: _FakeResponse(b"PNG-BYTES")
+    )
+    sink = newapi.start_usage_collection()
+
+    newapi.NewApiImageProvider(model="gpt-image-1").edit(b"", "a pink pig", "auto")
+
+    facts = sink[0]["facts"]
+    assert facts["images_up_to_1_5k"] == 1
+    assert facts["images_above_1_5k"] == 0
+
+
+class _ChatCacheResponse:
+    headers: dict = {}
+
+    def json(self) -> dict:
+        return {
+            "choices": [{"message": {"content": "好的"}}],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 400},
+            },
+        }
+
+
+def test_chat_records_cache_tokens_and_empty_facts(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi, "_post", lambda path, **kwargs: _ChatCacheResponse()
+    )
+    sink = newapi.start_usage_collection()
+
+    newapi.NewApiChatProvider(model="gpt-4o-mini").complete(
+        [{"role": "user", "content": "你好"}]
+    )
+
+    assert sink[0]["cache_tokens"] == 400
+    assert sink[0]["facts"] == {}
+
+
+def test_tts_records_empty_facts(monkeypatch) -> None:
+    class _Audio:
+        content = b"RIFF....WAVE"
+        headers: dict = {}
+
+    monkeypatch.setattr(newapi, "_post", lambda path, **kwargs: _Audio())
+    sink = newapi.start_usage_collection()
+
+    newapi.NewApiTtsProvider().synthesize("你好", "peppa")
+
+    assert sink[0]["cache_tokens"] == 0
+    assert sink[0]["facts"] == {}

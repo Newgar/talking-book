@@ -201,6 +201,8 @@ def _real_usage_env(monkeypatch, *, points_per_yuan: int = 100) -> None:
         ),
     )
     monkeypatch.setattr(newapi_admin, "get_quota_per_unit", lambda: 500000.0)
+    # 真实模式的结算测试不得联网：默认没有牌价，回退 quota 成本。
+    monkeypatch.setattr(newapi_admin, "get_pricing_items", lambda: [])
     monkeypatch.setattr(
         newapi_admin,
         "get_request_log",
@@ -210,6 +212,10 @@ def _real_usage_env(monkeypatch, *, points_per_yuan: int = 100) -> None:
             "completion_tokens": 0,
         },
     )
+
+
+def _use_pricing(monkeypatch, items: list[dict]) -> None:
+    monkeypatch.setattr(newapi_admin, "get_pricing_items", lambda: list(items))
 
 
 def test_resolve_usage_real_mode_records_upstream_cost(monkeypatch):
@@ -317,3 +323,174 @@ def test_settle_persists_upstream_cost(client, monkeypatch):
     assert rows[0].cost_yuan == pytest.approx(0.12)
     assert rows[0].cost_points == pytest.approx(12)
     assert rows[0].upstream_quota == pytest.approx(60000)
+
+
+def test_resolve_usage_pricing_overrides_quota_cost(monkeypatch):
+    # 牌价 fixed(1) = 1 元/次；扣费仍按 quota（60000 → 12 积分）。
+    _real_usage_env(monkeypatch)
+    _use_pricing(
+        monkeypatch,
+        [{"model_name": "img-priced", "billing_expr": 'tier("base", fixed(1))'}],
+    )
+    actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "img-priced",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert actual == 12
+    entry = entries[0]
+    assert entry["points"] == 12
+    assert entry["cost_yuan"] == pytest.approx(1.0)
+    assert entry["cost_points"] == pytest.approx(100.0)
+    assert entry["upstream_quota"] == pytest.approx(60000)
+
+
+def test_resolve_usage_text_pricing_uses_tokens(monkeypatch):
+    # 文本按 p * 2 + c * 8 元/百万 token 计算，quota 扣费保持原逻辑。
+    _real_usage_env(monkeypatch)
+    monkeypatch.setattr(
+        newapi_admin,
+        "get_request_log",
+        lambda request_id: {
+            "quota": 60000,
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+        },
+    )
+    _use_pricing(
+        monkeypatch,
+        [{"model_name": "txt", "billing_expr": 'tier("base", p * 2 + c * 8)'}],
+    )
+    actual, entries = usage.resolve_usage(
+        [{"modality": "text", "model": "txt", "qty": 1500, "request_id": "t1"}],
+        task_type="text",
+        units=1,
+        unit_price=1,
+        reserved=5,
+        ratio=100,
+    )
+    assert actual == 12
+    entry = entries[0]
+    assert entry["points"] == 12
+    assert entry["cost_yuan"] == pytest.approx(0.006)
+    assert entry["cost_points"] == pytest.approx(0.6)
+
+
+def test_resolve_usage_image_facts_feed_billing_expr(monkeypatch):
+    # 图片档位由调用快照里的 facts 提供，1K 单图 = 0.12 元。
+    _real_usage_env(monkeypatch)
+    _use_pricing(
+        monkeypatch,
+        [
+            {
+                "model_name": "img-1k",
+                "billing_expr": (
+                    'tier("base", u("images_up_to_1_5k") * 0.12'
+                    ' + u("images_above_1_5k") * 0.3'
+                    ' + u("input_images") * 0)'
+                ),
+            }
+        ],
+    )
+    _actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "img-1k",
+                "qty": 1,
+                "request_id": "r1",
+                "facts": {
+                    "images_up_to_1_5k": 1,
+                    "images_above_1_5k": 0,
+                    "input_images": 1,
+                },
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert entries[0]["cost_yuan"] == pytest.approx(0.12)
+    assert entries[0]["cost_points"] == pytest.approx(12)
+
+
+def test_resolve_usage_without_pricing_falls_back_to_quota(monkeypatch):
+    _real_usage_env(monkeypatch)
+    _use_pricing(monkeypatch, [])
+    _actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "img-no-price",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert entries[0]["cost_yuan"] == pytest.approx(0.12)
+
+
+def test_resolve_usage_pricing_error_falls_back_to_quota(monkeypatch):
+    _real_usage_env(monkeypatch)
+
+    def _raise_pricing():
+        raise newapi_admin.NewAPIError("价目表不可用")
+
+    monkeypatch.setattr(newapi_admin, "get_pricing_items", _raise_pricing)
+    _actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "img-no-price",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert entries[0]["cost_yuan"] == pytest.approx(0.12)
+
+
+def test_resolve_usage_model_not_in_pricing_falls_back_to_quota(monkeypatch):
+    _real_usage_env(monkeypatch)
+    _use_pricing(
+        monkeypatch,
+        [{"model_name": "other-model", "billing_expr": 'tier("base", fixed(1))'}],
+    )
+    _actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "img-no-price",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert entries[0]["cost_yuan"] == pytest.approx(0.12)

@@ -7,6 +7,7 @@ from typing import Any, Iterable
 
 from ..config import settings
 from ..providers import newapi_admin
+from . import newapi_pricing
 from .pricing import UNIT_BY_KIND, price_kind
 
 logger = logging.getLogger("diandushu.billing")
@@ -99,6 +100,16 @@ def resolve_usage(
         logger.warning("读取 new-api quota_per_unit 失败，使用环境默认值：%s", exc)
         quota_per_unit = settings.newapi_quota_per_unit
 
+    # 牌价每轮结算只拉一次（内部另有 60 秒缓存），失败时全部回退 quota 成本。
+    pricing_by_model: dict[str, dict] = {}
+    try:
+        for item in newapi_admin.get_pricing_items():
+            name = str(item.get("model_name") or "").strip()
+            if name:
+                pricing_by_model[name] = item
+    except newapi_admin.NewAPIError as exc:
+        logger.warning("读取 new-api 牌价失败，成本回退 quota：%s", exc)
+
     entries: list[dict[str, Any]] = []
     logged_points: list[int] = []
     for call in call_list:
@@ -113,6 +124,13 @@ def resolve_usage(
         cost_yuan = 0.0
         prompt_tokens = int(call.get("prompt_tokens") or 0)
         completion_tokens = int(call.get("completion_tokens") or 0)
+        cache_tokens = int(call.get("cache_tokens") or 0)
+        raw_facts = call.get("facts")
+        usage_facts = raw_facts if isinstance(raw_facts, dict) else {}
+        try:
+            image_count = max(1, int(round(float(call.get("qty") or 1))))
+        except (TypeError, ValueError, OverflowError):
+            image_count = 1
         points = 0
         if isinstance(log, dict):
             try:
@@ -123,15 +141,35 @@ def resolve_usage(
             completion_tokens = int(
                 log.get("completion_tokens") or completion_tokens
             )
+            if log.get("cache_tokens") is not None:
+                try:
+                    cache_tokens = int(log.get("cache_tokens") or 0)
+                except (TypeError, ValueError):
+                    cache_tokens = 0
             if quota is not None:
                 points = newapi_admin.quota_to_points(
                     quota,
                     quota_per_unit,
                     points_per_yuan=effective_ratio,
                 )
-                cost_yuan = newapi_admin.quota_to_cost_yuan(
-                    quota, quota_per_unit
-                )
+        # 成本优先用牌价；拿不到牌价（模型未收录 / 求值失败 / 牌价接口异常）
+        # 再回退 quota 换算。扣费积分始终只由 quota 决定。
+        item = pricing_by_model.get(str(call.get("model") or "").strip())
+        pricing_cost = newapi_pricing.evaluate_cost_yuan(
+            item,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cache_tokens=cache_tokens,
+            image_count=image_count,
+            usage_facts=usage_facts,
+            quota_per_unit=quota_per_unit,
+        )
+        if pricing_cost is not None:
+            cost_yuan = pricing_cost
+        elif quota is not None:
+            cost_yuan = newapi_admin.quota_to_cost_yuan(quota, quota_per_unit)
+        else:
+            cost_yuan = 0.0
         logged_points.append(points)
         entries.append(
             {

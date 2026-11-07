@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import time
 from typing import Any
 
 import httpx
@@ -33,6 +34,8 @@ __all__ = [
     "NewAPIError",
     "ModelsNotFoundError",
     "ensure_models_available",
+    "get_pricing_items",
+    "clear_pricing_cache",
     "list_pricing_models",
     "ensure_user_token",
     "sync_user_quota",
@@ -51,6 +54,10 @@ LOG_PATH = "/api/log/"
 LOG_STAT_PATH = "/api/log/stat"
 STATUS_PATH = "/api/status"
 PRICING_PATH = "/api/pricing"
+
+#: 价目表进程内缓存：(拉取时刻 monotonic, data 条目)。默认站点专用。
+_PRICING_CACHE_TTL_SECONDS = 60.0
+_pricing_cache: tuple[float, list[dict]] | None = None
 
 
 class NewAPIError(RuntimeError):
@@ -168,16 +175,51 @@ def _get_public(path: str, *, base_url: str | None = None) -> Any:
         raise NewAPIError("new-api 价目表接口返回了非 JSON 内容") from exc
 
 
-def list_pricing_models(base_url: str | None = None) -> list[str]:
-    """读取价目表里的模型名，去空、去重并保持原顺序。"""
-    body = _get_public(PRICING_PATH, base_url=base_url)
+def clear_pricing_cache() -> None:
+    """清空价目表缓存（测试或手动刷新用）。"""
+    global _pricing_cache
+    _pricing_cache = None
+
+
+def _parse_pricing_items(body: Any) -> list[dict]:
+    """从价目表响应里取 ``data`` 条目；结构异常直接抛 NewAPIError。"""
     if not isinstance(body, dict) or not isinstance(body.get("data"), list):
         raise NewAPIError("new-api 价目表响应结构异常：缺少 data 列表")
+    return [item for item in body["data"] if isinstance(item, dict)]
+
+
+def get_pricing_items(base_url: str | None = None) -> list[dict]:
+    """读取 ``/api/pricing`` 的 ``data`` 条目，进程内缓存 60 秒。
+
+    ``base_url`` 为空时走默认站点并复用缓存；显式传入地址（后台保存前校验）
+    时不使用缓存，避免把临时地址的结果落到默认站点。
+    mock 模式没有真实站点，直接返回空列表。
+    """
+    if settings.mock_providers:
+        return []
+    global _pricing_cache
+    now = time.monotonic()
+    if base_url is None and _pricing_cache is not None:
+        fetched_at, cached = _pricing_cache
+        if now - fetched_at < _PRICING_CACHE_TTL_SECONDS:
+            return list(cached)
+    items = _parse_pricing_items(_get_public(PRICING_PATH, base_url=base_url))
+    if base_url is None:
+        _pricing_cache = (now, items)
+    return list(items)
+
+
+def list_pricing_models(base_url: str | None = None) -> list[str]:
+    """读取价目表里的模型名，去空、去重并保持原顺序。"""
+    items = get_pricing_items(base_url=base_url)
+    if not items and settings.mock_providers:
+        # mock 模式不访问真实站点；保留旧口径，仍解析离线注入的价目表内容。
+        items = _parse_pricing_items(
+            _get_public(PRICING_PATH, base_url=base_url)
+        )
     names: list[str] = []
     seen: set[str] = set()
-    for item in body["data"]:
-        if not isinstance(item, dict):
-            continue
+    for item in items:
         raw = item.get("model_name")
         if not isinstance(raw, str):
             continue
