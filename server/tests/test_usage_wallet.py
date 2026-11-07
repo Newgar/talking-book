@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from app.billing import credits
+import dataclasses
+from types import SimpleNamespace
+
+import pytest
+
+from app.billing import credits, usage
+from app.config import settings
+from app.providers import newapi_admin
 from app.providers.newapi_admin import quota_to_points
 from helpers import (
     INITIAL_POINTS,
@@ -168,3 +175,145 @@ def test_quota_to_points_formula():
     assert quota_to_points(500000, 500000) == 100
     assert quota_to_points(250000, 500000) == 50
     assert quota_to_points(0, 500000) == 0
+
+
+def _real_usage_env(monkeypatch, *, points_per_yuan: int = 100) -> None:
+    """真实模式：上游日志固定 60000 quota（= 0.12 元），不联网。"""
+    monkeypatch.setattr(
+        usage,
+        "settings",
+        SimpleNamespace(
+            mock_providers=False,
+            points_per_yuan=points_per_yuan,
+            newapi_quota_per_unit=500000,
+            newapi_price_per_unit=1,
+        ),
+    )
+    monkeypatch.setattr(
+        newapi_admin,
+        "settings",
+        dataclasses.replace(
+            settings,
+            mock_providers=False,
+            points_per_yuan=points_per_yuan,
+            newapi_quota_per_unit=500000.0,
+            newapi_price_per_unit=1.0,
+        ),
+    )
+    monkeypatch.setattr(newapi_admin, "get_quota_per_unit", lambda: 500000.0)
+    monkeypatch.setattr(
+        newapi_admin,
+        "get_request_log",
+        lambda request_id: {
+            "quota": 60000,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        },
+    )
+
+
+def test_resolve_usage_real_mode_records_upstream_cost(monkeypatch):
+    _real_usage_env(monkeypatch)
+    actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "gpt-image-x",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert actual == 12
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["points"] == 12
+    assert entry["cost_yuan"] == pytest.approx(0.12)
+    assert entry["cost_points"] == pytest.approx(12)
+    assert entry["upstream_quota"] == 60000
+
+
+def test_resolve_usage_ratio_argument_overrides_settings(monkeypatch):
+    # settings 仍是 100，但显式传 50，积分与成本积分必须按 50 计算。
+    _real_usage_env(monkeypatch, points_per_yuan=100)
+    actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "gpt-image-x",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=50,
+    )
+    assert actual == 6
+    entry = entries[0]
+    assert entry["points"] == 6
+    assert entry["cost_yuan"] == pytest.approx(0.12)
+    assert entry["cost_points"] == pytest.approx(6)
+
+
+def test_resolve_usage_fallback_keeps_cost_zero(monkeypatch):
+    # 拿不到上游日志时按预扣额分摊，没有真实成本，成本保持 0。
+    _real_usage_env(monkeypatch)
+    monkeypatch.setattr(newapi_admin, "get_request_log", lambda request_id: None)
+    actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "gpt-image-x",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    assert actual == 12
+    entry = entries[0]
+    assert entry["points"] == 12
+    assert entry["cost_yuan"] == 0.0
+    assert entry["cost_points"] == 0.0
+    assert entry["upstream_quota"] is None
+
+
+def test_settle_persists_upstream_cost(client, monkeypatch):
+    created = register(client)
+    user_id = created["user"]["id"]
+    _real_usage_env(monkeypatch)
+    _actual, entries = usage.resolve_usage(
+        [
+            {
+                "modality": "image",
+                "model": "gpt-image-x",
+                "qty": 1,
+                "request_id": "r1",
+            }
+        ],
+        task_type="image",
+        units=1,
+        unit_price=0.12,
+        reserved=12,
+        ratio=100,
+    )
+    credits.reserve(user_id, 12, "task-usage-cost")
+    credits.settle(user_id, "task-usage-cost", 12, usage=entries)
+
+    rows = usage_rows(user_id)
+    assert len(rows) == 1
+    assert rows[0].cost_yuan == pytest.approx(0.12)
+    assert rows[0].cost_points == pytest.approx(12)
+    assert rows[0].upstream_quota == pytest.approx(60000)

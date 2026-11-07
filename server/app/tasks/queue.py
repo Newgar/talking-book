@@ -524,6 +524,7 @@ def execute_task(task_id: str) -> None:
                     units=units,
                     unit_price=unit_price,
                     reserved=reserved,
+                    ratio=system_settings.points_per_yuan(db),
                 )
             user_id = task.user_id
             outcome = db.execute(

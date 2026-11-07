@@ -358,6 +358,63 @@ def test_points_to_quota_formula_and_edges() -> None:
     assert newapi_admin.points_to_quota(100, points_per_yuan=0) == 0
 
 
+def test_quota_to_points_accepts_ratio() -> None:
+    # quota / quota_per_unit / 单价 × 每元积分：1000000/500000/1×100 = 200
+    assert newapi_admin.quota_to_points(
+        1000000, 500000, points_per_yuan=100
+    ) == 200
+    assert newapi_admin.quota_to_points(
+        60000, 500000, points_per_yuan=100
+    ) == 12
+    # 同样的 quota 在不同比例下结果不同，确认传参真正生效。
+    assert newapi_admin.quota_to_points(
+        60000, 500000, points_per_yuan=50
+    ) == 6
+
+
+def test_quota_to_cost_yuan_formula_and_edges(monkeypatch) -> None:
+    monkeypatch.setattr(
+        newapi_admin,
+        "settings",
+        dataclasses.replace(
+            settings,
+            newapi_price_per_unit=1.0,
+            newapi_quota_per_unit=500000.0,
+        ),
+    )
+    assert newapi_admin.quota_to_cost_yuan(60000, 500000) == pytest.approx(0.12)
+    assert newapi_admin.quota_to_cost_yuan(1000000, 500000) == pytest.approx(2.0)
+    # 不传 quota_per_unit 时回退 settings。
+    assert newapi_admin.quota_to_cost_yuan(60000) == pytest.approx(0.12)
+
+    # 边界：0 / 负数 / None / 非法参数都返回 0.0，不会抛错。
+    assert newapi_admin.quota_to_cost_yuan(0, 500000) == 0.0
+    assert newapi_admin.quota_to_cost_yuan(-100, 500000) == 0.0
+    assert newapi_admin.quota_to_cost_yuan(None, 500000) == 0.0
+    assert newapi_admin.quota_to_cost_yuan(60000, 0) == 0.0
+    assert newapi_admin.quota_to_cost_yuan(60000, -500000) == 0.0
+    assert newapi_admin.quota_to_cost_yuan("bad", 500000) == 0.0
+
+    # 单价不为 1 时，成本与积分为同一口径（除以单价），不会反向放大。
+    monkeypatch.setattr(
+        newapi_admin,
+        "settings",
+        dataclasses.replace(
+            settings,
+            newapi_price_per_unit=2.0,
+            newapi_quota_per_unit=500000.0,
+        ),
+    )
+    assert (
+        newapi_admin.quota_to_points(1000000, 500000, points_per_yuan=100)
+        == 100
+    )
+    assert newapi_admin.quota_to_cost_yuan(1000000, 500000) == pytest.approx(1.0)
+    assert newapi_admin.quota_to_cost_yuan(
+        1000000, 500000
+    ) * 100 == pytest.approx(100)
+
+
 # ------------------------------------------------------------ 管理请求头与错误
 
 

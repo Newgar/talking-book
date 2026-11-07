@@ -41,6 +41,7 @@ __all__ = [
     "get_token_usage",
     "get_quota_per_unit",
     "quota_to_points",
+    "quota_to_cost_yuan",
 ]
 
 CREATE_PATH = "/api/token/"
@@ -427,11 +428,57 @@ def get_quota_per_unit() -> float:
     return float(value)
 
 
-def quota_to_points(quota: float, quota_per_unit: float | None = None) -> int:
-    """按 quota / quota_per_unit / 单价 × 每元积分换算实际积分。"""
-    per_unit = float(quota_per_unit or settings.newapi_quota_per_unit or 500000)
-    price = float(settings.newapi_price_per_unit or 1)
-    if per_unit <= 0 or price <= 0:
+def quota_to_points(
+    quota: float,
+    quota_per_unit: float | None = None,
+    points_per_yuan: float | None = None,
+) -> int:
+    """按 quota / quota_per_unit / 单价 × 每元积分换算实际积分。
+
+    ``points_per_yuan`` 传入当前积分比例时优先使用，避免读到过期的环境默认值。
+    """
+    try:
+        amount = float(quota)
+        per_unit = float(
+            quota_per_unit
+            if quota_per_unit is not None
+            else (settings.newapi_quota_per_unit or 500000)
+        )
+        price = float(settings.newapi_price_per_unit or 1)
+        per_yuan = float(
+            points_per_yuan
+            if points_per_yuan is not None
+            else (settings.points_per_yuan or 100)
+        )
+    except (TypeError, ValueError):
         return 0
-    points = float(quota) / per_unit / price * float(settings.points_per_yuan)
+    if amount <= 0 or per_unit <= 0 or price <= 0 or per_yuan <= 0:
+        return 0
+    points = amount / per_unit / price * per_yuan
     return max(0, int(math.ceil(points)))
+
+
+def quota_to_cost_yuan(
+    quota: float, quota_per_unit: float | None = None
+) -> float:
+    """把 new-api quota 换算成上游成本（元）。
+
+    与 :func:`quota_to_points` 同一口径：
+    ``quota / quota_per_unit / 每单位单价``；这样成本积分在取整前与扣费积分一致。
+    """
+    try:
+        amount = float(quota)
+        per_unit = float(
+            quota_per_unit
+            if quota_per_unit is not None
+            else (settings.newapi_quota_per_unit or 500000)
+        )
+        price = float(settings.newapi_price_per_unit or 1)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if amount <= 0 or per_unit <= 0 or price <= 0:
+        return 0.0
+    cost = amount / per_unit / price
+    if not math.isfinite(cost):
+        return 0.0
+    return max(0.0, cost)

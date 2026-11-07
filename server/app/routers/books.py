@@ -73,6 +73,7 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
             units=body.page_count,
             unit_price=unit_price,
             reserved=cost,
+            ratio=system_settings.points_per_yuan(db),
         )
         credits.settle(user.id, task.id, actual, usage=usage_entries)
     except (ProviderError, ValueError) as exc:

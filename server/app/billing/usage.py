@@ -48,13 +48,17 @@ def resolve_usage(
     units: int,
     unit_price: int,
     reserved: int,
+    ratio: int | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
     """返回 (实际结算积分, 用量明细列表)。
 
     真实模式且能从 new-api 日志拿到 quota 时，按
-    ``quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × POINTS_PER_YUAN`` 计算；
+    ``quota / quota_per_unit / NEWAPI_PRICE_PER_UNIT × 每元积分`` 计算积分，
+    同时把 quota 换算成上游成本写入 ``cost_yuan`` / ``cost_points``。
+    ``ratio`` 为当前积分比例（1 元兑换多少积分），为空时回退配置默认值。
     否则按预扣额结算。
     """
+    effective_ratio = int(ratio or settings.points_per_yuan or 100)
     call_list = [call for call in calls if isinstance(call, dict)]
     unit = UNIT_BY_KIND.get(price_kind(task_type), "")
     if settings.mock_providers or not call_list:
@@ -106,6 +110,7 @@ def resolve_usage(
             except newapi_admin.NewAPIError as exc:
                 logger.warning("按 request_id 查询用量失败：%s", exc)
         quota = None
+        cost_yuan = 0.0
         prompt_tokens = int(call.get("prompt_tokens") or 0)
         completion_tokens = int(call.get("completion_tokens") or 0)
         points = 0
@@ -119,7 +124,14 @@ def resolve_usage(
                 log.get("completion_tokens") or completion_tokens
             )
             if quota is not None:
-                points = newapi_admin.quota_to_points(quota, quota_per_unit)
+                points = newapi_admin.quota_to_points(
+                    quota,
+                    quota_per_unit,
+                    points_per_yuan=effective_ratio,
+                )
+                cost_yuan = newapi_admin.quota_to_cost_yuan(
+                    quota, quota_per_unit
+                )
         logged_points.append(points)
         entries.append(
             {
@@ -131,6 +143,8 @@ def resolve_usage(
                 "price_snapshot": 0.0,
                 "price_yuan": float(unit_price),
                 "upstream_quota": quota,
+                "cost_yuan": round(cost_yuan, 6),
+                "cost_points": round(cost_yuan * effective_ratio, 6),
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "request_id": request_id,
