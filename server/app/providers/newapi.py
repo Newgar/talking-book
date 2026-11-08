@@ -177,6 +177,15 @@ def _post(path: str, *, api_key: str | None = None, **kwargs) -> httpx.Response:
     return response
 
 
+def _log_chat_input(model: str, messages: list[dict]) -> None:
+    """把发出的文本提示词原样写进日志，便于排查大纲/换页效果。"""
+    try:
+        body = json.dumps(messages, ensure_ascii=False)
+    except (TypeError, ValueError):
+        body = repr(messages)
+    logger.info("文本请求 model=%s prompt=%s", model, body)
+
+
 class NewApiChatProvider(ChatProvider):
     def __init__(self, api_key: str | None = None, model: str = "") -> None:
         self.api_key = api_key
@@ -188,6 +197,7 @@ class NewApiChatProvider(ChatProvider):
 
     def complete(self, messages: list[dict]) -> str:
         self._ensure_model()
+        _log_chat_input(self.model, messages)
         response = _post(
             "/v1/chat/completions",
             api_key=self.api_key,

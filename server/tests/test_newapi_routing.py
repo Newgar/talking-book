@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 
 import pytest
 
@@ -99,6 +100,22 @@ def test_chat_payload_uses_passed_model(monkeypatch) -> None:
     assert text == "好的"
     assert calls[0][0] == "/v1/chat/completions"
     assert calls[0][1]["json"]["model"] == "gpt-4o-mini"
+
+
+def test_chat_logs_input_prompt(monkeypatch, caplog) -> None:
+    """发出文本请求时，日志要能看到完整的 system/user 提示词。"""
+    monkeypatch.setattr(newapi, "_post", lambda path, **kwargs: _ChatResponse())
+    messages = [
+        {"role": "system", "content": "SYSTEM-PROMPT-MARKER"},
+        {"role": "user", "content": '{"theme":"动物园的一天"}'},
+    ]
+
+    with caplog.at_level(logging.INFO, logger=newapi.logger.name):
+        newapi.NewApiChatProvider(model="gpt-4o-mini").complete(messages)
+
+    assert "gpt-4o-mini" in caplog.text
+    assert "SYSTEM-PROMPT-MARKER" in caplog.text
+    assert "动物园的一天" in caplog.text
 
 
 def test_image_payload_uses_passed_model(monkeypatch) -> None:
