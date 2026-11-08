@@ -189,6 +189,118 @@ def test_content_random_page_differs_from_current(client, monkeypatch):
     assert page["word_en"]
 
 
+def test_content_page_sends_existing_words_to_model(client, monkeypatch):
+    created = register(client)
+    assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    fake = _mock_chat(monkeypatch, _content_reply())
+    response = client.post(
+        "/api/v1/books/page",
+        headers=auth,
+        json=_page_request(existing_words=["小汽车", "消防车"]),
+    )
+    assert response.status_code == 200, response.text
+
+    system_prompt = fake.messages[0]["content"]
+    assert "existing_words" in system_prompt
+    assert "不得出现在" in system_prompt
+
+    request = json.loads(fake.messages[-1]["content"])
+    assert request["existing_words"] == ["小汽车", "消防车"]
+
+
+def test_content_random_page_rejects_word_used_by_other_pages(client, monkeypatch):
+    created = register(client)
+    assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    existing_words = ["小汽车", "消防车"]
+    _mock_chat(
+        monkeypatch,
+        _content_reply(word_cn="消防车", word_en="Fire truck"),
+    )
+    response = client.post(
+        "/api/v1/books/page",
+        headers=auth,
+        json=_page_request(
+            replacement={"mode": "random"},
+            existing_words=existing_words,
+        ),
+    )
+    assert response.status_code == 200, response.text
+    page = response.json()["page"]
+    assert page["word_cn"] not in existing_words
+    assert page["word_cn"] != "大象"
+    assert page["word_en"]
+
+
+def test_content_random_page_keeps_fresh_word(client, monkeypatch):
+    created = register(client)
+    assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    _mock_chat(
+        monkeypatch,
+        _content_reply(word_cn="消防云梯", word_en="Fire ladder"),
+    )
+    response = client.post(
+        "/api/v1/books/page",
+        headers=auth,
+        json=_page_request(
+            replacement={"mode": "random"},
+            existing_words=["小汽车", "消防车"],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    page = response.json()["page"]
+    assert page["word_cn"] == "消防云梯"
+    assert page["word_en"] == "Fire ladder"
+
+
+def test_content_random_page_rejects_current_word(client, monkeypatch):
+    created = register(client)
+    assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    _mock_chat(
+        monkeypatch,
+        _content_reply(word_cn="大象", word_en="Elephant"),
+    )
+    response = client.post(
+        "/api/v1/books/page",
+        headers=auth,
+        json=_page_request(
+            replacement={"mode": "random"},
+            existing_words=["小汽车", "消防车"],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    page = response.json()["page"]
+    assert page["word_cn"] != "大象"
+    assert page["word_cn"] not in ["小汽车", "消防车"]
+    assert page["word_en"]
+
+
+def test_content_specified_page_allows_word_used_by_other_pages(client, monkeypatch):
+    created = register(client)
+    assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    _mock_chat(monkeypatch, _content_reply(word_cn="公交车", word_en="Bus"))
+    response = client.post(
+        "/api/v1/books/page",
+        headers=auth,
+        json=_page_request(
+            replacement={"mode": "specified", "word_cn": "消防车"},
+            existing_words=["小汽车", "消防车"],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    page = response.json()["page"]
+    assert page["word_cn"] == "消防车"
+
+
 def test_prompt_mode_injects_style_characters_and_keeps_page(client, monkeypatch):
     created = register(client)
     assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100

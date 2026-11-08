@@ -213,6 +213,25 @@ def update_page(
     return _store(request).update_page(project_id, number, patch)
 
 
+def _existing_words(book: dict[str, Any], number: int) -> list[str]:
+    """汇总其它页已用的中文单词，供云端 random 模式避免重复。"""
+    words: list[str] = []
+    seen: set[str] = set()
+    for page in book.get("pages") or []:
+        if not isinstance(page, dict) or page.get("number") == number:
+            continue
+        text = str(page.get("word_cn") or "").strip()
+        if not text or text in {"待填写", "TBD"}:
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        words.append(text[:100])
+        if len(words) >= 20:
+            break
+    return words
+
+
 @router.post("/{project_id}/pages/{number}/regenerate")
 def regenerate_page(
     project_id: str,
@@ -237,6 +256,7 @@ def regenerate_page(
         "style": meta.get("art_style"),
         "current": _current_page(page),
         "replacement": {"mode": payload.mode, "word_cn": payload.word_cn},
+        "existing_words": _existing_words(book, number),
     }
 
     client = _cloud_client(request)

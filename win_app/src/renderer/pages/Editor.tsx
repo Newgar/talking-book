@@ -28,6 +28,7 @@ import {
   validateCoverCharacters,
   type CoverDraft
 } from '../lib/coverDraft'
+import { duplicateWordMessage, findDuplicateWords } from '../lib/replaceWord'
 
 type BatchKind = 'images' | 'audio'
 type ReplaceMode = 'specified' | 'random'
@@ -41,6 +42,7 @@ interface BatchJobState {
 function PageCard({
   projectId,
   page,
+  pages,
   characters,
   onSaved,
   onRefresh,
@@ -49,6 +51,7 @@ function PageCard({
 }: {
   projectId: string
   page: BookPage
+  pages: BookPage[]
   characters: BookCharacter[]
   onSaved: (page: BookPage) => void
   onRefresh: () => Promise<void>
@@ -69,6 +72,9 @@ function PageCard({
   const [replaceWord, setReplaceWord] = useState('')
   const [replacing, setReplacing] = useState(false)
   const [replaceError, setReplaceError] = useState('')
+  const [duplicateOpen, setDuplicateOpen] = useState(false)
+  const [duplicatePages, setDuplicatePages] = useState<number[]>([])
+  const [duplicateWord, setDuplicateWord] = useState('')
   const jobAbort = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -185,15 +191,28 @@ function PageCard({
     setReplaceMode('specified')
     setReplaceWord('')
     setReplaceError('')
+    setDuplicateOpen(false)
+    setDuplicatePages([])
+    setDuplicateWord('')
     setReplaceOpen(true)
   }
 
-  async function confirmReplace() {
+  async function confirmReplace(skipDuplicateCheck = false) {
     const word = replaceWord.trim()
     if (replaceMode === 'specified' && !word) {
       setReplaceError('请填写想换成的内容，例如：消防车')
       return
     }
+    if (replaceMode === 'specified' && !skipDuplicateCheck) {
+      const duplicates = findDuplicateWords(word, pages, page.number)
+      if (duplicates.length > 0) {
+        setDuplicateWord(word)
+        setDuplicatePages(duplicates)
+        setDuplicateOpen(true)
+        return
+      }
+    }
+    setDuplicateOpen(false)
     setReplacing(true)
     setReplaceError('')
     try {
@@ -444,7 +463,10 @@ function PageCard({
         title={`换一个 · 第 ${page.number} 页`}
         description="AI 会按指定单词或随机主题重新生成本页内容。"
         onClose={() => {
-          if (!replacing) setReplaceOpen(false)
+          if (replacing) return
+          // 重复确认弹窗还开着时，不关闭第一个弹窗，避免一起消失。
+          if (duplicateOpen) return
+          setReplaceOpen(false)
         }}
         footer={
           <div className="inline-actions">
@@ -506,6 +528,39 @@ function PageCard({
           ) : null}
 
           {replaceError ? <ErrorBanner message={replaceError} /> : null}
+        </div>
+      </Modal>
+
+      <Modal
+        open={duplicateOpen}
+        title="单词重复确认"
+        description={`换一个 · 第 ${page.number} 页`}
+        onClose={() => {
+          if (!replacing) setDuplicateOpen(false)
+        }}
+        footer={
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={replacing}
+              onClick={() => setDuplicateOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={replacing}
+              onClick={() => void confirmReplace(true)}
+            >
+              {replacing ? '生成中…' : '仍然生成'}
+            </button>
+          </div>
+        }
+      >
+        <div className="banner banner-notice" role="alert">
+          <span>{duplicateWordMessage(duplicateWord, duplicatePages)}</span>
         </div>
       </Modal>
     </article>
@@ -1101,6 +1156,7 @@ export function Editor() {
             key={page.number}
             projectId={book.meta.id}
             page={page}
+            pages={book.pages}
             characters={book.characters}
             onSaved={handleSaved}
             onRefresh={() => load({ silent: true })}

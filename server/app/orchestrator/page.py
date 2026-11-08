@@ -16,6 +16,7 @@ PAGE_SYSTEM_PROMPT = """你是儿童英语绘本的分页策划。根据主题�
 - word_cn / word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。
 - replacement.mode=specified 时 word_cn 必须使用用户指定内容，并给出对应英文。
 - replacement.mode=random 时换一个同主题但不同于 current.word_cn 的核心单词。
+- random 模式生成的核心单词不得出现在 existing_words 或 current.word_cn 中。
 - character_ids 从角色列表选 1 到 4 个；绝大多数页面只选 1 个，只有核心物体需要互动或情节需要时才选 2 到 4 个。
 - 多角色页面只是画面里有多个角色，台词仍然只由 1 个角色说；character_ids[0] 是本页说话角色。
 - transcript_cn 只写说话角色说出口的话，不要叙述、动作或场景描写，不要加引号、冒号、角色名前缀；
@@ -31,7 +32,8 @@ PAGE_SYSTEM_PROMPT = """你是儿童英语绘本的分页策划。根据主题�
 - characters：可用角色数组，字段含义同大纲（id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style）；
 - style：插画风格 {id, name, prompt}，只用来把握画面基调，不要写进 image_prompt；
 - current：当前页的旧内容 {number, character_ids, word_cn, word_en, visual_description, image_prompt, transcript_cn}；
-- replacement：换页要求 {mode, word_cn}；mode=specified 时必须使用 word_cn，mode=random 时不要沿用 current.word_cn。
+- replacement：换页要求 {mode, word_cn}；mode=specified 时必须使用 word_cn，mode=random 时不要沿用 current.word_cn；
+- existing_words：本书其它页面已经用过的中文单词；random 模式不要再使用其中任何一个，也不要用 current.word_cn；specified 模式仍以 replacement.word_cn 为准。
 """
 
 PROMPT_SYSTEM_PROMPT = (
@@ -96,15 +98,41 @@ def _pick_character_ids(source: dict, characters: list[dict]) -> list[str]:
     return picked
 
 
-def _fallback_word(current_cn: str) -> tuple[str, str]:
+def _normalize_words(words) -> list[str]:
+    """规范化其它页已用单词：去空白、去空值、去重，单项 100 字符、最多 30 个。"""
+    if not isinstance(words, (list, tuple)):
+        return []
+    result: list[str] = []
+    for item in words:
+        word = _text(item)[:100]
+        if word and word not in result:
+            result.append(word)
+        if len(result) >= 30:
+            break
+    return result
+
+
+def _fallback_word(
+    current_cn: str, used: set[str] | None = None
+) -> tuple[str, str]:
+    blocked = set(used or ())
+    if current_cn:
+        blocked.add(current_cn)
     for word_cn, word_en in _FALLBACK_WORDS:
-        if word_cn != current_cn:
+        if word_cn not in blocked:
             return word_cn, word_en
-    return "小动物", "Animal"
+    base_cn, base_en = _FALLBACK_WORDS[0]
+    suffix = 2
+    while f"{base_cn}{suffix}" in blocked:
+        suffix += 1
+    return f"{base_cn}{suffix}", f"{base_en} {suffix}"
 
 
 def _resolve_word(
-    payload: dict, current: dict, replacement: dict
+    payload: dict,
+    current: dict,
+    replacement: dict,
+    existing_words: list[str] | None = None,
 ) -> tuple[str, str]:
     """按换页模式收敛核心单词，保证内容与英文都可用。"""
     current_cn = _text(current.get("word_cn"))
@@ -118,8 +146,12 @@ def _resolve_word(
             raise ValueError("指定内容不能为空")
         return specified, llm_en or _text(replacement.get("word_en"))[:100] or specified
 
-    if not llm_cn or llm_cn == current_cn:
-        word_cn, word_en = _fallback_word(current_cn)
+    used = {word for word in _normalize_words(existing_words) if word}
+    if current_cn:
+        used.add(current_cn)
+
+    if not llm_cn or llm_cn in used:
+        word_cn, word_en = _fallback_word(current_cn, used)
         return word_cn, word_en
     return llm_cn, llm_en or llm_cn
 
@@ -150,6 +182,7 @@ def generate_page(
     current: dict | None,
     replacement: dict | None,
     chat: ChatProvider,
+    existing_words: list[str] | None = None,
 ) -> dict:
     """让文本模型重写一整页，并用程序注入画风、角色与固定约束。"""
     if not 1 <= int(page_number) <= 30:
@@ -160,6 +193,7 @@ def generate_page(
     clean_characters = normalize_characters(characters)
     current_page = current if isinstance(current, dict) else {}
     replacement_data = replacement if isinstance(replacement, dict) else {}
+    clean_existing_words = _normalize_words(existing_words)
 
     request = {
         "theme": _text(theme),
@@ -169,6 +203,7 @@ def generate_page(
         "style": _style_payload(style),
         "current": current_page,
         "replacement": replacement_data,
+        "existing_words": clean_existing_words,
     }
     raw = chat.complete(
         [
@@ -178,7 +213,9 @@ def generate_page(
     )
     payload = _parse_json(raw, "单页重写服务")
 
-    word_cn, word_en = _resolve_word(payload, current_page, replacement_data)
+    word_cn, word_en = _resolve_word(
+        payload, current_page, replacement_data, clean_existing_words
+    )
     visual_description = _visual_description(payload, current_page, word_cn)
     transcript_cn = _transcript_cn(payload, word_cn)
     image_prompt_body = _text(payload.get("image_prompt"))[:4000] or visual_description

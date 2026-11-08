@@ -677,6 +677,83 @@ def test_regenerate_page_falls_back_to_title(client, local_app) -> None:
     assert fake.payloads[0]["theme"] == "佩奇去动物园"
 
 
+def _write_page_words(local_app, project_id: str, words: dict[int, str]) -> None:
+    book_file = local_app.state.data_dir / "books" / project_id / "book.json"
+    stored = json.loads(book_file.read_text(encoding="utf-8"))
+    for page in stored["pages"]:
+        page["word_cn"] = words[page["number"]]
+    book_file.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+
+def test_regenerate_page_sends_existing_words(client, local_app) -> None:
+    book = make_project(client, 8)
+    project_id = book["meta"]["id"]
+    _write_page_words(
+        local_app,
+        project_id,
+        {
+            1: " 大象 ",
+            2: "长颈鹿",  # 当前页，不应出现在 existing_words 里
+            3: "袋鼠",
+            4: "待填写",
+            5: "大象",  # 与第 1 页重复
+            6: "TBD",
+            7: "   ",  # 空白值（strip 后为空）
+            8: "老虎",
+        },
+    )
+
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            {
+                "page": {
+                    "word_cn": "长颈鹿",
+                    "word_en": "Giraffe",
+                }
+            }
+        ),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/pages/2/regenerate",
+        json={"mode": "random"},
+    )
+    assert response.status_code == 200, response.text
+
+    payload = fake.payloads[0]
+    assert payload["existing_words"] == ["大象", "袋鼠", "老虎"]
+    assert "长颈鹿" not in payload["existing_words"]
+    assert "" not in payload["existing_words"]
+    assert "待填写" not in payload["existing_words"]
+    assert "TBD" not in payload["existing_words"]
+
+
+def test_regenerate_page_existing_words_capped_at_twenty(client, local_app) -> None:
+    book = make_project(client, 30)
+    project_id = book["meta"]["id"]
+    _write_page_words(
+        local_app,
+        project_id,
+        {number: f"词{number:02d}" for number in range(1, 31)},
+    )
+
+    fake = use_fake(
+        local_app,
+        FakeCloud({"page": {"word_cn": "新词", "word_en": "New"}}),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/pages/1/regenerate",
+        json={"mode": "random"},
+    )
+    assert response.status_code == 200, response.text
+
+    existing = fake.payloads[0]["existing_words"]
+    # 排除当前页后按页序取前 20 个。
+    assert existing == [f"词{number:02d}" for number in range(2, 22)]
+
+
 def test_prompt_page_uses_cloud(client, local_app) -> None:
     book = make_project(client, 3)
     project_id = book["meta"]["id"]

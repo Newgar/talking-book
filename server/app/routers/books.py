@@ -44,6 +44,7 @@ class PageIn(BaseModel):
     style: dict | None = None
     current: dict | None = None
     replacement: dict | None = None
+    existing_words: list[str] = Field(default_factory=list)
 
 
 @router.post("/outline")
@@ -188,6 +189,7 @@ def page(
                     current=body.current,
                     replacement=body.replacement,
                     chat=chat,
+                    existing_words=body.existing_words,
                 ),
             }
 
