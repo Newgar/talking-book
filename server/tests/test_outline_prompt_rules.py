@@ -48,6 +48,47 @@ def test_page_system_prompt_has_single_speaker_rules() -> None:
     assert "这是一辆" not in prompt
 
 
+_CHARACTER_FIELDS = (
+    "id、name_cn、name_en、species_type、species_name、gender、age_group、"
+    "personality、appearance、voice_style"
+)
+
+
+def test_outline_system_prompt_describes_user_message_fields() -> None:
+    prompt = outline.SYSTEM_PROMPT
+    assert "用户消息（role=user）" in prompt
+    for token in ("theme：", "page_count：", "characters：", "style："):
+        assert token in prompt, token
+    assert _CHARACTER_FIELDS in prompt
+    assert "character_ids 只能从这里" in prompt
+
+
+def test_page_system_prompt_describes_user_message_fields() -> None:
+    prompt = page.PAGE_SYSTEM_PROMPT
+    assert "用户消息（role=user）" in prompt
+    for token in (
+        "theme：",
+        "page_number：",
+        "page_count：",
+        "characters：",
+        "style：",
+        "current：",
+        "replacement：",
+        "mode=specified",
+        "mode=random",
+    ):
+        assert token in prompt, token
+    assert _CHARACTER_FIELDS in prompt
+
+
+def test_prompt_system_prompt_describes_user_message_fields() -> None:
+    prompt = page.PROMPT_SYSTEM_PROMPT
+    assert "用户消息（role=user）" in prompt
+    for token in ("page：", "visual_description", "character_ids 决定画面里出现哪些角色"):
+        assert token in prompt, token
+    assert _CHARACTER_FIELDS in prompt
+
+
 def test_mock_transcript_is_speech_only() -> None:
     chat = MockChatProvider()
     raw = chat.complete(

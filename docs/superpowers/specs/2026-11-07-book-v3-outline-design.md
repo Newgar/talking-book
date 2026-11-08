@@ -134,6 +134,12 @@ win_app 新建向导（标题/页数/模板/角色/插画风格）
 5. transcript_cn 必须包含本页核心单词，用孩子会说的口语，带情绪、疑问、请求或小情节，不要平铺直叙地介绍画面或物品；长度 15 到 40 个汉字，不要英文。
 6. transcript_cn 必须符合说话角色的身份、性格、年龄和物种，例如孩子用孩子的口吻，动物不会说人类的复杂句子。
 7. image_prompt 不要写画风、纯白背景、无文字、无其他角色等固定约束，程序会自动注入。
+
+用户消息（role=user）是一个 JSON 对象，字段如下：
+- theme：故事主题，决定整本书的背景和场景；
+- page_count：需要生成的页数，输出 pages 的长度必须等于它；
+- characters：可用角色数组，每项包含 id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style；character_ids 只能从这里的 id 中选，台词和动作要符合对应角色的资料；
+- style：插画风格，包含 id、name、prompt；只用来把握画面基调，不要写进 image_prompt。
 ```
 
 ### 3.3 User 消息
@@ -226,6 +232,14 @@ win_app 单页「换一个」弹窗支持两种方式：
 - visual_description 是中文画面描述。
 - image_prompt 是英文生图主体提示词，只写场景、角色动作/互动、核心物体、构图；
   不要写画风、白底、无文字等固定约束，程序会注入。
+
+用户消息（role=user）是一个 JSON 对象，字段如下：
+- theme：整本绘本的主题；
+- page_number：要重写的页码；page_count：整本页数；
+- characters：可用角色数组，字段含义同大纲（id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style）；
+- style：插画风格 {id, name, prompt}，只用来把握画面基调，不要写进 image_prompt；
+- current：当前页的旧内容 {number, character_ids, word_cn, word_en, visual_description, image_prompt, transcript_cn}；
+- replacement：换页要求 {mode, word_cn}；mode=specified 时必须使用 word_cn，mode=random 时不要沿用 current.word_cn。
 ```
 
 ### 4.3 User 消息
@@ -282,6 +296,11 @@ win_app 单页「换一个」弹窗支持两种方式：
 你是儿童绘本生图提示词助手。根据画面描述、角色资料和插画风格，输出英文生图主体提示词。
 只输出 JSON：{"image_prompt":"..."}
 只写场景、角色动作/互动、核心物体、构图；不要写画风、白底、无文字等固定约束，程序会注入。
+用户消息（role=user）是一个 JSON 对象，字段如下：
+- page：当前页内容 {word_cn, word_en, visual_description, transcript_cn, character_ids}；
+- characters：可用角色数组，每项包含 id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style；
+- style：插画风格 {id, name, prompt}，只用来把握画面基调，不要写进 image_prompt。
+以 page.visual_description 为主要依据写画面主体；page.character_ids 决定画面里出现哪些角色。
 ```
 
 ### 5.2 User 消息

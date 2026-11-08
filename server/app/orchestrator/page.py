@@ -24,6 +24,14 @@ PAGE_SYSTEM_PROMPT = """你是儿童英语绘本的分页策划。根据主题�
 - visual_description 是中文画面描述。
 - image_prompt 是英文生图主体提示词，只写场景、角色动作/互动、核心物体、构图；
   不要写画风、白底、无文字等固定约束，程序会注入。
+
+用户消息（role=user）是一个 JSON 对象，字段如下：
+- theme：整本绘本的主题；
+- page_number：要重写的页码；page_count：整本页数；
+- characters：可用角色数组，字段含义同大纲（id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style）；
+- style：插画风格 {id, name, prompt}，只用来把握画面基调，不要写进 image_prompt；
+- current：当前页的旧内容 {number, character_ids, word_cn, word_en, visual_description, image_prompt, transcript_cn}；
+- replacement：换页要求 {mode, word_cn}；mode=specified 时必须使用 word_cn，mode=random 时不要沿用 current.word_cn。
 """
 
 PROMPT_SYSTEM_PROMPT = (
@@ -31,7 +39,16 @@ PROMPT_SYSTEM_PROMPT = (
     "输出英文生图主体提示词。\n"
     '只输出 JSON：{"image_prompt":"..."}\n'
     "只写场景、角色动作/互动、核心物体、构图；"
-    "不要写画风、白底、无文字等固定约束，程序会注入。"
+    "不要写画风、白底、无文字等固定约束，程序会注入。\n"
+    "用户消息（role=user）是一个 JSON 对象，字段如下：\n"
+    "- page：当前页内容 "
+    "{word_cn, word_en, visual_description, transcript_cn, character_ids}；\n"
+    "- characters：可用角色数组，每项包含 id、name_cn、name_en、species_type、"
+    "species_name、gender、age_group、personality、appearance、voice_style；\n"
+    "- style：插画风格 {id, name, prompt}，只用来把握画面基调，"
+    "不要写进 image_prompt。\n"
+    "以 page.visual_description 为主要依据写画面主体；"
+    "page.character_ids 决定画面里出现哪些角色。"
 )
 
 
