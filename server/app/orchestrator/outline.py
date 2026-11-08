@@ -10,10 +10,19 @@ from .prompt import compose_image_prompt
 
 SYSTEM_PROMPT = """你是儿童英语点读书的分页策划助手。根据用户给出的主题、页数、角色列表和插画风格，输出严格合法的 JSON，不要输出 markdown 代码块、注释或额外文字。
 
-输出格式为 {"pages": [...]}。pages 中每一项必须按下面的字段填写（示例中的值是对该字段的要求，输出时替换成实际内容）：
+输出格式为 {"title_cn": "...", "title_en": "...", "cover": {...}, "pages": [...]}。
+title_cn：中文书名，4 到 16 个汉字，简短顺口，适合封面排版；
+title_en：英文书名，2 到 8 个英文单词，最多 60 个字符，与中文标题含义对应；
+cover 中每一项按下面的字段填写（示例中的值是对该字段的要求，输出时替换成实际内容）：
+{
+  "character_ids": "封面出现的角色，默认使用全部可用角色，最多 4 个",
+  "visual_description": "封面中文画面描述，表现主题与角色，适合作为绘本封面",
+  "image_prompt": "封面英文画面提示词主体，只描述场景、角色动作与构图"
+}
+pages 中每一项必须按下面的字段填写（示例中的值是对该字段的要求，输出时替换成实际内容）：
 {
   "number": "页码，从 1 开始",
-  "character_ids": "从给定角色列表中选 1 到 3 个角色 id 组成的数组；绝大多数页面只选 1 个，数组第一个必须是本页说台词的角色",
+  "character_ids": "从给定角色列表中选 1 到 4 个角色 id 组成的数组；绝大多数页面只选 1 个，数组第一个必须是本页说台词的角色",
   "word_cn": "本页核心单词的中文（动物、交通工具、食物、日常用品等）",
   "word_en": "本页核心单词的英文",
   "visual_description": "中文画面描述，写清角色在做什么、和核心物体怎样互动",
@@ -23,12 +32,22 @@ SYSTEM_PROMPT = """你是儿童英语点读书的分页策划助手。根据用�
 
 规则：
 1. 每页核心单词不得重复；word_cn / word_en 不能是角色名字。
-2. 整本书大多数页面（至少三分之二）只选 1 个角色；只有核心物体需要互动或情节需要时，才选 2 到 3 个角色。
-3. 多角色页面只是画面里有多个角色，台词仍然只由 1 个角色说。character_ids[0] 就是说话角色，其余角色只出现在画面里。
-4. transcript_cn 只写说话角色说出口的话：不要写“XX说”“XX喊”“XX拉着YY……”这类叙述、动作或场景，不要加引号、冒号、角色名前缀；可以保留问号和感叹号。
-5. transcript_cn 必须包含本页核心单词，用孩子会说的口语，带情绪、疑问、请求或小情节，不要平铺直叙地介绍画面或物品；长度 15 到 40 个汉字，不要英文。
-6. transcript_cn 必须符合说话角色的身份、性格、年龄和物种，例如孩子用孩子的口吻，动物不会说人类的复杂句子。
-7. image_prompt 不要写画风、纯白背景、无文字、无其他角色等固定约束，程序会自动注入。
+2. 【主题层级对齐】核心词必须严格匹配 theme 的“颗粒度层级”。
+   - 如果 theme 是分类认知（如“认识不同类型的车/动物”），核心词必须是同级别的主体（如各种整车、各类动物），**严禁向下降级生成局部零件（如后视镜、车轮）**。
+   - 如果 theme 明确要求认识局部（如“认识身体部位/汽车零件”），则核心词必须是该主题下的局部细节。
+   - 如果同级词汇不足以凑齐页数，请通过改变角色与该主体的“互动场景/动作/状态”来扩充，而不是硬造偏题词。
+3. 整本书大多数页面（至少三分之二）只选 1 个角色；只有核心物体需要互动或情节需要时，才选 2 到 4 个角色。多角色页面台词仍只由 1 个角色说，character_ids[0] 就是说话角色。
+4. 【关键】最终系统会将 word_cn、word_en 和 transcript_cn 拼装成音频（即：[word_cn]，[word_en]。[transcript_cn]）。因此 transcript_cn 必须自然地带出 word_cn 的语义，完成“词句复现”，强化儿童认知！
+5. transcript_cn 只写说话角色说出口的话：不要写“XX说”、动作叙述、场景描述，不要加引号、冒号、角色名前缀。可以保留问号和感叹号。
+6. transcript_cn 必须符合说话角色的身份、性格、年龄。用孩子会说的口语，带情绪、疑问、请求或小情节，**绝对禁止平铺直叙的科普式介绍**（如“这是[核心词]”、“[核心词]是红色的”）。
+   【句式模板参考】（请根据具体主题灵活套用，不要照抄词语）：
+   - 呼唤/惊叹型：[核心词]出现啦，[角色名/大家]快看/快躲开！
+   - 互动/状态型：哇，这个[核心词]真[形容词]呀，我想摸一摸！
+   - 动作/场景型：妈妈快看，[核心词]正在[做某个动作]呢！
+   长度严格控制在 10 到 30 个汉字，不要英文。
+7. image_prompt 必须精简！只使用 "Subject + Action + Object" 的句式描述。不要写画风、纯白背景、无文字等固定约束。
+8. 【防特征污染】如果角色是人类或特定 IP，在 image_prompt 中必须加入防融合提示。例如："IMPORTANT: The animal/object must keep its normal natural face, do NOT apply the character's facial features to it."
+9. 【封面】封面不要台词；cover.visual_description 和 cover.image_prompt 要体现主题、角色与核心氛围，封面不要出现文字。
 
 用户消息（role=user）是一个 JSON 对象，字段如下：
 - theme：故事主题，决定整本书的背景和场景；
@@ -156,11 +175,62 @@ def _pick_character_ids(source: dict, characters: list[dict]) -> list[str]:
             character_id = str(item or "").strip().lower()
             if character_id in known and character_id not in picked:
                 picked.append(character_id)
-            if len(picked) >= 3:
+            if len(picked) >= 4:
                 break
     if not picked:
         picked = [characters[0]["id"]]
     return picked
+
+
+def _normalize_title_cn(payload: dict, theme: str) -> str:
+    title = str(payload.get("title_cn") or "").strip()[:16]
+    if title:
+        return title
+    return str(theme or "").strip()[:16] or "我的绘本"
+
+
+def _normalize_title_en(payload: dict) -> str:
+    return str(payload.get("title_en") or "").strip()[:60] or "My Picture Book"
+
+
+def _normalize_cover(
+    source, characters: list[dict], style: dict | None, theme: str
+) -> dict:
+    """规范化封面：角色最多 4 个，缺省使用全部角色。"""
+    source = source if isinstance(source, dict) else {}
+    known = {character["id"] for character in characters}
+    character_ids: list[str] = []
+    raw = source.get("character_ids")
+    if isinstance(raw, list):
+        for item in raw:
+            character_id = str(item or "").strip().lower()
+            if character_id in known and character_id not in character_ids:
+                character_ids.append(character_id)
+            if len(character_ids) >= 4:
+                break
+    if not character_ids:
+        character_ids = [character["id"] for character in characters][:4]
+
+    title = str(theme or "").strip() or "我的绘本"
+    visual_description = str(source.get("visual_description") or "").strip()[:2000]
+    if not visual_description:
+        visual_description = f"《{title}》封面：角色与主题元素的合影"
+    image_prompt_body = str(source.get("image_prompt") or "").strip()[:4000]
+    if not image_prompt_body:
+        image_prompt_body = visual_description
+
+    selected_characters = [
+        character for character in characters if character["id"] in character_ids
+    ]
+    return {
+        "character_ids": character_ids,
+        "visual_description": visual_description,
+        "image_prompt": compose_image_prompt(
+            image_prompt_body, style, selected_characters
+        ),
+        "image": "",
+        "status": {"image": "pending"},
+    }
 
 
 def _normalize_pages(
@@ -232,10 +302,16 @@ def generate_outline(
     raw_pages = payload.get("pages") if isinstance(payload, dict) else None
     if not isinstance(raw_pages, list) or not raw_pages:
         raise ProviderError("大纲服务没有返回 pages 数组")
+    title_cn = _normalize_title_cn(payload, theme)
+    title_en = _normalize_title_en(payload)
+    cover = _normalize_cover(payload.get("cover"), clean_characters, style, theme)
     pages = _normalize_pages(raw_pages, page_count, clean_characters, style)
     return {
         "theme": theme,
         "page_count": page_count,
         "characters": clean_characters,
+        "title_cn": title_cn,
+        "title_en": title_en,
+        "cover": cover,
         "pages": pages,
     }

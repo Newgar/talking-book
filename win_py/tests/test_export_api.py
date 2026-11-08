@@ -75,9 +75,83 @@ def test_templates_list(client) -> None:
     assert response.status_code == 200, response.text
     templates = response.json()
     peppa = next(item for item in templates if item["id"] == "peppa-zoo")
+    assert peppa["name"] == "中英单词绘本"
     assert len(peppa["sha256"]) == 64
     assert peppa["page_template"].endswith(".docx")
     assert "border" in peppa["style"]
+
+
+def test_cover_image_prefers_book_cover(client, local_app) -> None:
+    from app.services.render import _cover_image
+
+    project = make_project(client, 3)
+    project_dir = local_app.state.data_dir / "books" / project["meta"]["id"]
+    pages_dir = project_dir / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+
+    custom = pages_dir / "custom-cover.png"
+    Image.new("RGB", (120, 120), "blue").save(custom, "PNG")
+    legacy = pages_dir / "cover.png"
+    Image.new("RGB", (120, 120), "green").save(legacy, "PNG")
+
+    response = client.put(
+        f"/projects/{project['meta']['id']}/cover",
+        json={"image": "pages/custom-cover.png"},
+    )
+    assert response.status_code == 200, response.text
+
+    book = client.get(f"/projects/{project['meta']['id']}").json()
+    assert book["cover"]["image"] == "pages/custom-cover.png"
+    assert _cover_image(project_dir, book) == custom.resolve()
+
+
+def test_cover_image_falls_back_to_legacy_rules(client, local_app) -> None:
+    from app.services.render import _cover_image
+
+    project = make_project(client, 3)
+    project_dir = local_app.state.data_dir / "books" / project["meta"]["id"]
+    pages_dir = project_dir / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    legacy = pages_dir / "cover.png"
+    Image.new("RGB", (120, 120), "green").save(legacy, "PNG")
+
+    book = client.get(f"/projects/{project['meta']['id']}").json()
+    assert book["cover"]["image"] == ""
+    assert _cover_image(project_dir, book) == legacy.resolve()
+
+
+def test_export_uses_book_cover_image(client, local_app) -> None:
+    project = make_project(client, 3)
+    project_id = project["meta"]["id"]
+    project_dir = local_app.state.data_dir / "books" / project_id
+    pages_dir = project_dir / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+
+    cover_bytes = b"\x89PNG-custom-cover"
+    (pages_dir / "custom-cover.png").write_bytes(cover_bytes)
+    Image.new("RGB", (120, 120), "white").save(pages_dir / "001.png", "PNG")
+
+    response = client.put(
+        f"/projects/{project_id}/pages/1",
+        json={"image": "pages/001.png"},
+    )
+    assert response.status_code == 200, response.text
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={"image": "pages/custom-cover.png"},
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.post(f"/projects/{project_id}/export", json={})
+    assert response.status_code == 200, response.text
+    output = Path(response.json()["path"])
+    with zipfile.ZipFile(output) as archive:
+        media = [
+            archive.read(name)
+            for name in archive.namelist()
+            if name.startswith("word/media/")
+        ]
+    assert cover_bytes in media
 
 
 def test_settings_roundtrip(client) -> None:

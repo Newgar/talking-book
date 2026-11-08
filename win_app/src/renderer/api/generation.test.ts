@@ -91,6 +91,34 @@ describe('generation api', () => {
     expect(JSON.parse(String(init?.body))).toEqual({})
   })
 
+  it('整本生图可同时生成封面', async () => {
+    setBridge()
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ job_id: 'job-image-3' }, 202))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generationApi.images('book-1', undefined, { includeCover: true })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/generate/images')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ include_cover: true })
+  })
+
+  it('指定页码时同时带上 include_cover', async () => {
+    setBridge()
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ job_id: 'job-image-4' }, 202))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generationApi.images('book-1', [1, 3], { includeCover: true })
+
+    const [, init] = fetchMock.mock.calls[0]
+    expect(JSON.parse(String(init?.body))).toEqual({ numbers: [1, 3], include_cover: true })
+  })
+
   it('配音使用 POST /projects/{id}/generate/audio', async () => {
     setBridge()
     const fetchMock = vi
@@ -183,6 +211,57 @@ describe('projects page regenerate api', () => {
     expect(result).toEqual(updated)
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('http://127.0.0.1:8765/projects/book-1/pages/4/prompt')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBeUndefined()
+  })
+})
+
+describe('projects cover api', () => {
+  it('保存封面使用 PUT /projects/{id}/cover', async () => {
+    setBridge()
+    const updated = {
+      schema_version: 4,
+      meta: { id: 'book-1', title_cn: '消防站的一天' },
+      style: {},
+      characters: [],
+      cover: {
+        character_ids: ['peppa'],
+        visual_description: '佩奇站在消防站门口',
+        image_prompt: '',
+        image: '',
+        status: { image: 'pending' }
+      },
+      pages: []
+    }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(updated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await projectsApi.updateCover('book-1', {
+      title_cn: '消防站的一天',
+      visual_description: '佩奇站在消防站门口'
+    })
+
+    expect(result).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/cover')
+    expect(init?.method).toBe('PUT')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      title_cn: '消防站的一天',
+      visual_description: '佩奇站在消防站门口'
+    })
+  })
+
+  it('重新生成封面提示词使用 POST /projects/{id}/cover/prompt', async () => {
+    setBridge()
+    const updated = { schema_version: 4, meta: { id: 'book-1' }, cover: { image_prompt: 'new' } }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(updated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await projectsApi.regenerateCoverPrompt('book-1')
+
+    expect(result).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/cover/prompt')
     expect(init?.method).toBe('POST')
     expect(init?.body).toBeUndefined()
   })

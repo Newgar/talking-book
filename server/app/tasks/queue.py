@@ -35,7 +35,7 @@ logger = logging.getLogger("diandushu.tasks")
 
 DEFAULT_PAGE_COUNT = 4
 MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024
-MAX_CHARACTER_REFS = 3
+MAX_CHARACTER_REFS = 4
 #: 模型名包含这些关键字时，视为支持多张参考图直传的渠道。
 MULTI_IMAGE_MODEL_HINTS = ("doubao", "seedream")
 

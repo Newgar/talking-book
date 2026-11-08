@@ -26,7 +26,8 @@ export function Books() {
         list.map(async (project) => {
           try {
             const book = await projectsApi.get(project.id)
-            const cover = book.pages.find((page) => page.image)?.image
+            const cover =
+              book.cover?.image || book.pages.find((page) => page.image)?.image
             return {
               ...project,
               stats: summarizePages(book.pages),

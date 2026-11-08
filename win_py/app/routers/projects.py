@@ -56,8 +56,8 @@ def _current_page(page: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _page_characters(
-    request: Request, book: dict[str, Any], page: dict[str, Any]
+def _characters_for_ids(
+    request: Request, book: dict[str, Any], character_ids: list[Any]
 ) -> list[dict[str, Any]]:
     """优先取角色库完整资料；缺失时退回书里保存的最小字段。"""
     by_id = {
@@ -66,7 +66,7 @@ def _page_characters(
         if isinstance(item, dict)
     }
     result: list[dict[str, Any]] = []
-    for raw_id in page.get("character_ids") or []:
+    for raw_id in character_ids or []:
         cid = str(raw_id)
         try:
             result.append(request.app.state.characters.get(cid))
@@ -80,6 +80,12 @@ def _page_characters(
                 }
             )
     return result
+
+
+def _page_characters(
+    request: Request, book: dict[str, Any], page: dict[str, Any]
+) -> list[dict[str, Any]]:
+    return _characters_for_ids(request, book, list(page.get("character_ids") or []))
 
 
 def _characters(payload: models.ProjectCreate) -> list[dict[str, str]] | None:
@@ -108,6 +114,7 @@ def create_project(payload: models.ProjectCreate, request: Request) -> dict[str,
     return _store(request).create_project(
         title_cn=payload.title_cn,
         title_en=payload.title_en,
+        theme=payload.theme,
         page_count=payload.page_count,
         template_id=payload.template_id,
         template_version=payload.template_version,
@@ -136,6 +143,56 @@ def update_project(
 def delete_project(project_id: str, request: Request) -> dict[str, bool]:
     _store(request).delete_project(project_id)
     return {"ok": True}
+
+
+@router.put("/{project_id}/cover")
+def update_cover(
+    project_id: str,
+    payload: models.CoverUpdate,
+    request: Request,
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_unset=True)
+    title_cn = data.pop("title_cn", None)
+    title_en = data.pop("title_en", None)
+    return _store(request).update_cover(
+        project_id,
+        data,
+        title_cn=title_cn,
+        title_en=title_en,
+    )
+
+
+@router.post("/{project_id}/cover/prompt")
+def rebuild_cover_prompt(project_id: str, request: Request) -> dict[str, Any]:
+    store = _store(request)
+    book = store.get_project(project_id)
+    cover = book.get("cover") or {}
+    meta = book.get("meta") or {}
+    character_ids = list(cover.get("character_ids") or [])
+
+    cloud_payload = {
+        "mode": "prompt",
+        "current": {
+            "character_ids": character_ids,
+            "visual_description": cover.get("visual_description", ""),
+            "word_cn": "",
+            "word_en": "",
+            "transcript_cn": "",
+        },
+        "characters": _characters_for_ids(request, book, character_ids),
+        "style": meta.get("art_style"),
+    }
+
+    client = _cloud_client(request)
+    try:
+        result = client.page(cloud_payload)
+    finally:
+        _close(client)
+
+    image_prompt = result.get("image_prompt") if isinstance(result, dict) else None
+    if not isinstance(image_prompt, str) or not image_prompt.strip():
+        raise ValidationError("云端没有返回有效的封面生图提示词")
+    return store.update_cover(project_id, {"image_prompt": image_prompt})
 
 
 @router.put("/{project_id}/pages/{number}")

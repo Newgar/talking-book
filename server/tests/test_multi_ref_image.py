@@ -41,24 +41,34 @@ def test_compose_two_images_is_side_by_side() -> None:
     assert _png_size(composed) == (1024, 512)
 
 
-def test_compose_three_images_is_grid() -> None:
+def test_compose_three_images_is_single_row() -> None:
     composed = compose_character_refs(
         [white_png(120, 80), white_png(80, 120), white_png(96, 96)],
         ["佩奇", "乔治", "猪爸爸"],
     )
 
     assert composed.startswith(b"\x89PNG\r\n\x1a\n")
+    assert _png_size(composed) == (1536, 512)
+
+
+def test_compose_four_images_is_two_by_two() -> None:
+    composed = compose_character_refs(
+        [white_png(120, 80) for _ in range(4)],
+        ["佩奇", "乔治", "猪爸爸", "猪妈妈"],
+    )
+
+    assert composed.startswith(b"\x89PNG\r\n\x1a\n")
     assert _png_size(composed) == (1024, 1024)
 
 
-def test_compose_rejects_more_than_three() -> None:
-    images = [white_png(20, 20) for _ in range(4)]
+def test_compose_rejects_more_than_four() -> None:
+    images = [white_png(20, 20) for _ in range(5)]
     try:
-        compose_character_refs(images, ["1", "2", "3", "4"])
+        compose_character_refs(images, ["1", "2", "3", "4", "5"])
     except ValueError as exc:
-        assert "3" in str(exc)
+        assert "4" in str(exc)
     else:  # pragma: no cover - 必须报错
-        raise AssertionError("超过 3 张应拒绝合成")
+        raise AssertionError("超过 4 张应拒绝合成")
 
 
 def test_reference_map_prompt_composite() -> None:

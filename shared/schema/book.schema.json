@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.diandushu.local/book.schema.json",
-  "title": "点读书项目 book.json（schema v3）",
-  "description": "单本绘本的本地项目文件契约。schema_version=3 起用：页面为「核心单词 + 多角色 + 中文台词 + 画面描述 + LLM 生图提示词」，书籍新增插画风格。页面顺序与数量一致性由应用层校验（见 shared/README.md）。",
+  "title": "点读书项目 book.json（schema v4）",
+  "description": "单本绘本的本地项目文件契约。schema_version=4 起用：页面为「核心单词 + 多角色（每页最多 4 个） + 中文台词 + 画面描述 + LLM 生图提示词」，书籍新增封面对象与插画风格。页面顺序与数量一致性由应用层校验（见 shared/README.md）。",
   "type": "object",
-  "required": ["schema_version", "meta", "style", "characters", "pages"],
+  "required": ["schema_version", "meta", "style", "characters", "cover", "pages"],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": 3,
+      "const": 4,
       "description": "契约主版本。破坏性变更时递增，并同步更新 shared/README.md 的迁移说明。"
     },
     "meta": {
@@ -25,6 +25,9 @@
         "$ref": "#/$defs/character"
       },
       "uniqueItems": true
+    },
+    "cover": {
+      "$ref": "#/$defs/cover"
     },
     "pages": {
       "type": "array",
@@ -69,6 +72,44 @@
       "type": "string",
       "enum": ["pending", "running", "done", "failed"]
     },
+    "cover": {
+      "type": "object",
+      "required": ["character_ids", "visual_description", "image_prompt", "image", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "character_ids": {
+          "type": "array",
+          "description": "封面出现的角色，默认全部角色；每本封面最多 4 个。",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/slug"
+          }
+        },
+        "visual_description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "image_prompt": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "image": {
+          "$ref": "#/$defs/asset_path"
+        },
+        "status": {
+          "type": "object",
+          "required": ["image"],
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "$ref": "#/$defs/task_status"
+            }
+          }
+        }
+      }
+    },
     "meta": {
       "type": "object",
       "required": [
@@ -101,7 +142,7 @@
         },
         "theme": {
           "type": "string",
-          "maxLength": 200,
+          "maxLength": 500,
           "description": "创建绘本时输入的故事主题；大纲生成后写入，换页时作为主题。"
         },
         "page_count": {
@@ -188,8 +229,9 @@
         },
         "character_ids": {
           "type": "array",
+          "description": "本页出现的角色，每页最多 4 个。",
           "minItems": 1,
-          "maxItems": 3,
+          "maxItems": 4,
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/slug"

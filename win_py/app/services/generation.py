@@ -111,11 +111,20 @@ def _page_map(book: dict[str, Any]) -> dict[int, dict[str, Any]]:
     return result
 
 
-def validate_numbers(book: dict[str, Any], numbers: list[int] | None) -> list[int]:
+def validate_numbers(
+    book: dict[str, Any],
+    numbers: list[int] | None,
+    include_cover: bool = False,
+) -> list[int]:
     total = len(book.get("pages") or [])
     if numbers is None:
         return list(range(1, total + 1))
-    if not isinstance(numbers, list) or not numbers:
+    if not isinstance(numbers, list):
+        raise ValidationError("numbers 不能为空")
+    if not numbers:
+        # 允许只生成封面：空页码列表 + include_cover 是合法请求。
+        if include_cover:
+            return []
         raise ValidationError("numbers 不能为空")
     result: list[int] = []
     for raw in numbers:
@@ -324,7 +333,7 @@ def _character_profile(
 def _page_character_ids(
     source: dict[str, Any], fallback_id: str, known: set[str]
 ) -> list[str]:
-    """取云端页面的角色：只保留书中已有角色，去重后最多 3 个。"""
+    """取云端页面的角色：只保留书中已有角色，去重后最多 4 个。"""
     picked: list[str] = []
     raw = source.get("character_ids")
     if isinstance(raw, list):
@@ -332,11 +341,27 @@ def _page_character_ids(
             cid = _text(item, 64)
             if cid in known and cid not in picked:
                 picked.append(cid)
-            if len(picked) >= 3:
+            if len(picked) >= 4:
                 break
     if not picked:
         picked = [fallback_id]
     return picked
+
+
+def _cover_character_ids(
+    source: dict[str, Any], known_ids: list[str], known: set[str]
+) -> list[str]:
+    """取云端封面的角色：只保留书中已有角色，去重后 1–4 个；空则全部角色前 4。"""
+    picked: list[str] = []
+    raw = source.get("character_ids")
+    if isinstance(raw, list):
+        for item in raw:
+            cid = _text(item, 64)
+            if cid in known and cid not in picked:
+                picked.append(cid)
+            if len(picked) >= 4:
+                break
+    return picked or list(known_ids[:4])
 
 
 def _apply_outline(
@@ -350,11 +375,12 @@ def _apply_outline(
     if not isinstance(raw_pages, list) or not raw_pages:
         raise CloudError("云端大纲没有返回可用的页面", 502)
 
-    known = {
+    known_ids = [
         str(item.get("id"))
         for item in book.get("characters") or []
         if isinstance(item, dict) and item.get("id")
-    }
+    ]
+    known = set(known_ids)
     pages: list[dict[str, Any]] = []
     for index in range(page_count):
         source = raw_pages[index] if index < len(raw_pages) and isinstance(raw_pages[index], dict) else {}
@@ -382,6 +408,17 @@ def _apply_outline(
         value = result.get(key)
         if isinstance(value, str) and value.strip():
             book["meta"][key] = value.strip()[:200]
+
+    raw_cover = result.get("cover")
+    if not isinstance(raw_cover, dict):
+        raw_cover = {}
+    book["cover"] = {
+        "character_ids": _cover_character_ids(raw_cover, known_ids, known),
+        "visual_description": _text(raw_cover.get("visual_description"), 2000),
+        "image_prompt": _text(raw_cover.get("image_prompt"), 4000),
+        "image": "",
+        "status": {"image": "pending"},
+    }
     return book
 
 
@@ -424,18 +461,24 @@ def generate_outline(
         result=result,
         selected=selected,
     )
-    book["meta"]["theme"] = str(payload.theme or "").strip()[:200]
+    book["meta"]["theme"] = str(payload.theme or "").strip()[:500]
     return store.save_book(project_id, book)
 
 
 # --------------------------------------------------------------------------- 任务启动
 
 
-def start_image_job(app_state: Any, project_id: str, numbers: list[int]) -> str:
-    job = app_state.jobs.create("image", project_id=project_id, total=len(numbers))
+def start_image_job(
+    app_state: Any,
+    project_id: str,
+    numbers: list[int],
+    include_cover: bool = False,
+) -> str:
+    total = len(numbers) + (1 if include_cover else 0)
+    job = app_state.jobs.create("image", project_id=project_id, total=total)
     thread = threading.Thread(
         target=_run_image_job,
-        args=(app_state, project_id, list(numbers), job["id"]),
+        args=(app_state, project_id, list(numbers), job["id"], include_cover),
         name=f"winpy-image-{job['id'][:8]}",
         daemon=True,
     )
@@ -474,6 +517,16 @@ def _save_image(
 
     with _BOOK_SAVE_LOCK:
         book = store.get_project(project_id)
+        if number == 0:
+            cover = book.get("cover")
+            if not isinstance(cover, dict):
+                raise NotFoundError("封面不存在")
+            cover["image"] = f"pages/{filename}"
+            status = dict(cover.get("status") or {})
+            status["image"] = "done"
+            cover["status"] = status
+            store.save_book(project_id, book)
+            return
         page = _page_map(book).get(number)
         if page is None:
             raise NotFoundError(f"第 {number} 页不存在")
@@ -561,13 +614,13 @@ def _page_character_refs(
     page: dict[str, Any],
     cache: dict[str, dict[str, Any] | None],
 ) -> list[dict[str, Any]]:
-    """页面的角色参考图列表（最多 3 个）；同一任务内按角色 ID 缓存。"""
+    """页面的角色参考图列表（最多 4 个）；同一任务内按角色 ID 缓存。"""
     raw = page.get("character_ids")
     if not isinstance(raw, list):
         return []
     refs: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw[:3]:
+    for item in raw[:4]:
         cid = _text(item, 64)
         if not cid or cid in seen:
             continue
@@ -583,7 +636,13 @@ def _page_character_refs(
     return refs
 
 
-def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: str) -> None:
+def _run_image_job(
+    app_state: Any,
+    project_id: str,
+    numbers: list[int],
+    job_id: str,
+    include_cover: bool = False,
+) -> None:
     jobs = app_state.jobs
     jobs.start(job_id, "正在准备图片任务")
     balance: int | None = None
@@ -611,6 +670,24 @@ def _run_image_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
             if refs:
                 item["character_refs"] = refs
             payload_pages.append(item)
+
+        # 封面作为伪页面（number=0）追加在普通页之后，资产名固定为 000.png。
+        if include_cover:
+            cover = book.get("cover")
+            if not isinstance(cover, dict):
+                cover = {}
+            cover_prompt = _text(cover.get("image_prompt"), 4000) or _text(
+                cover.get("visual_description"), 2000
+            )
+            cover_item: dict[str, Any] = {
+                "number": 0,
+                "image_prompt": cover_prompt,
+                "size": IMAGE_SIZE,
+            }
+            refs = _page_character_refs(app_state, cover, ref_cache)
+            if refs:
+                cover_item["character_refs"] = refs
+            payload_pages.append(cover_item)
 
         pending = [int(item["number"]) for item in payload_pages]
         if not pending:

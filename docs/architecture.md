@@ -36,14 +36,33 @@ new-api（LLM / 图片）+ 百炼（音色 / TTS）
 
 ## 3. 数据流
 
-1. 新建绘本：win_app 收集标题、页数、模板、角色和**插画风格** → win_py → 云端大纲。LLM 输出每页 `word_cn` / `word_en` / `character_ids`（1–3 个）/ `visual_description` / `image_prompt`（只写画面主体）/ `transcript_cn`；程序再把 `meta.art_style` 的画风、本页全部角色的外形一致性描述和固定约束注入，拼成最终 `image_prompt` 写回 `book.json`；
-2. 编辑画面描述：保存 `visual_description` 不触发云端；只有点「重新生成提示词」时才调用 `POST /api/v1/books/page` 的 `mode=prompt`，让文本模型只重写该页主体句，画风、角色一致性和固定约束仍由程序拼接；
+1. 新建绘本：win_app 四步向导（选模板 → 基本信息 → 选角色 → 分页卡片）。基本信息只填故事主题（20–500 字）、页数和插画风格，不再手填中英文标题；点第三步「生成大纲」时立即创建项目并调用云端大纲，此步不能跳过，失败停留第三步，重试只重跑大纲、不重复创建项目。LLM 输出 `title_cn`（4–16 个汉字）/ `title_en`（2–8 个单词，≤60 字符）、`cover` 和每页 `word_cn` / `word_en` / `character_ids`（1–4 个）/ `visual_description` / `image_prompt`（只写画面主体）/ `transcript_cn`；标题要考虑封面排版。封面默认使用全部角色、最多 4 个，含中文画面描述与英文提示词，封面没有台词。程序再把 `meta.art_style` 的画风、角色外形一致性描述和固定约束注入页面与封面，拼成最终 `image_prompt` 写回 `book.json`；
+2. 编辑画面描述：页面或封面的画面描述保存时不触发云端；只有点「重新生成提示词」时才调用云端文本模型重写主体句（页面走 `POST /api/v1/books/page` 的 `mode=prompt`，封面走 win_py 的 `POST /projects/{id}/cover/prompt`），画风、角色一致性和固定约束仍由程序拼接；
 3. 单页重写/换页：`POST /api/v1/books/page` 支持 `mode=content`（换页，`specified` 按指定中文单词重写，`random` 换一个同主题单词）和 `mode=prompt`（只重写 `image_prompt`）。两种模式都按文本生成计费：提交时预扣、成功后按实际 token 结算、失败退款；`mode=prompt` 不改其它字段，也不会自动生图；
-4. 确认后批量生图：win_py 按页 `character_ids` 读取最多 3 张角色形象图，随任务发 `character_refs`；豆包/Seedream 等支持多图参考的渠道直接传多图，GPT 等其它渠道把参考图合成一张带 1/2/3 序号的图再走 `images/edits`；渠道不支持或调用失败时回退合成图，完全没有参考图时降级为文生图。图片经云端 24h 中转缓存 → win_py 下载落盘；
+4. 确认后批量生图：win_py 按页 `character_ids` 读取最多 4 张角色形象图，随任务发 `character_refs`；豆包/Seedream 等支持多图参考的渠道直接传多图，GPT 等其它渠道把参考图合成一张带 1/2/3/4 序号的图再走 `images/edits`；渠道不支持或调用失败时回退合成图，完全没有参考图时降级为文生图。整本生图可带 `include_cover`：封面作为 `number=0` 的伪页一起提交，生成结果保存为 `pages/000.png` 并写入 `cover.image`。图片经云端 24h 中转缓存 → win_py 下载落盘；
 5. 配音：朗读文本固定为「中文单词，英文单词，中文台词」，不再有英文台词；音色取本页 `character_ids` 的第一个角色（`voice_id`，旧角色回退 `voice_preset`），云端合成 → win_py 保存；
 6. 新建绘本角色：win_app 三步（资料 → 形象 → 音色）；已有角色上传一张图即形象，原创角色生成多视角绘本角色参考表；角色图用于后续每页插图的参考，明确是儿童绘本角色而非真人或游戏角色设定；音色由云端生成并返回试音，win_py 落草稿，保存时复制进角色目录；整本生图会带角色形象图作为参考；
 7. win_py 启动/角色增删时上报本机音色集合，云端据此清理未被绑定的孤儿音色；
-8. 拼版：完全本地完成（docx 模板 + 图片），不联网。
+8. 拼版：完全本地完成（docx 模板 + 图片），不联网；封面图优先使用 `cover.image`。
+
+### 3.1 新建绘本向导
+
+| 步骤 | 内容 | 进入下一步的条件 |
+|---|---|---|
+| 1. 选择模板 | 从本地模板清单中选择版式，内置模板 `peppa-zoo` 显示为「中英单词绘本」 | 已选模板 |
+| 2. 基本信息 | 故事主题（20–500 字）、页数（3–30）、插画风格；不填中英文标题 | 主题不少于 20 字且不超过 500 字 |
+| 3. 选择角色 | 从角色库选择 1–5 个角色，作为本书固定角色 | 至少 1 个角色；点「生成大纲」后立即创建项目并请求大纲，不能跳过 |
+| 4. 分页卡片 | 顶部封面卡片 + 下方逐页卡片，确认后进入编辑器 | 大纲生成成功；封面改动可保存 |
+
+大纲响应新增 `title_cn`、`title_en`、`cover`：标题由 LLM 按封面排版生成，封面对象包含角色、中文画面描述、程序拼好的最终提示词、空图片和 `status.image=pending`。
+第三步的大纲生成失败时停留在第三步并展示错误；项目已经创建，重试只重新请求大纲，不会重复创建项目。
+
+### 3.2 封面卡片与导出
+
+- **保存封面**：`PUT /projects/{id}/cover` 更新 `cover.character_ids` / `visual_description` / `image_prompt`，标题同步写回 `meta.title_cn` / `meta.title_en`；角色或画面描述实际变化时清空 `cover.image` 并把 `status.image` 重置为 `pending`，只改标题或提示词不清图。
+- **重新生成封面提示词**：`POST /projects/{id}/cover/prompt` 把封面画面描述作为输入，转发云端 `mode=prompt`，只更新 `cover.image_prompt`，不自动生图、不清除已生成的封面图。
+- **重新生成封面插图**：编辑器可单独发起封面生图，任务带 `include_cover=true`；整本生图默认包含封面，也可只生成封面（空页码 + `include_cover`）。
+- **落盘与导出**：封面图保存为 `pages/000.png` 并写入 `cover.image`；项目列表封面优先展示 `cover.image`，导出拼版也优先使用 `cover.image`，缺失时才回退项目目录里的旧封面文件。
 
 ## 4. 关键约束
 

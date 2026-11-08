@@ -14,7 +14,9 @@ import type {
   CharacterPreviewPayload,
   CharacterPreviewResult,
   CharacterUpdatePayload,
+  CoverUpdatePayload,
   ExportResult,
+  GeneratePagesPayload,
   GenerationAccepted,
   GenerationJob,
   OutlinePayload,
@@ -218,6 +220,12 @@ export const projectsApi = {
   /** 只让 AI 重写本页的 image_prompt，不改其它字段。 */
   regeneratePrompt: (projectId: string, number: number) =>
     local.post<BookPage>(`/projects/${id(projectId)}/pages/${number}/prompt`),
+  /** 保存封面字段；标题会同步写回 meta。 */
+  updateCover: (projectId: string, payload: CoverUpdatePayload) =>
+    local.put<Book>(`/projects/${id(projectId)}/cover`, payload),
+  /** 根据封面画面描述重新生成 image_prompt。 */
+  regenerateCoverPrompt: (projectId: string) =>
+    local.post<Book>(`/projects/${id(projectId)}/cover/prompt`),
   exportDocx: (projectId: string, templateId?: string) =>
     local.post<ExportResult>(`/projects/${id(projectId)}/export`, {
       template_id: templateId ?? null
@@ -267,11 +275,19 @@ export const stylesApi = {
 export const generationApi = {
   outline: (projectId: string, payload: OutlinePayload) =>
     local.post<Book>(`/projects/${id(projectId)}/generate/outline`, payload),
-  images: (projectId: string, numbers?: number[]) =>
-    local.post<GenerationAccepted>(
+  images: (
+    projectId: string,
+    numbers?: number[],
+    options: { includeCover?: boolean } = {}
+  ) => {
+    const body: GeneratePagesPayload = {}
+    if (numbers && numbers.length > 0) body.numbers = numbers
+    if (options.includeCover) body.include_cover = true
+    return local.post<GenerationAccepted>(
       `/projects/${id(projectId)}/generate/images`,
-      numbers && numbers.length > 0 ? { numbers } : {}
-    ),
+      body
+    )
+  },
   audio: (projectId: string, numbers?: number[]) =>
     local.post<GenerationAccepted>(
       `/projects/${id(projectId)}/generate/audio`,

@@ -131,7 +131,36 @@ class MockChatProvider(ChatProvider):
                     },
                 }
             )
-        return json.dumps({"pages": pages}, ensure_ascii=False)
+        cover_characters = characters[:4]
+        cover_names_cn = "、".join(
+            str(character.get("name_cn") or character.get("id") or "角色")
+            for character in cover_characters
+        ) or "角色"
+        cover_names_en = ", ".join(
+            str(character.get("name_en") or character.get("id") or "the characters")
+            for character in cover_characters
+        ) or "the characters"
+        cover = {
+            "character_ids": [
+                str(character.get("id") or "") for character in cover_characters
+            ],
+            "visual_description": (
+                f"《{theme}》封面：{cover_names_cn}在{theme}的背景里开心合影。"
+            ),
+            "image_prompt": (
+                f"{cover_names_en} standing together in a bright cheerful scene, "
+                "warm group composition for a picture book cover"
+            ),
+        }
+        return json.dumps(
+            {
+                "title_cn": theme[:16] or "我的绘本",
+                "title_en": "A Cheerful Day",
+                "cover": cover,
+                "pages": pages,
+            },
+            ensure_ascii=False,
+        )
 
 
 class MockImageProvider(ImageProvider):

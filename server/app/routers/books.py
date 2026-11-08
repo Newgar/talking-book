@@ -22,7 +22,7 @@ router = APIRouter(prefix="/books", tags=["books"])
 
 
 class OutlineIn(BaseModel):
-    theme: str = Field(default="动物园的一天", max_length=200)
+    theme: str = Field(default="动物园的一天", max_length=500)
     page_count: int = Field(default=4, ge=3, le=30)
     characters: list[dict] = Field(default_factory=list)
     style: dict | None = None
@@ -114,6 +114,9 @@ def outline(body: OutlineIn, db: Session = Depends(get_db), user: User = Depends
         "theme": result["theme"],
         "page_count": result["page_count"],
         "characters": result["characters"],
+        "title_cn": result["title_cn"],
+        "title_en": result["title_en"],
+        "cover": result["cover"],
         "pages": result["pages"],
         "reserved": cost,
         "settled": actual,

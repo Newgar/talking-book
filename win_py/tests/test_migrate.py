@@ -69,7 +69,7 @@ def test_migrate_v1(client, local_app) -> None:
     migrated = response.json()
     validate_book(migrated)
 
-    assert migrated["schema_version"] == 3
+    assert migrated["schema_version"] == 4
     assert migrated["meta"]["page_count"] == 4
     assert migrated["meta"]["title_cn"] == "动物园"
     assert migrated["meta"]["title_en"] == "Zoo"
@@ -86,10 +86,11 @@ def test_migrate_v1(client, local_app) -> None:
     assert "animal_en" not in migrated["pages"][0]
     assert "transcript_en" not in migrated["pages"][0]
     assert {person["id"] for person in migrated["characters"]} == {"peppa", "george"}
+    assert migrated["cover"]["character_ids"] == ["peppa", "george"]
 
     on_disk = local_app.state.data_dir / "books" / project_id / "book.json"
     stored = json.loads(on_disk.read_text(encoding="utf-8"))
-    assert stored["schema_version"] == 3
+    assert stored["schema_version"] == 4
     assert stored["pages"][3]["transcript_cn"] == "火烈鸟是粉色的"
 
 
@@ -197,7 +198,7 @@ def test_migrate_v2_to_v3() -> None:
 
     migrated = models.migrate_v2_to_v3(book)
 
-    assert migrated["schema_version"] == 3
+    assert migrated["schema_version"] == 4
     assert migrated["meta"]["art_style"] == DEFAULT_ART_STYLE
     assert migrated["meta"]["theme"] == "旧书"
     assert migrated["pages"][0]["character_ids"] == ["george"]
@@ -206,6 +207,7 @@ def test_migrate_v2_to_v3() -> None:
     assert migrated["pages"][0]["transcript_cn"] == "大象的鼻子长长的"
     # 缺少 character_id 时回退到书里的第一个角色
     assert migrated["pages"][1]["character_ids"] == ["peppa"]
+    assert migrated["cover"]["character_ids"] == ["peppa", "george"]
     for page in migrated["pages"]:
         for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
             assert legacy not in page
@@ -250,23 +252,11 @@ def test_migrate_v2_to_v3_keeps_normal_word() -> None:
     assert migrated["pages"][0]["word_en"] == "Elephant"
 
 
-def test_v3_book_is_not_affected_by_character_name_cleanup() -> None:
-    book = v2_book()
-    book["schema_version"] = 3
-    book["characters"] = [
-        {"id": "niuniu-mama", "name_cn": "妞妞妈妈", "name_en": "Mom"},
-    ]
-    for page in book["pages"]:
-        page.pop("animal_cn", None)
-        page.pop("animal_en", None)
-        page.pop("character_id", None)
-        page["character_ids"] = ["niuniu-mama"]
-        page["word_cn"] = "待填写"
-        page["word_en"] = "TBD"
+def test_v4_book_is_not_affected_by_character_name_cleanup() -> None:
+    book = models.migrate_v2_to_v3(v2_book())
     book["pages"][0]["word_cn"] = "妞妞妈妈"
     book["pages"][0]["word_en"] = "Mom"
-    # 已是 v3 且已有 theme，迁移只补 theme，不应改动其它字段。
-    book["meta"]["theme"] = "旧书"
+    # 已是 v4，迁移不应改动任何字段。
     snapshot = copy.deepcopy(book)
 
     migrated = models.migrate_v2_to_v3(book)
@@ -277,13 +267,84 @@ def test_v3_book_is_not_affected_by_character_name_cleanup() -> None:
     assert migrated["pages"][0]["word_en"] == "Mom"
 
 
+def test_migrate_v3_to_v4_adds_cover() -> None:
+    book = models.migrate_v2_to_v3(v2_book())
+    book.pop("cover")
+    book["schema_version"] = 3
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["schema_version"] == 4
+    assert migrated["cover"] == {
+        "character_ids": ["peppa", "george"],
+        "visual_description": "",
+        "image_prompt": "",
+        "image": "",
+        "status": {"image": "pending"},
+    }
+    validate_book(migrated)
+
+
+def test_migrate_v4_without_cover_is_filled() -> None:
+    book = models.migrate_v2_to_v3(v2_book())
+    book.pop("cover")
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["schema_version"] == 4
+    assert migrated["cover"]["character_ids"] == ["peppa", "george"]
+    validate_book(migrated)
+
+
+def test_cover_character_ids_use_first_four_characters() -> None:
+    book = models.migrate_v2_to_v3(v2_book())
+    book.pop("cover")
+    book["schema_version"] = 3
+    book["characters"] = [
+        {"id": "a", "name_cn": "甲", "name_en": "A"},
+        {"id": "b", "name_cn": "乙", "name_en": "B"},
+        {"id": "c", "name_cn": "丙", "name_en": "C"},
+        {"id": "d", "name_cn": "丁", "name_en": "D"},
+        {"id": "e", "name_cn": "戊", "name_en": "E"},
+    ]
+    for page in book["pages"]:
+        page["character_ids"] = ["a"]
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["cover"]["character_ids"] == ["a", "b", "c", "d"]
+    validate_book(migrated)
+
+
+def test_migrate_v3_truncates_page_character_ids_to_four() -> None:
+    book = models.migrate_v2_to_v3(v2_book())
+    book.pop("cover")
+    book["schema_version"] = 3
+    book["characters"] = [
+        {"id": "a", "name_cn": "甲", "name_en": "A"},
+        {"id": "b", "name_cn": "乙", "name_en": "B"},
+        {"id": "c", "name_cn": "丙", "name_en": "C"},
+        {"id": "d", "name_cn": "丁", "name_en": "D"},
+        {"id": "e", "name_cn": "戊", "name_en": "E"},
+    ]
+    for page in book["pages"]:
+        page["character_ids"] = ["a"]
+    book["pages"][0]["character_ids"] = ["a", "b", "c", "d", "e"]
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["schema_version"] == 4
+    assert migrated["pages"][0]["character_ids"] == ["a", "b", "c", "d"]
+    validate_book(migrated)
+
+
 def test_v3_book_without_theme_gets_title_cn() -> None:
     book = v2_book()
     book["schema_version"] = 3
 
     migrated = models.migrate_v2_to_v3(book)
 
-    assert migrated["schema_version"] == 3
+    assert migrated["schema_version"] == 4
     assert migrated["meta"]["theme"] == "旧书"
 
 
@@ -326,7 +387,7 @@ def test_get_project_migrates_without_writing(client, local_app) -> None:
     response = client.get(f"/projects/{project_id}")
     assert response.status_code == 200, response.text
     migrated = response.json()
-    assert migrated["schema_version"] == 3
+    assert migrated["schema_version"] == 4
     assert migrated["meta"]["art_style"] == DEFAULT_ART_STYLE
     assert migrated["pages"][0]["character_ids"] == ["peppa"]
     assert migrated["pages"][0]["word_cn"] == "大象"

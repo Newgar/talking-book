@@ -76,7 +76,7 @@ def make_book(page_count: int = 3) -> dict:
         for number in range(1, page_count + 1)
     ]
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "meta": {
             "id": "0f5c3f8e-1f2a-4c3d-9e4f-5a6b7c8d9e0f",
             "title_cn": "佩奇逛动物园",
@@ -95,6 +95,13 @@ def make_book(page_count: int = 3) -> dict:
         },
         "style": json.loads(PEPPA_STYLE.read_text(encoding="utf-8")),
         "characters": [{"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"}],
+        "cover": {
+            "character_ids": ["peppa"],
+            "visual_description": "佩奇在草地上挥手",
+            "image_prompt": "Peppa waves on a meadow",
+            "image": "",
+            "status": {"image": "pending"},
+        },
         "pages": pages,
     }
 
@@ -142,9 +149,9 @@ def test_missing_schema_version_fails(book_validator: Draft202012Validator) -> N
     assert any("schema_version" in message for message in messages)
 
 
-def test_schema_version_must_be_3(book_validator: Draft202012Validator) -> None:
+def test_schema_version_must_be_4(book_validator: Draft202012Validator) -> None:
     book = make_book()
-    book["schema_version"] = 2
+    book["schema_version"] = 3
     errors = _error_paths(book_validator, book)
     assert ["schema_version"] in errors
 
@@ -169,9 +176,15 @@ def test_meta_theme_must_be_string(book_validator: Draft202012Validator) -> None
     assert ["meta", "theme"] in errors
 
 
+def test_meta_theme_500_chars_passes(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["meta"]["theme"] = "动" * 500
+    book_validator.validate(book)
+
+
 def test_meta_theme_too_long_fails(book_validator: Draft202012Validator) -> None:
     book = make_book()
-    book["meta"]["theme"] = "动" * 201
+    book["meta"]["theme"] = "动" * 501
     errors = _error_paths(book_validator, book)
     assert ["meta", "theme"] in errors
 
@@ -189,7 +202,16 @@ def test_multi_character_page_passes(book_validator: Draft202012Validator) -> No
     book_validator.validate(book)
 
 
-@pytest.mark.parametrize("character_ids", [[], ["peppa", "george", "daddy", "mommy"]])
+def test_page_with_four_characters_passes(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["pages"][0]["character_ids"] = ["peppa", "george", "daddy", "mommy"]
+    book_validator.validate(book)
+
+
+@pytest.mark.parametrize(
+    "character_ids",
+    [[], ["peppa", "george", "daddy", "mommy", "grandpa"]],
+)
 def test_character_ids_count_out_of_range_fails(
     book_validator: Draft202012Validator, character_ids: list[str]
 ) -> None:
@@ -272,6 +294,56 @@ def test_character_name_en_is_optional(book_validator: Draft202012Validator) -> 
     book = make_book()
     del book["characters"][0]["name_en"]
     book_validator.validate(book)
+
+
+# --- cover -------------------------------------------------------------------
+
+
+def test_missing_cover_fails(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    del book["cover"]
+    messages = _error_messages(book_validator, book)
+    assert any("cover" in message for message in messages)
+
+
+@pytest.mark.parametrize(
+    "character_ids",
+    [
+        [],
+        ["peppa", "george", "daddy", "mommy", "grandpa"],
+        ["peppa", "peppa"],
+    ],
+)
+def test_cover_character_ids_invalid_fails(
+    book_validator: Draft202012Validator, character_ids: list[str]
+) -> None:
+    book = make_book()
+    book["cover"]["character_ids"] = character_ids
+    errors = _error_paths(book_validator, book)
+    assert ["cover", "character_ids"] in errors
+
+
+def test_cover_with_four_characters_passes(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["cover"]["character_ids"] = ["peppa", "george", "daddy", "mommy"]
+    book_validator.validate(book)
+
+
+@pytest.mark.parametrize("field", ["transcript_cn", "audio"])
+def test_cover_rejects_page_only_fields(
+    book_validator: Draft202012Validator, field: str
+) -> None:
+    book = make_book()
+    book["cover"][field] = "你好，大象！" if field == "transcript_cn" else "audio/000.mp3"
+    errors = _error_paths(book_validator, book)
+    assert ["cover"] in errors
+
+
+def test_cover_status_requires_image(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    del book["cover"]["status"]["image"]
+    errors = _error_paths(book_validator, book)
+    assert ["cover", "status"] in errors
 
 
 # --- style -------------------------------------------------------------------

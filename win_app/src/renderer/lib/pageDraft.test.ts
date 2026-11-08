@@ -34,9 +34,14 @@ describe('toPageDraft', () => {
     })
   })
 
-  it('角色数量超过 3 个时只保留前 3 个', () => {
+  it('角色数量为 4 个时全部保留', () => {
     const draft = toPageDraft(makePage({ character_ids: ['a', 'b', 'c', 'd'] }))
-    expect(draft.characterIds).toEqual(['a', 'b', 'c'])
+    expect(draft.characterIds).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('角色数量超过 4 个时只保留前 4 个', () => {
+    const draft = toPageDraft(makePage({ character_ids: ['a', 'b', 'c', 'd', 'e'] }))
+    expect(draft.characterIds).toEqual(['a', 'b', 'c', 'd'])
   })
 
   it('兼容缺少 v3 字段的旧页面数据', () => {
@@ -82,15 +87,15 @@ describe('pageDraftToPayload', () => {
     expect(payload).not.toHaveProperty('transcript_en')
   })
 
-  it('提交前把角色截断到 3 个', () => {
+  it('提交前把角色截断到 4 个', () => {
     const payload = pageDraftToPayload({
-      characterIds: ['a', 'b', 'c', 'd'],
+      characterIds: ['a', 'b', 'c', 'd', 'e'],
       wordCn: '单词',
       wordEn: 'Word',
       transcriptCn: '台词',
       visualDescription: '描述'
     })
-    expect(payload.character_ids).toEqual(['a', 'b', 'c'])
+    expect(payload.character_ids).toEqual(['a', 'b', 'c', 'd'])
   })
 })
 
@@ -101,10 +106,10 @@ describe('toggleCharacterId', () => {
     expect(toggleCharacterId(['peppa', 'george'], 'peppa')).toEqual(['george'])
   })
 
-  it('最多 3 个（默认上限）', () => {
-    const ids = ['a', 'b', 'c']
-    expect(toggleCharacterId(ids, 'd')).toEqual(['a', 'b', 'c'])
-    expect(MAX_PAGE_CHARACTERS).toBe(3)
+  it('最多 4 个（默认上限）', () => {
+    const ids = ['a', 'b', 'c', 'd']
+    expect(toggleCharacterId(ids, 'e')).toEqual(['a', 'b', 'c', 'd'])
+    expect(MAX_PAGE_CHARACTERS).toBe(4)
   })
 
   it('支持自定义上限', () => {
@@ -113,7 +118,7 @@ describe('toggleCharacterId', () => {
   })
 
   it('已在列表中的角色可以取消，即使已到达上限', () => {
-    expect(toggleCharacterId(['a', 'b', 'c'], 'b')).toEqual(['a', 'c'])
+    expect(toggleCharacterId(['a', 'b', 'c', 'd'], 'b')).toEqual(['a', 'c', 'd'])
   })
 
   it('忽略空 id 与重复 id', () => {

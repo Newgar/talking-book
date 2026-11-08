@@ -6,9 +6,9 @@ import io
 
 from PIL import Image, ImageDraw, ImageFont
 
-#: 单格边长；1/2/3 张分别输出 512x512、1024x512、1024x1024。
+#: 单格边长；1/2/3/4 张分别输出 512x512、1024x512、1536x512、1024x1024。
 CELL_SIZE = 512
-MAX_IMAGES = 3
+MAX_IMAGES = 4
 
 _MARGIN = 16
 _BADGE_FONT_SIZE = 52
@@ -30,11 +30,13 @@ def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
 
 
 def _grid(count: int) -> tuple[int, int]:
-    """返回 (行数, 列数)：1 张 1x1，2 张 1x2，3 张 2x2。"""
+    """返回 (行数, 列数)：1 张 1x1，2 张 1x2，3 张 1x3，4 张 2x2。"""
     if count <= 1:
         return 1, 1
     if count == 2:
         return 1, 2
+    if count == 3:
+        return 1, 3
     return 2, 2
 
 
@@ -71,7 +73,7 @@ def _draw_badge(
 
 
 def compose_character_refs(images: list[bytes], labels: list[str]) -> bytes:
-    """把 1~3 张角色参考图合成一张白底 PNG，每格左上角标 1/2/3。"""
+    """把 1~4 张角色参考图合成一张白底 PNG，每格左上角标序号。"""
     if not images:
         raise ValueError("至少需要一张角色参考图")
     if len(images) > MAX_IMAGES:

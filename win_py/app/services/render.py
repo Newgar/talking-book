@@ -28,6 +28,7 @@ from .store import resolve_in_root  # noqa: E402
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 COVER_STEMS = ("cover", "封面", "000")
+TEMPLATE_DISPLAY_NAMES = {"peppa-zoo": "中英单词绘本"}
 
 
 def sha256_file(path: Path) -> str:
@@ -91,7 +92,7 @@ def list_templates(template_root: Path) -> list[dict[str, Any]]:
         items.append(
             {
                 "id": directory.name,
-                "name": directory.name,
+                "name": TEMPLATE_DISPLAY_NAMES.get(directory.name, directory.name),
                 "version": 1,
                 "sha256": sha256_file(primary),
                 "page_template": primary.name,
@@ -105,6 +106,18 @@ def list_templates(template_root: Path) -> list[dict[str, Any]]:
 
 
 def _cover_image(project_dir: Path, book: dict[str, Any]) -> Path | None:
+    # v4 起封面图有明确落点：优先用 book.cover.image。
+    cover = book.get("cover")
+    if isinstance(cover, dict):
+        value = cover.get("image")
+        if isinstance(value, str) and value.strip():
+            try:
+                path = resolve_in_root(project_dir, value, "封面图片")
+            except ValidationError:
+                path = None
+            if path is not None and path.is_file():
+                return path
+
     pages_dir = project_dir / "pages"
     if pages_dir.is_dir():
         for stem in COVER_STEMS:

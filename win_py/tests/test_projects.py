@@ -31,15 +31,22 @@ def use_fake(local_app, fake: FakeCloud) -> FakeCloud:
     return fake
 
 
-def make_project(client, pages: int = 4) -> dict:
-    response = client.post(
-        "/projects",
-        json={
-            "title_cn": "佩奇去动物园",
-            "title_en": "Peppa Goes to the Zoo",
-            "page_count": pages,
-        },
-    )
+def make_project(
+    client,
+    pages: int = 4,
+    *,
+    theme: str = "佩奇去动物园",
+    characters: list[dict] | None = None,
+) -> dict:
+    body: dict = {
+        "title_cn": "佩奇去动物园",
+        "title_en": "Peppa Goes to the Zoo",
+        "theme": theme,
+        "page_count": pages,
+    }
+    if characters:
+        body["characters"] = characters
+    response = client.post("/projects", json=body)
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -47,12 +54,20 @@ def make_project(client, pages: int = 4) -> dict:
 def test_create_project(client, local_app) -> None:
     book = make_project(client, 5)
 
-    assert book["schema_version"] == 3
+    assert book["schema_version"] == 4
     assert book["meta"]["title_cn"] == "佩奇去动物园"
+    assert book["meta"]["theme"] == "佩奇去动物园"
     assert book["meta"]["page_count"] == 5
     assert book["meta"]["art_style"] == DEFAULT_ART_STYLE
     assert [page["number"] for page in book["pages"]] == [1, 2, 3, 4, 5]
     assert book["pages"][0]["character_ids"] == ["peppa"]
+    assert book["cover"] == {
+        "character_ids": ["peppa"],
+        "visual_description": "",
+        "image_prompt": "",
+        "image": "",
+        "status": {"image": "pending"},
+    }
     assert "character_id" not in book["pages"][0]
     validate_book(book)
 
@@ -83,6 +98,185 @@ def test_create_project_with_art_style(client) -> None:
     book = response.json()
     assert book["meta"]["art_style"] == art_style
     validate_book(book)
+
+
+def test_create_project_initial_cover_uses_first_four_characters(client) -> None:
+    characters = [
+        {"id": cid, "name_cn": name, "name_en": cid.title()}
+        for cid, name in (
+            ("peppa", "佩奇"),
+            ("george", "乔治"),
+            ("suzy", "苏西"),
+            ("daddy", "猪爸爸"),
+            ("mummy", "猪妈妈"),
+        )
+    ]
+    book = make_project(client, 3, characters=characters)
+
+    assert book["cover"]["character_ids"] == ["peppa", "george", "suzy", "daddy"]
+    assert book["cover"]["visual_description"] == ""
+    assert book["cover"]["image_prompt"] == ""
+    assert book["cover"]["image"] == ""
+    assert book["cover"]["status"] == {"image": "pending"}
+    validate_book(book)
+
+
+def test_update_cover(client) -> None:
+    book = make_project(
+        client,
+        3,
+        characters=[
+            {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
+            {"id": "george", "name_cn": "乔治", "name_en": "George"},
+            {"id": "suzy", "name_cn": "苏西", "name_en": "Suzy"},
+        ],
+    )
+    project_id = book["meta"]["id"]
+
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={
+            "title_cn": "消防站的一天",
+            "title_en": "A Day at the Fire Station",
+            "character_ids": ["george", "peppa"],
+            "visual_description": "佩奇和乔治站在消防站门口",
+        },
+    )
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["meta"]["title_cn"] == "消防站的一天"
+    assert updated["meta"]["title_en"] == "A Day at the Fire Station"
+    assert updated["cover"]["character_ids"] == ["george", "peppa"]
+    assert updated["cover"]["visual_description"] == "佩奇和乔治站在消防站门口"
+    assert updated["cover"]["image"] == ""
+    assert updated["cover"]["status"]["image"] == "pending"
+    validate_book(updated)
+
+    saved = client.get(f"/projects/{project_id}").json()
+    assert saved["cover"]["character_ids"] == ["george", "peppa"]
+
+
+def test_update_cover_content_change_clears_image(client) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={
+            "character_ids": ["peppa"],
+            "visual_description": "佩奇在消防站门口",
+            "image": "cover.png",
+            "status": {"image": "done"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["cover"]["image"] == "cover.png"
+    assert response.json()["cover"]["status"]["image"] == "done"
+
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={"visual_description": "佩奇在消防站里"},
+    )
+    assert response.status_code == 200, response.text
+    cover = response.json()["cover"]
+    assert cover["visual_description"] == "佩奇在消防站里"
+    assert cover["image"] == ""
+    assert cover["status"]["image"] == "pending"
+
+    # 只改提示词、标题或图片路径时，不应该清掉已经生成的封面图。
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={"image": "cover.png", "status": {"image": "done"}},
+    )
+    assert response.status_code == 200, response.text
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={"image_prompt": "ART STYLE cover prompt", "title_cn": "新标题"},
+    )
+    assert response.status_code == 200, response.text
+    cover = response.json()["cover"]
+    assert cover["image_prompt"] == "ART STYLE cover prompt"
+    assert cover["image"] == "cover.png"
+    assert cover["status"]["image"] == "done"
+    validate_book(response.json())
+
+
+def test_update_cover_rejects_unknown_character(client) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+
+    response = client.put(
+        f"/projects/{project_id}/cover",
+        json={"character_ids": ["nobody"]},
+    )
+    assert response.status_code == 400, response.text
+    assert "角色" in response.json()["detail"]
+
+
+def test_cover_prompt_uses_cloud(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    client.put(
+        f"/projects/{project_id}/cover",
+        json={
+            "character_ids": ["peppa"],
+            "visual_description": "佩奇站在消防站门口",
+            "image": "cover.png",
+            "status": {"image": "done"},
+        },
+    )
+
+    fake = use_fake(
+        local_app,
+        FakeCloud({"image_prompt": "ART STYLE, Peppa at the fire station"}),
+    )
+
+    response = client.post(f"/projects/{project_id}/cover/prompt")
+    assert response.status_code == 200, response.text
+    assert fake.closed is True
+    payload = fake.payloads[0]
+    assert payload["mode"] == "prompt"
+    assert payload["current"]["character_ids"] == ["peppa"]
+    assert payload["current"]["visual_description"] == "佩奇站在消防站门口"
+    assert payload["current"]["word_cn"] == ""
+    assert payload["current"]["word_en"] == ""
+    assert payload["current"]["transcript_cn"] == ""
+    assert payload["characters"][0]["id"] == "peppa"
+    assert payload["style"] == DEFAULT_ART_STYLE
+
+    updated = response.json()
+    assert updated["cover"]["image_prompt"] == "ART STYLE, Peppa at the fire station"
+    assert updated["cover"]["image"] == "cover.png"
+    assert updated["cover"]["status"]["image"] == "done"
+    validate_book(updated)
+
+
+def test_page_allows_four_characters_but_not_five(client) -> None:
+    characters = [
+        {"id": cid, "name_cn": name, "name_en": cid.title()}
+        for cid, name in (
+            ("peppa", "佩奇"),
+            ("george", "乔治"),
+            ("suzy", "苏西"),
+            ("daddy", "猪爸爸"),
+            ("mummy", "猪妈妈"),
+        )
+    ]
+    book = make_project(client, 3, characters=characters)
+    project_id = book["meta"]["id"]
+
+    response = client.put(
+        f"/projects/{project_id}/pages/1",
+        json={"character_ids": ["peppa", "george", "suzy", "daddy"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["character_ids"] == ["peppa", "george", "suzy", "daddy"]
+
+    response = client.put(
+        f"/projects/{project_id}/pages/1",
+        json={"character_ids": ["peppa", "george", "suzy", "daddy", "mummy"]},
+    )
+    assert response.status_code == 422, response.text
 
 
 def test_project_update_and_delete(client) -> None:

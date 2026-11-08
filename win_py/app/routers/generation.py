@@ -28,8 +28,12 @@ def generate_images(
 ) -> dict[str, str]:
     store = request.app.state.projects
     book = store.get_project(project_id)
-    numbers = generation.validate_numbers(book, payload.numbers if payload else None)
-    job_id = generation.start_image_job(request.app.state, project_id, numbers)
+    include_cover = bool(payload.include_cover) if payload else False
+    raw_numbers = payload.numbers if payload else None
+    numbers = generation.validate_numbers(book, raw_numbers, include_cover)
+    job_id = generation.start_image_job(
+        request.app.state, project_id, numbers, include_cover
+    )
     return {"job_id": job_id}
 
 

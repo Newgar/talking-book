@@ -147,6 +147,7 @@ class ArtStyleIn(ApiModel):
 class ProjectCreate(ApiModel):
     title_cn: str = Field(default="", max_length=200)
     title_en: str = Field(default="", max_length=200)
+    theme: str = Field(default="", max_length=500)
     page_count: int = Field(default=20, ge=3, le=30)
     template_id: str = Field(default="peppa-zoo", pattern=SLUG_PATTERN, max_length=64)
     template_version: int = Field(default=1, ge=1)
@@ -171,7 +172,7 @@ class StatusPatch(ApiModel):
 
 
 class PageUpdate(ApiModel):
-    character_ids: list[str] | None = Field(default=None, max_length=3)
+    character_ids: list[str] | None = Field(default=None, max_length=4)
     word_cn: str | None = Field(default=None, max_length=100)
     word_en: str | None = Field(default=None, max_length=100)
     visual_description: str | None = Field(default=None, max_length=2000)
@@ -180,6 +181,16 @@ class PageUpdate(ApiModel):
     image: str | None = Field(default=None, max_length=260)
     audio: str | None = Field(default=None, max_length=260)
     status: StatusPatch | None = None
+
+
+class CoverUpdate(ApiModel):
+    title_cn: str | None = Field(default=None, max_length=200)
+    title_en: str | None = Field(default=None, max_length=200)
+    character_ids: list[str] | None = None
+    visual_description: str | None = Field(default=None, max_length=2000)
+    image_prompt: str | None = Field(default=None, max_length=4000)
+    image: str | None = None
+    status: dict | None = None
 
 
 class PageRegenerateIn(ApiModel):
@@ -197,7 +208,7 @@ class TaskCreate(ApiModel):
 
 
 class OutlineGenerateRequest(ApiModel):
-    theme: str = Field(min_length=1, max_length=200)
+    theme: str = Field(min_length=1, max_length=500)
     page_count: int = Field(ge=3, le=30)
     character_ids: list[str] | None = Field(default=None, max_length=10)
     style: dict[str, Any] | None = None
@@ -206,6 +217,7 @@ class OutlineGenerateRequest(ApiModel):
 class GenerationRequest(ApiModel):
     # 保留 Any 以便对非法页码（含 ../）统一返回中文 400，而不是框架级 422。
     numbers: list[Any] | None = Field(default=None, max_length=30)
+    include_cover: bool = False
 
 
 class SettingsUpdate(ApiModel):
@@ -264,6 +276,13 @@ def validate_book(book: dict[str, Any]) -> dict[str, Any]:
     )
     if unknown:
         raise ValidationError(f"页面引用了不存在的角色：{', '.join(unknown)}")
+
+    cover_ids = (book.get("cover") or {}).get("character_ids") or []
+    if not cover_ids:
+        raise ValidationError("封面至少需要 1 个角色")
+    unknown_cover = sorted(set(cover_ids) - character_ids)
+    if unknown_cover:
+        raise ValidationError(f"封面引用了不存在的角色：{', '.join(unknown_cover)}")
     return book
 
 
@@ -309,7 +328,7 @@ def normalize_art_style(value: Any) -> dict[str, Any]:
 
 def new_page(number: int, character_ids: list[str] | str) -> dict[str, Any]:
     ids = [character_ids] if isinstance(character_ids, str) else list(character_ids)
-    ids = [str(item).strip() for item in ids if str(item).strip()][:3]
+    ids = [str(item).strip() for item in ids if str(item).strip()][:4]
     if not ids:
         raise ValidationError("页面至少需要 1 个角色")
     return {
@@ -331,6 +350,7 @@ def build_book(
     project_id: str,
     title_cn: str,
     title_en: str,
+    theme: str = "",
     page_count: int,
     template_id: str,
     template_version: int,
@@ -345,13 +365,14 @@ def build_book(
     if not people:
         people = default_characters()
     character_id = people[0]["id"]
+    cover_ids = [str(item["id"]) for item in people if item.get("id")][:4]
     book = {
-        "schema_version": 3,
+        "schema_version": 4,
         "meta": {
             "id": project_id,
             "title_cn": title_cn,
             "title_en": title_en,
-            "theme": "",
+            "theme": (theme or "").strip()[:500],
             "page_count": int(page_count),
             "template_id": template_id,
             "template_version": int(template_version),
@@ -361,6 +382,13 @@ def build_book(
         },
         "style": copy.deepcopy(style or default_style()),
         "characters": people,
+        "cover": {
+            "character_ids": cover_ids,
+            "visual_description": "",
+            "image_prompt": "",
+            "image": "",
+            "status": {"image": "pending"},
+        },
         "pages": [
             new_page(number, [character_id]) for number in range(1, int(page_count) + 1)
         ],
@@ -429,19 +457,21 @@ def _fill_theme(meta: dict[str, Any]) -> None:
     """补齐 meta.theme：已有非空主题保持原样，否则回退 book 标题。"""
     theme = meta.get("theme")
     if isinstance(theme, str) and theme.strip():
+        meta["theme"] = theme.strip()[:500]
         return
     for key in ("title_cn", "title_en"):
         value = meta.get(key)
         if isinstance(value, str) and value.strip():
-            meta["theme"] = value.strip()[:200]
+            meta["theme"] = value.strip()[:500]
             return
     meta["theme"] = ""
 
 
 def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
-    """把 schema v2 的页面结构升级为 v3，并给所有版本补齐 meta.theme。
+    """把旧书迁移到 v4：v2→v3 的字段升级 + v3→v4 的封面补全。
 
-    迁移在内存中完成，调用方（store.save_book）决定是否落盘。
+    函数名保留以兼容外部调用；迁移在内存中完成，调用方（store.save_book）
+    决定是否落盘。已经是 v4 的书只在缺封面时补齐，保证幂等。
     """
     if not isinstance(book, dict):
         return book
@@ -454,55 +484,91 @@ def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(meta, dict):
         meta = {}
         book["meta"] = meta
-    # theme 属于同一 schema 版本内的可选补全，v3 旧书也要补。
+    # theme/art_style 属于同一 schema 版本内的补全，旧版本也要补。
     _fill_theme(meta)
-
-    if version >= 3:
-        return book
-
     meta["art_style"] = normalize_art_style(meta.get("art_style"))
 
     characters = book.get("characters") if isinstance(book.get("characters"), list) else []
     first = characters[0] if characters and isinstance(characters[0], dict) else {}
     fallback_id = str(first.get("id") or "peppa")
 
-    character_name_cn: set[str] = set()
-    character_name_en: set[str] = set()
-    for person in characters:
-        if not isinstance(person, dict):
-            continue
-        name_cn = str(person.get("name_cn") or "").strip()
-        name_en = str(person.get("name_en") or "").strip()
-        if name_cn:
-            character_name_cn.add(name_cn)
-        if name_en:
-            character_name_en.add(name_en)
+    if version < 3:
+        character_name_cn: set[str] = set()
+        character_name_en: set[str] = set()
+        for person in characters:
+            if not isinstance(person, dict):
+                continue
+            name_cn = str(person.get("name_cn") or "").strip()
+            name_en = str(person.get("name_en") or "").strip()
+            if name_cn:
+                character_name_cn.add(name_cn)
+            if name_en:
+                character_name_en.add(name_en)
 
+        pages = book.get("pages") if isinstance(book.get("pages"), list) else []
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            raw_ids = page.get("character_ids")
+            if isinstance(raw_ids, list) and raw_ids:
+                character_ids = [str(item) for item in raw_ids if str(item).strip()]
+            else:
+                character_ids = [str(page.get("character_id") or fallback_id)]
+            page["character_ids"] = character_ids[:4] or [fallback_id]
+
+            word_cn = str(page.get("word_cn") or page.get("animal_cn") or "").strip()
+            word_en = str(page.get("word_en") or page.get("animal_en") or "").strip()
+            # 旧书里 animal_cn/animal_en 常被误填成角色名，不能当成单词迁过去。
+            if word_cn in character_name_cn:
+                word_cn = ""
+            if word_en in character_name_en:
+                word_en = ""
+            page["word_cn"] = word_cn[:100] or "待填写"
+            page["word_en"] = word_en[:100] or "TBD"
+
+            for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
+                page.pop(legacy, None)
+
+    # v4 起每页最多 4 个角色：旧 v3/v4 书统一截断。
     pages = book.get("pages") if isinstance(book.get("pages"), list) else []
     for page in pages:
         if not isinstance(page, dict):
             continue
         raw_ids = page.get("character_ids")
-        if isinstance(raw_ids, list) and raw_ids:
-            character_ids = [str(item) for item in raw_ids if str(item).strip()]
-        else:
-            character_ids = [str(page.get("character_id") or fallback_id)]
-        page["character_ids"] = character_ids[:3] or [fallback_id]
+        if isinstance(raw_ids, list):
+            page["character_ids"] = [str(item).strip() for item in raw_ids if str(item).strip()][:4]
 
-        word_cn = str(page.get("word_cn") or page.get("animal_cn") or "").strip()
-        word_en = str(page.get("word_en") or page.get("animal_en") or "").strip()
-        # 旧书里 animal_cn/animal_en 常被误填成角色名，不能当成单词迁过去。
-        if word_cn in character_name_cn:
-            word_cn = ""
-        if word_en in character_name_en:
-            word_en = ""
-        page["word_cn"] = word_cn[:100] or "待填写"
-        page["word_en"] = word_en[:100] or "TBD"
+    # v2 及更早版本没有封面对象；即使残留 cover 也按全书角色重新生成。
+    if version < 3:
+        book.pop("cover", None)
 
-        for legacy in ("character_id", "animal_cn", "animal_en", "transcript_en"):
-            page.pop(legacy, None)
+    # v3→v4：补封面；已是 v4 但缺封面时同样补齐。
+    all_ids = [
+        str(person.get("id"))
+        for person in characters
+        if isinstance(person, dict) and person.get("id")
+    ][:4]
+    cover = book.get("cover")
+    if not isinstance(cover, dict):
+        cover = {}
+        book["cover"] = cover
+    raw_cover_ids = cover.get("character_ids")
+    cover_ids = (
+        [str(item).strip() for item in raw_cover_ids if str(item).strip()]
+        if isinstance(raw_cover_ids, list)
+        else []
+    )
+    cover["character_ids"] = cover_ids[:4] or all_ids
+    cover.setdefault("visual_description", "")
+    cover.setdefault("image_prompt", "")
+    cover.setdefault("image", "")
+    status = cover.get("status")
+    if not isinstance(status, dict):
+        status = {}
+        cover["status"] = status
+    status.setdefault("image", "pending")
 
-    book["schema_version"] = 3
+    book["schema_version"] = 4
     return book
 
 

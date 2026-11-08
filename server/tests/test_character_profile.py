@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 
 from app.character_profile import character_digest, normalize_profile, describe_for_voice
-from app.orchestrator.outline import _normalize_pages, generate_outline, normalize_characters
+from app.orchestrator.outline import (
+    _normalize_cover,
+    _normalize_pages,
+    generate_outline,
+    normalize_characters,
+)
 from app.orchestrator.prompt import compose_image_prompt, rebuild_prompt
 
 PROFILE = {
@@ -37,6 +42,24 @@ GEORGE = {
     "appearance": "穿蓝色上衣",
     "voice_style": None,
 }
+
+
+def _extra_character(index: int) -> dict:
+    return {
+        "id": f"friend{index}",
+        "name_cn": f"朋友{index}",
+        "name_en": f"Friend {index}",
+        "species_type": "humanoid_animal",
+        "species_name": "兔子",
+        "gender": "unspecified",
+        "age_group": "child",
+        "personality": "好奇",
+        "appearance": "戴黄色帽子",
+        "voice_style": None,
+    }
+
+
+FIVE_CHARACTERS = [PEPPA, GEORGE] + [_extra_character(1), _extra_character(2), _extra_character(3)]
 
 V3_PAGE = {
     "number": 9,
@@ -255,3 +278,161 @@ def test_rebuild_prompt_still_accepts_single_character() -> None:
     assert "穿红色连衣裙" in prompt
     assert "保持前后一致" in prompt
     assert "PAGE SCENE:\n佩奇在草地上" in prompt
+
+
+# --------------------------------------------------------------------------- #
+# v4：每页最多 4 个角色、封面与标题
+# --------------------------------------------------------------------------- #
+
+
+def test_normalize_pages_keeps_four_characters_and_truncates_five() -> None:
+    four_ids = [character["id"] for character in FIVE_CHARACTERS[:4]]
+    five_ids = [character["id"] for character in FIVE_CHARACTERS]
+
+    page = _normalize_pages(
+        [
+            {
+                "number": 1,
+                "character_ids": four_ids,
+                "word_cn": "蝴蝶",
+                "word_en": "Butterfly",
+                "visual_description": "五个角色一起在草地上玩",
+                "transcript_cn": "快看，蝴蝶飞过来啦！",
+            }
+        ],
+        1,
+        FIVE_CHARACTERS,
+        None,
+    )[0]
+    assert page["character_ids"] == four_ids
+
+    page = _normalize_pages(
+        [
+            {
+                "number": 1,
+                "character_ids": five_ids,
+                "word_cn": "蝴蝶",
+                "word_en": "Butterfly",
+                "visual_description": "五个角色一起在草地上玩",
+                "transcript_cn": "快看，蝴蝶飞过来啦！",
+            }
+        ],
+        1,
+        FIVE_CHARACTERS,
+        None,
+    )[0]
+    assert page["character_ids"] == five_ids[:4]
+
+
+def test_normalize_cover_keeps_requested_characters() -> None:
+    cover = _normalize_cover(
+        {
+            "character_ids": ["george"],
+            "visual_description": "乔治在草地上挥手",
+            "image_prompt": "George waves on the grass",
+        },
+        [PEPPA, GEORGE],
+        STYLE,
+        "草地游戏",
+    )
+
+    assert set(cover) == {
+        "character_ids",
+        "visual_description",
+        "image_prompt",
+        "image",
+        "status",
+    }
+    assert cover["character_ids"] == ["george"]
+    assert cover["visual_description"] == "乔治在草地上挥手"
+    assert cover["image"] == ""
+    assert cover["status"] == {"image": "pending"}
+    assert "ART STYLE / 画风:" in cover["image_prompt"]
+    assert STYLE["prompt"] in cover["image_prompt"]
+    assert "PAGE SCENE:\nGeorge waves on the grass" in cover["image_prompt"]
+    assert f"角色乔治（{character_digest(GEORGE)}）" in cover["image_prompt"]
+    assert "角色佩奇" not in cover["image_prompt"]
+    assert "FIXED CONSTRAINTS:" in cover["image_prompt"]
+
+
+def test_normalize_cover_falls_back_to_all_characters_up_to_four() -> None:
+    cover = _normalize_cover({}, FIVE_CHARACTERS, None, "草地游戏")
+
+    assert cover["character_ids"] == [
+        character["id"] for character in FIVE_CHARACTERS[:4]
+    ]
+    assert "封面" in cover["visual_description"]
+    assert "草地游戏" in cover["visual_description"]
+    assert "PAGE SCENE:" in cover["image_prompt"]
+
+    empty = _normalize_cover({}, [PEPPA, GEORGE], None, "")
+    assert empty["character_ids"] == ["peppa", "george"]
+    assert "我的绘本" in empty["visual_description"]
+
+
+def _outline_result(payload: dict, theme: str = "草地游戏", characters=None) -> dict:
+    class FakeChat:
+        def complete(self, messages: list[dict]) -> str:
+            return json.dumps(payload, ensure_ascii=False)
+
+    return generate_outline(
+        theme, 3, characters or [PEPPA, GEORGE], STYLE, FakeChat()
+    )
+
+
+def test_generate_outline_returns_titles_cover_and_pages() -> None:
+    result = _outline_result(
+        {
+            "title_cn": "草地上的朋友",
+            "title_en": "Friends on the Grass",
+            "cover": {
+                "character_ids": ["peppa", "george"],
+                "visual_description": "佩奇和乔治在草地上追蝴蝶",
+                "image_prompt": "Peppa and George chase a butterfly",
+            },
+            "pages": [V3_PAGE],
+        }
+    )
+
+    assert set(result) == {
+        "theme",
+        "page_count",
+        "characters",
+        "title_cn",
+        "title_en",
+        "cover",
+        "pages",
+    }
+    assert result["title_cn"] == "草地上的朋友"
+    assert result["title_en"] == "Friends on the Grass"
+    assert result["cover"]["character_ids"] == ["peppa", "george"]
+    assert "PAGE SCENE:\nPeppa and George chase a butterfly" in result["cover"][
+        "image_prompt"
+    ]
+    assert len(result["pages"]) == 3
+
+
+def test_generate_outline_truncates_titles() -> None:
+    long_cn = "一二三四五六七八九十一二三四五六七八"
+    long_en = "A Very Long English Title That Goes On And On For Way Too Many Words"
+    assert len(long_cn) > 16
+    assert len(long_en) > 60
+
+    result = _outline_result(
+        {"title_cn": long_cn, "title_en": long_en, "pages": [V3_PAGE]}
+    )
+
+    assert result["title_cn"] == long_cn[:16]
+    assert result["title_en"] == long_en[:60]
+
+
+def test_generate_outline_falls_back_for_missing_titles_and_cover() -> None:
+    result = _outline_result({"pages": [V3_PAGE]}, theme="森林冒险")
+
+    assert result["title_cn"] == "森林冒险"
+    assert result["title_en"] == "My Picture Book"
+    assert result["cover"]["character_ids"] == ["peppa", "george"]
+    assert result["cover"]["status"] == {"image": "pending"}
+
+    blank = _outline_result({"pages": [V3_PAGE]}, theme="")
+    assert blank["title_cn"] == "我的绘本"

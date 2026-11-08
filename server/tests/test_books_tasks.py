@@ -27,6 +27,31 @@ def test_outline_mock(client):
     assert body["page_count"] == 5
     assert len(body["pages"]) == 5
     assert body["balance"] == 1080
+    assert body["title_cn"]
+    assert body["title_en"]
+    assert len(body["title_cn"]) <= 16
+    assert len(body["title_en"]) <= 60
+
+    cover = body["cover"]
+    assert set(cover) == {
+        "character_ids",
+        "visual_description",
+        "image_prompt",
+        "image",
+        "status",
+    }
+    assert not {"transcript_cn", "transcript_en", "audio"} & set(cover)
+    assert 1 <= len(cover["character_ids"]) <= 4
+    character_ids = {character["id"] for character in body["characters"]}
+    assert set(cover["character_ids"]) <= character_ids
+    assert cover["status"] == {"image": "pending"}
+    for marker in (
+        "ART STYLE",
+        "PAGE SCENE",
+        "CHARACTER CONSISTENCY",
+        "FIXED CONSTRAINTS",
+    ):
+        assert marker in cover["image_prompt"], marker
 
     required = {
         "number",

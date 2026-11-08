@@ -22,10 +22,17 @@ describe('BookMeta.theme', () => {
 
   it('保留后端写入的故事主题', () => {
     const book = {
-      schema_version: 3,
+      schema_version: 4,
       meta: { ...LEGACY_META, theme: '佩奇和家人去动物园认识大象和长颈鹿' },
       style: {},
       characters: [],
+      cover: {
+        character_ids: [],
+        visual_description: '',
+        image_prompt: '',
+        image: '',
+        status: { image: 'pending' }
+      },
       pages: []
     } satisfies Book
 

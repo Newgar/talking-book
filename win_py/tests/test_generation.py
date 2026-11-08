@@ -155,7 +155,7 @@ def test_outline_writes_book(client, local_app) -> None:
         ],
     )
     project_id = project["meta"]["id"]
-    # 第 1 页给 4 个角色（验证最多 3 个），第 2 页混入书中不存在的角色，
+    # 第 1 页给 4 个角色（验证最多 4 个），第 2 页混入书中不存在的角色，
     # 第 3 页 character_ids 为空（回退 selected），第 4 页正常。
     pages = outline_pages(4)
     pages[0]["character_ids"] = ["peppa", "george", "suzy", "daddy"]
@@ -171,6 +171,13 @@ def test_outline_writes_book(client, local_app) -> None:
                 "page_count": 4,
                 "title_cn": "森林运动会",
                 "title_en": "Forest Games",
+                "cover": {
+                    "character_ids": ["george", "peppa", "unknown"],
+                    "visual_description": "封面上的角色们",
+                    "image_prompt": "ART STYLE cover prompt",
+                    "image": "cover.png",
+                    "status": {"image": "done"},
+                },
                 "pages": pages,
                 "balance": 70,
             }
@@ -202,11 +209,18 @@ def test_outline_writes_book(client, local_app) -> None:
     assert len(book["pages"]) == 4
     assert [page["number"] for page in book["pages"]] == [1, 2, 3, 4]
     assert [page["character_ids"] for page in book["pages"]] == [
-        ["peppa", "george", "suzy"],
+        ["peppa", "george", "suzy", "daddy"],
         ["peppa"],
         ["george"],
         ["peppa", "george"],
     ]
+
+    # 封面角色必须过滤到书内角色，并且新大纲一律重新生成封面图。
+    assert book["cover"]["character_ids"] == ["george", "peppa"]
+    assert book["cover"]["visual_description"] == "封面上的角色们"
+    assert book["cover"]["image_prompt"] == "ART STYLE cover prompt"
+    assert book["cover"]["image"] == ""
+    assert book["cover"]["status"] == {"image": "pending"}
 
     first = book["pages"][0]
     assert first["word_cn"] == "大象"
@@ -272,9 +286,44 @@ def test_outline_defaults_to_first_character(client, local_app) -> None:
     # 云端给了书里没有的角色时，只保留已有角色。
     assert [page["character_ids"] for page in book["pages"]] == [["peppa"]] * 3
     assert book["meta"]["title_cn"] == "生成测试"
+    # 云端没有返回封面时，用书里的全部角色（最多 4 个）生成默认封面。
+    assert book["cover"] == {
+        "character_ids": ["peppa"],
+        "visual_description": "",
+        "image_prompt": "",
+        "image": "",
+        "status": {"image": "pending"},
+    }
     # 请求没带 style 时回退到书的画风。
     assert fake.outline_payload is not None
     assert fake.outline_payload["style"] == project["meta"]["art_style"]
+
+
+def test_outline_truncates_five_page_characters_to_four(client, local_app) -> None:
+    project = create_project(
+        client,
+        3,
+        [
+            {"id": "a", "name_cn": "甲", "name_en": "A"},
+            {"id": "b", "name_cn": "乙", "name_en": "B"},
+            {"id": "c", "name_cn": "丙", "name_en": "C"},
+            {"id": "d", "name_cn": "丁", "name_en": "D"},
+            {"id": "e", "name_cn": "戊", "name_en": "E"},
+        ],
+    )
+    project_id = project["meta"]["id"]
+    pages = outline_pages(3)
+    pages[0]["character_ids"] = ["a", "b", "c", "d", "e"]
+    use_fake(local_app, FakeCloud(outline_result={"pages": pages}))
+
+    response = client.post(
+        f"/projects/{project_id}/generate/outline",
+        json={"theme": "五个角色", "page_count": 3},
+    )
+    assert response.status_code == 200, response.text
+    book = response.json()
+    assert book["pages"][0]["character_ids"] == ["a", "b", "c", "d"]
+    assert book["cover"]["character_ids"] == ["a", "b", "c", "d"]
 
 
 # --------------------------------------------------------------------------- 图片
@@ -320,6 +369,135 @@ def test_image_job_lands_assets(client, local_app) -> None:
     assert book["pages"][0]["status"]["image"] == "done"
     assert book["pages"][2]["image"] == ""
     assert book["pages"][2]["status"]["image"] == "pending"
+
+
+def test_number_from_asset_supports_cover() -> None:
+    from app.services.generation import _assets_for_numbers, _number_from_asset
+
+    assert _number_from_asset("000.png") == 0
+    assert _number_from_asset("001.png") == 1
+    assert _assets_for_numbers(["000.png", "001.png"], [0, 1]) == ["000.png", "001.png"]
+
+
+def test_image_job_includes_cover(client, local_app) -> None:
+    peppa_bytes = b"\x89PNG-peppa-cover"
+    george_bytes = b"\x89PNG-george-cover"
+    create_character_with_avatar(client, "peppa", "佩奇", "Peppa", peppa_bytes)
+    create_character_with_avatar(client, "george", "乔治", "George", george_bytes)
+
+    project = create_project(
+        client,
+        3,
+        [
+            {"id": "peppa", "name_cn": "佩奇", "name_en": "Peppa"},
+            {"id": "george", "name_cn": "乔治", "name_en": "George"},
+        ],
+    )
+    project_id = project["meta"]["id"]
+    cover = client.put(
+        f"/projects/{project_id}/cover",
+        json={
+            "character_ids": ["george", "peppa"],
+            "visual_description": "封面画面",
+            "image_prompt": "cover prompt",
+        },
+    )
+    assert cover.status_code == 200, cover.text
+
+    fake = use_fake(
+        local_app,
+        FakeCloud(assets={"000.png": b"cover", "001.png": b"1"}),
+    )
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [1], "include_cover": True},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    assert sorted(job["pages_done"]) == [0, 1]
+    assert "共 2 页" in job["message"]
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    assert [page["number"] for page in payload["pages"]] == [1, 0]
+
+    cover_item = payload["pages"][1]
+    assert cover_item["image_prompt"] == "cover prompt"
+    assert cover_item["size"] == "1024x1024"
+    assert [ref["id"] for ref in cover_item["character_refs"]] == ["george", "peppa"]
+    assert cover_item["character_refs"][0]["name"] == "乔治"
+    assert cover_item["character_refs"][0]["image_b64"] == base64.b64encode(
+        george_bytes
+    ).decode("ascii")
+
+    project_dir = local_app.state.data_dir / "books" / project_id
+    assert (project_dir / "pages" / "000.png").read_bytes() == b"cover"
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["cover"]["image"] == "pages/000.png"
+    assert book["cover"]["status"]["image"] == "done"
+    assert book["pages"][0]["image"] == "pages/001.png"
+
+
+def test_image_job_can_generate_cover_only(client, local_app) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    cover = client.put(
+        f"/projects/{project_id}/cover",
+        json={"image_prompt": "封面提示词"},
+    )
+    assert cover.status_code == 200, cover.text
+
+    fake = use_fake(local_app, FakeCloud(assets={"000.png": b"cover-only"}))
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [], "include_cover": True},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    assert job["pages_done"] == [0]
+
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    assert [page["number"] for page in payload["pages"]] == [0]
+    assert payload["pages"][0]["image_prompt"] == "封面提示词"
+
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["cover"]["image"] == "pages/000.png"
+    assert book["cover"]["status"]["image"] == "done"
+    assert all(page["image"] == "" for page in book["pages"])
+
+
+def test_image_job_empty_numbers_without_cover_still_fails(client, local_app) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": []},
+    )
+    assert response.status_code == 400, response.text
+    assert "numbers 不能为空" in response.json()["detail"]
+
+
+def test_image_job_without_cover_keeps_pages_only(client, local_app) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    fake = use_fake(local_app, FakeCloud(assets={"001.png": b"1"}))
+
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [1]},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    assert job["pages_done"] == [1]
+    assert "共 1 页" in job["message"]
+
+    task_type, payload = fake.created[0]
+    assert task_type == "image"
+    assert [page["number"] for page in payload["pages"]] == [1]
 
 
 def test_image_job_without_numbers_uses_all_pages(client, local_app) -> None:

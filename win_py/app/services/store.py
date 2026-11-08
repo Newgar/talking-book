@@ -112,13 +112,13 @@ def _project_id(value: str) -> str:
 
 
 def _normalize_character_ids(value: Any) -> list[str]:
-    """去空、去重、截断到 3 个，用于内容变化比较。"""
+    """去空、去重、截断到 4 个，用于内容变化比较。"""
     ids: list[str] = []
     for raw in value or []:
         cid = str(raw).strip()
         if cid and cid not in ids:
             ids.append(cid)
-    return ids[:3]
+    return ids[:4]
 
 
 def _content_changed(
@@ -265,6 +265,7 @@ class LibraryStore:
                     "title_cn": meta.get("title_cn", ""),
                     "title_en": meta.get("title_en", ""),
                     "theme": meta.get("theme", ""),
+                    "cover_image": (book.get("cover") or {}).get("image", ""),
                     "page_count": meta.get("page_count", 0),
                     "template_id": meta.get("template_id", ""),
                     "template_version": meta.get("template_version", 1),
@@ -280,6 +281,7 @@ class LibraryStore:
         *,
         title_cn: str = "",
         title_en: str = "",
+        theme: str = "",
         page_count: int = 20,
         template_id: str = "peppa-zoo",
         template_version: int = 1,
@@ -302,6 +304,7 @@ class LibraryStore:
                 project_id=pid,
                 title_cn=title_cn,
                 title_en=title_en,
+                theme=theme,
                 page_count=page_count,
                 template_id=template_id,
                 template_version=template_version,
@@ -448,8 +451,8 @@ class LibraryStore:
                         ids.append(cid)
                 if not ids:
                     raise ValidationError("每页至少需要 1 个角色")
-                if len(ids) > 3:
-                    raise ValidationError("每页最多 3 个角色")
+                if len(ids) > 4:
+                    raise ValidationError("每页最多 4 个角色")
                 unknown_characters = [cid for cid in ids if cid not in known_characters]
                 if unknown_characters:
                     raise ValidationError(
@@ -466,6 +469,85 @@ class LibraryStore:
 
         book = self.save_book(project_id, book)
         return book["pages"][number - 1]
+
+    def update_cover(
+        self,
+        project_id: str,
+        patch: dict[str, Any],
+        title_cn: str | None = None,
+        title_en: str | None = None,
+    ) -> dict[str, Any]:
+        """更新封面；内容字段变化时旧封面图失效，只改提示词/标题不清图。"""
+        book = self.get_project(project_id)
+        meta = book["meta"]
+        if title_cn is not None:
+            meta["title_cn"] = str(title_cn).strip()[:200]
+        if title_en is not None:
+            meta["title_en"] = str(title_en).strip()[:200]
+
+        cover = book.get("cover")
+        if not isinstance(cover, dict):
+            all_ids = [
+                str(item.get("id"))
+                for item in book.get("characters") or []
+                if isinstance(item, dict) and item.get("id")
+            ][:4]
+            cover = {
+                "character_ids": all_ids,
+                "visual_description": "",
+                "image_prompt": "",
+                "image": "",
+                "status": {"image": "pending"},
+            }
+            book["cover"] = cover
+
+        allowed = {"character_ids", "visual_description", "image_prompt", "image", "status"}
+        unknown = sorted(set(patch) - allowed)
+        if unknown:
+            raise ValidationError(f"不能更新的封面字段：{', '.join(unknown)}")
+
+        values = {key: value for key, value in patch.items() if value is not None}
+
+        # 只有角色或画面描述真正变化才让旧封面图失效。
+        content_fields = {"character_ids", "visual_description"}
+        if _content_changed(cover, values, content_fields):
+            cover["image"] = ""
+            status = dict(cover.get("status") or {})
+            status["image"] = "pending"
+            cover["status"] = status
+
+        known_characters = {item["id"] for item in book.get("characters") or []}
+        for key, value in values.items():
+            if key == "status" and isinstance(value, dict):
+                merged = dict(cover.get("status") or {})
+                merged.update(
+                    {k: v for k, v in value.items() if k == "image" and v is not None}
+                )
+                cover["status"] = merged
+            elif key == "character_ids":
+                ids: list[str] = []
+                for raw in value:
+                    cid = str(raw).strip()
+                    if cid and cid not in ids:
+                        ids.append(cid)
+                if not ids:
+                    raise ValidationError("封面至少需要 1 个角色")
+                if len(ids) > 4:
+                    raise ValidationError("封面最多 4 个角色")
+                unknown_characters = [cid for cid in ids if cid not in known_characters]
+                if unknown_characters:
+                    raise ValidationError(
+                        f"封面引用了不存在的角色：{', '.join(unknown_characters)}"
+                    )
+                cover["character_ids"] = ids
+            elif key == "visual_description":
+                cover[key] = str(value).strip()[:2000]
+            elif key == "image_prompt":
+                cover[key] = str(value).strip()[:4000]
+            else:
+                cover[key] = value
+
+        return self.save_book(project_id, book)
 
     def import_v1(self, project_id: str, content: dict[str, Any]) -> dict[str, Any]:
         book = self.get_project(project_id)

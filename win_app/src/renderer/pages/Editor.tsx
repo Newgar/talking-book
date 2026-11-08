@@ -20,6 +20,14 @@ import {
   toggleCharacterId,
   type PageDraft
 } from '../lib/pageDraft'
+import {
+  MAX_COVER_CHARACTERS,
+  coverDraftToPayload,
+  toCoverDraft,
+  toggleCoverCharacterId,
+  validateCoverCharacters,
+  type CoverDraft
+} from '../lib/coverDraft'
 
 type BatchKind = 'images' | 'audio'
 type ReplaceMode = 'specified' | 'random'
@@ -504,6 +512,334 @@ function PageCard({
   )
 }
 
+function CoverCard({
+  projectId,
+  book,
+  onSaved,
+  onRefresh,
+  batchBusy = false,
+  registered = null
+}: {
+  projectId: string
+  book: Book
+  onSaved: (book: Book) => void
+  onRefresh: () => Promise<void>
+  batchBusy?: boolean
+  registered?: boolean | null
+}) {
+  const [draft, setDraft] = useState<CoverDraft>(() => toCoverDraft(book))
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [imageBroken, setImageBroken] = useState(false)
+  const [jobProgress, setJobProgress] = useState<number | null>(null)
+  const [jobMessage, setJobMessage] = useState('')
+  const [promptLoading, setPromptLoading] = useState(false)
+  const jobAbort = useRef<AbortController | null>(null)
+
+  const coverSignature = JSON.stringify([
+    book.meta.title_cn,
+    book.meta.title_en,
+    book.cover?.visual_description,
+    book.cover?.character_ids
+  ])
+
+  // 只有服务端封面字段发生变化时才重置草稿，避免保存单页时冲掉未保存的封面编辑。
+  useEffect(() => {
+    setDraft(toCoverDraft(book))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coverSignature])
+
+  useEffect(() => {
+    setImageBroken(false)
+  }, [book.cover?.image])
+
+  useEffect(() => {
+    return () => {
+      jobAbort.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!saved) return
+    const timer = setTimeout(() => setSaved(false), 2500)
+    return () => clearTimeout(timer)
+  }, [saved])
+
+  const imageUrl =
+    book.cover?.image && typeof window !== 'undefined' && window.api
+      ? localAssetUrl(projectId, book.cover.image)
+      : ''
+
+  /** 提交草稿差异；无变化时返回当前 book。 */
+  async function persistCover(): Promise<Book | null> {
+    const payload = coverDraftToPayload(draft, book)
+    if (Object.keys(payload).length === 0) return book
+    try {
+      const updated = await projectsApi.updateCover(projectId, payload)
+      onSaved(updated)
+      return updated
+    } catch (saveError) {
+      setError(toChineseError(saveError))
+      return null
+    }
+  }
+
+  async function saveCover() {
+    if (saving || promptLoading) return
+    setError('')
+    setNotice('')
+    const validation = validateCoverCharacters(draft.characterIds)
+    if (validation) {
+      setError(validation)
+      return
+    }
+    setSaving(true)
+    setSaved(false)
+    try {
+      const updated = await persistCover()
+      if (!updated) return
+      setDraft(toCoverDraft(updated))
+      setSaved(true)
+      setNotice(updated === book ? '封面已经是保存状态' : '封面已保存')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function regeneratePrompt() {
+    if (promptLoading) return
+    setSaved(false)
+    setNotice('')
+    if (registered === false) {
+      setError(ACCOUNT_UNBOUND_MESSAGE)
+      return
+    }
+    const validation = validateCoverCharacters(draft.characterIds)
+    if (validation) {
+      setError(validation)
+      return
+    }
+    setError('')
+    setPromptLoading(true)
+    try {
+      const savedBook = await persistCover()
+      if (!savedBook) return
+      const updated = await projectsApi.regenerateCoverPrompt(projectId)
+      onSaved(updated)
+      setDraft(toCoverDraft(updated))
+      setNotice('封面提示词已更新')
+    } catch (promptError) {
+      setError(toGenerationError(promptError))
+    } finally {
+      setPromptLoading(false)
+    }
+  }
+
+  async function regenerateImage() {
+    if (jobProgress !== null) return
+    if (registered === false) {
+      setSaved(false)
+      setNotice('')
+      setError(ACCOUNT_UNBOUND_MESSAGE)
+      return
+    }
+    const controller = new AbortController()
+    jobAbort.current = controller
+    setSaved(false)
+    setNotice('')
+    setError('')
+    setJobProgress(0)
+    setJobMessage('正在提交封面生图任务…')
+    try {
+      const accepted = await generationApi.images(projectId, [], { includeCover: true })
+      await pollJob(generationApi.job, accepted.job_id, {
+        interval: 3000,
+        timeout: 5 * 60 * 1000,
+        signal: controller.signal,
+        onUpdate: (job) => {
+          setJobProgress(jobProgressPercent(job))
+          if (job.message) setJobMessage(job.message)
+        }
+      })
+      setJobProgress(null)
+      setJobMessage('')
+      setNotice('封面插图已更新')
+      await onRefresh()
+    } catch (jobError) {
+      if (controller.signal.aborted) return
+      setJobProgress(null)
+      setJobMessage('')
+      setError(toGenerationError(jobError))
+    } finally {
+      if (jobAbort.current === controller) {
+        jobAbort.current = null
+      }
+    }
+  }
+
+  const busy = saving || promptLoading || jobProgress !== null || batchBusy
+
+  return (
+    <article className="page-card cover-card">
+      <header className="page-card-header">
+        <span className="page-number">封面</span>
+        <div className="badge-row">
+          <Badge tone={stateTone(book.cover?.status?.image)}>
+            图片 {stateLabel(book.cover?.status?.image)}
+          </Badge>
+        </div>
+      </header>
+
+      <div className="page-thumb">
+        {imageUrl && !imageBroken ? (
+          <img
+            src={imageUrl}
+            alt="封面插图"
+            loading="lazy"
+            onError={() => setImageBroken(true)}
+          />
+        ) : (
+          <div className="thumb-placeholder">
+            <span aria-hidden="true">📕</span>
+            <small>{book.cover?.image ? '封面暂时无法读取' : '尚未生成封面'}</small>
+          </div>
+        )}
+      </div>
+
+      <div className="page-fields">
+        <div className="field-row">
+          <label className="field">
+            <span>中文标题</span>
+            <input
+              value={draft.titleCn}
+              maxLength={100}
+              placeholder="例如：动物园的一天"
+              onChange={(event) => setDraft({ ...draft, titleCn: event.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span>英文标题</span>
+            <input
+              value={draft.titleEn}
+              maxLength={200}
+              placeholder="例如：A Day at the Zoo"
+              onChange={(event) => setDraft({ ...draft, titleEn: event.target.value })}
+            />
+          </label>
+        </div>
+
+        <label className="field">
+          <span>画面描述</span>
+          <textarea
+            rows={3}
+            maxLength={2000}
+            placeholder="描述封面画面，例如：佩奇和乔治站在动物园门口"
+            value={draft.visualDescription}
+            onChange={(event) =>
+              setDraft({ ...draft, visualDescription: event.target.value })
+            }
+          />
+        </label>
+
+        <div className="stack" style={{ gap: 6 }}>
+          <span className="muted small">封面角色（1–{MAX_COVER_CHARACTERS} 个）</span>
+          <div className="inline-actions" role="group" aria-label="封面角色">
+            {book.characters.map((character) => {
+              const checked = draft.characterIds.includes(character.id)
+              const disabled =
+                !checked && draft.characterIds.length >= MAX_COVER_CHARACTERS
+              return (
+                <label
+                  key={character.id}
+                  className={`button button-small${checked ? ' button-primary' : ''}`}
+                  title={
+                    disabled
+                      ? `封面最多选择 ${MAX_COVER_CHARACTERS} 个角色`
+                      : character.name_en || character.name_cn
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        characterIds: toggleCoverCharacterId(
+                          current.characterIds,
+                          character.id
+                        )
+                      }))
+                    }
+                  />
+                  <span>{character.name_cn || '未命名角色'}</span>
+                </label>
+              )
+            })}
+            {book.characters.length === 0 ? <span className="muted small">角色库为空</span> : null}
+          </div>
+          <small className="muted">
+            已选 {draft.characterIds.length} / {MAX_COVER_CHARACTERS}，至少选择 1 个
+          </small>
+        </div>
+      </div>
+
+      <details className="muted small">
+        <summary>封面提示词（只读）</summary>
+        <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '6px 0 0' }}>
+          {book.cover?.image_prompt || '暂无提示词，可点「重新生成提示词」让 AI 编写'}
+        </p>
+      </details>
+
+      {error ? <ErrorBanner message={error} /> : null}
+      {notice ? <NoticeBanner message={notice} /> : null}
+      {jobProgress !== null ? (
+        <div className="job-status" role="status">
+          <div className="job-status-row">
+            <span>{jobMessage || '正在生成封面…'}</span>
+            <strong>{jobProgress}%</strong>
+          </div>
+          <div className="progress-track" aria-hidden="true">
+            <span style={{ width: `${jobProgress}%` }} />
+          </div>
+        </div>
+      ) : null}
+
+      <footer className="page-card-footer" style={{ flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="button button-small"
+          disabled={busy}
+          onClick={() => void regenerateImage()}
+          title="调用本地接口重新生成封面插图"
+        >
+          {jobProgress !== null ? `生成中 ${jobProgress}%` : '重新生成插图'}
+        </button>
+        <button
+          type="button"
+          className="button button-small"
+          disabled={busy}
+          onClick={() => void regeneratePrompt()}
+          title="先保存封面草稿，再让 AI 重写封面提示词，不会自动生图"
+        >
+          {promptLoading ? '生成提示词中…' : '重新生成提示词'}
+        </button>
+        <span className="muted small">{saved ? '已保存' : ''}</span>
+        <button
+          type="button"
+          className="button button-small button-primary"
+          disabled={saving || promptLoading}
+          onClick={() => void saveCover()}
+        >
+          {saving ? '保存中…' : '保存封面'}
+        </button>
+      </footer>
+    </article>
+  )
+}
+
 export function Editor() {
   const { id } = useParams<{ id: string }>()
   const [book, setBook] = useState<Book | null>(null)
@@ -565,6 +901,11 @@ export function Editor() {
     })
   }
 
+  /** 封面接口返回整本 book，直接以返回值为准刷新页面数据。 */
+  function handleCoverSaved(updated: Book) {
+    setBook(updated)
+  }
+
   async function exportDocx() {
     if (!book) return
     setExporting(true)
@@ -598,7 +939,7 @@ export function Editor() {
     try {
       const accepted =
         kind === 'images'
-          ? await generationApi.images(book.meta.id)
+          ? await generationApi.images(book.meta.id, undefined, { includeCover: true })
           : await generationApi.audio(book.meta.id)
       const finished = await pollJob(generationApi.job, accepted.job_id, {
         interval: 3000,
@@ -746,6 +1087,15 @@ export function Editor() {
       ) : null}
 
       <div className="page-grid">
+        <CoverCard
+          key="cover"
+          projectId={book.meta.id}
+          book={book}
+          onSaved={handleCoverSaved}
+          onRefresh={() => load({ silent: true })}
+          batchBusy={batchJob !== null}
+          registered={registered}
+        />
         {book.pages.map((page) => (
           <PageCard
             key={page.number}

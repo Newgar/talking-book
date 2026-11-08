@@ -40,7 +40,7 @@ export interface PageStatus {
   audio: TaskState
 }
 
-/** book.json v3 单页：一页最多引用 3 个角色。 */
+/** book.json v3 单页：一页最多引用 4 个角色。 */
 export interface BookPage {
   number: number
   character_ids: string[]
@@ -75,11 +75,21 @@ export interface BookMeta {
   theme?: string
 }
 
+/** book.json v4 封面：标题仍保存在 meta.title_cn/title_en。 */
+export interface BookCover {
+  character_ids: string[]
+  visual_description: string
+  image_prompt: string
+  image: string
+  status: { image: 'pending' | 'running' | 'done' | 'failed' }
+}
+
 export interface Book {
   schema_version: number
   meta: BookMeta
   style: Record<string, unknown>
   characters: BookCharacter[]
+  cover: BookCover
   pages: BookPage[]
 }
 
@@ -299,14 +309,28 @@ export interface ExportResult {
 }
 
 export interface ProjectCreatePayload {
-  title_cn: string
+  /** 新建向导不再填写标题；标题由大纲生成后写入。 */
+  title_cn?: string
   title_en?: string
+  /** 故事主题：创建项目时写入，供大纲生成使用。 */
+  theme?: string
   page_count: number
   template_id: string
   template_version?: number
   style_id?: string
   art_style?: ArtStyle
   characters?: BookCharacter[]
+}
+
+/** `PUT /projects/{id}/cover`：只提交需要修改的字段。 */
+export interface CoverUpdatePayload {
+  title_cn?: string
+  title_en?: string
+  character_ids?: string[]
+  visual_description?: string
+  image_prompt?: string
+  image?: string
+  status?: Record<string, unknown>
 }
 
 /** book.json v3 页面的可编辑字段。 */
@@ -351,9 +375,15 @@ export interface OutlinePayload {
   style?: string | Record<string, unknown>
 }
 
+/** `POST /projects/{id}/generate/images|audio` 的请求体。 */
 export interface GeneratePagesPayload {
   numbers?: number[]
+  /** 生图时是否同时生成封面。 */
+  include_cover?: boolean
 }
+
+/** 生成接口参数别名，与 `GeneratePagesPayload` 保持一致。 */
+export type GenerationRequest = GeneratePagesPayload
 
 export interface GenerationAccepted {
   job_id: string

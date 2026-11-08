@@ -1,7 +1,7 @@
 import type { BookPage, PageUpdatePayload } from '../../shared/types'
 
-/** 每页最多引用 3 个角色。 */
-export const MAX_PAGE_CHARACTERS = 3
+/** 每页最多引用 4 个角色。 */
+export const MAX_PAGE_CHARACTERS = 4
 
 /** 编辑器单页草稿：只包含 v3 里可编辑的字段。 */
 export interface PageDraft {

@@ -16,7 +16,7 @@ PAGE_SYSTEM_PROMPT = """你是儿童英语绘本的分页策划。根据主题�
 - word_cn / word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。
 - replacement.mode=specified 时 word_cn 必须使用用户指定内容，并给出对应英文。
 - replacement.mode=random 时换一个同主题但不同于 current.word_cn 的核心单词。
-- character_ids 从角色列表选 1 到 3 个；绝大多数页面只选 1 个，只有核心物体需要互动或情节需要时才选 2 到 3 个。
+- character_ids 从角色列表选 1 到 4 个；绝大多数页面只选 1 个，只有核心物体需要互动或情节需要时才选 2 到 4 个。
 - 多角色页面只是画面里有多个角色，台词仍然只由 1 个角色说；character_ids[0] 是本页说话角色。
 - transcript_cn 只写说话角色说出口的话，不要叙述、动作或场景描写，不要加引号、冒号、角色名前缀；
   必须包含核心单词，用孩子会说的口语，带情绪、疑问或请求，不要平铺直叙地介绍画面或物品；
@@ -89,7 +89,7 @@ def _pick_character_ids(source: dict, characters: list[dict]) -> list[str]:
             character_id = _text(item).lower()
             if character_id in known and character_id not in picked:
                 picked.append(character_id)
-            if len(picked) >= 3:
+            if len(picked) >= 4:
                 break
     if not picked and characters:
         picked = [characters[0]["id"]]
