@@ -256,6 +256,7 @@ class LibraryStore:
                     "id": meta.get("id") or directory.name,
                     "title_cn": meta.get("title_cn", ""),
                     "title_en": meta.get("title_en", ""),
+                    "theme": meta.get("theme", ""),
                     "page_count": meta.get("page_count", 0),
                     "template_id": meta.get("template_id", ""),
                     "template_version": meta.get("template_version", 1),

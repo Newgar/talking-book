@@ -81,6 +81,7 @@ def make_book(page_count: int = 3) -> dict:
             "id": "0f5c3f8e-1f2a-4c3d-9e4f-5a6b7c8d9e0f",
             "title_cn": "佩奇逛动物园",
             "title_en": "Peppa Visits the Zoo",
+            "theme": "动物园的一天",
             "page_count": page_count,
             "template_id": "peppa-zoo",
             "template_version": 1,
@@ -153,6 +154,32 @@ def test_missing_art_style_fails(book_validator: Draft202012Validator) -> None:
     del book["meta"]["art_style"]
     errors = _error_paths(book_validator, book)
     assert ["meta"] in errors
+
+
+def test_meta_theme_passes(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    assert book["meta"]["theme"] == "动物园的一天"
+    book_validator.validate(book)
+
+
+def test_meta_theme_must_be_string(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["meta"]["theme"] = 123
+    errors = _error_paths(book_validator, book)
+    assert ["meta", "theme"] in errors
+
+
+def test_meta_theme_too_long_fails(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    book["meta"]["theme"] = "动" * 201
+    errors = _error_paths(book_validator, book)
+    assert ["meta", "theme"] in errors
+
+
+def test_meta_theme_is_optional(book_validator: Draft202012Validator) -> None:
+    book = make_book()
+    del book["meta"]["theme"]
+    book_validator.validate(book)
 
 
 def test_multi_character_page_passes(book_validator: Draft202012Validator) -> None:

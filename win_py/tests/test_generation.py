@@ -198,6 +198,7 @@ def test_outline_writes_book(client, local_app) -> None:
     assert book["meta"]["page_count"] == 4
     assert book["meta"]["title_cn"] == "森林运动会"
     assert book["meta"]["title_en"] == "Forest Games"
+    assert book["meta"]["theme"] == "森林运动会"
     assert len(book["pages"]) == 4
     assert [page["number"] for page in book["pages"]] == [1, 2, 3, 4]
     assert [page["character_ids"] for page in book["pages"]] == [
@@ -230,6 +231,31 @@ def test_outline_writes_book(client, local_app) -> None:
     assert stored["pages"][3]["character_ids"] == ["peppa", "george"]
     assert stored["pages"][0]["word_cn"] == "大象"
     assert "transcript_en" not in stored["pages"][0]
+    assert stored["meta"]["theme"] == "森林运动会"
+
+
+def test_outline_overwrites_theme(client, local_app) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+
+    use_fake(local_app, FakeCloud(outline_result={"pages": outline_pages(3)}))
+    first = client.post(
+        f"/projects/{project_id}/generate/outline",
+        json={"theme": "动物园的一天", "page_count": 3},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["meta"]["theme"] == "动物园的一天"
+
+    use_fake(local_app, FakeCloud(outline_result={"pages": outline_pages(3)}))
+    second = client.post(
+        f"/projects/{project_id}/generate/outline",
+        json={"theme": "消防站的一天", "page_count": 3},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["meta"]["theme"] == "消防站的一天"
+
+    saved = client.get(f"/projects/{project_id}").json()
+    assert saved["meta"]["theme"] == "消防站的一天"
 
 
 def test_outline_defaults_to_first_character(client, local_app) -> None:

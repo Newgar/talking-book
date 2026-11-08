@@ -63,6 +63,7 @@ def test_create_project(client, local_app) -> None:
     listing = client.get("/projects")
     assert listing.status_code == 200
     assert [item["id"] for item in listing.json()] == [book["meta"]["id"]]
+    assert listing.json()[0]["theme"] == "佩奇去动物园"
 
 
 def test_create_project_with_art_style(client) -> None:
@@ -352,6 +353,60 @@ def test_regenerate_page_uses_cloud(client, local_app) -> None:
     saved = client.get(f"/projects/{project_id}").json()
     assert saved["pages"][1]["word_cn"] == "大象"
     validate_book(saved)
+
+
+def test_regenerate_page_prefers_meta_theme(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    book_file = local_app.state.data_dir / "books" / project_id / "book.json"
+    stored = json.loads(book_file.read_text(encoding="utf-8"))
+    stored["meta"]["theme"] = "消防站的一天"
+    book_file.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            {
+                "page": {
+                    "character_ids": ["peppa"],
+                    "word_cn": "消防车",
+                    "word_en": "Fire Engine",
+                    "visual_description": "佩奇看到消防车",
+                    "image_prompt": "Peppa looking at a fire engine",
+                    "transcript_cn": "哇，消防车来啦！",
+                }
+            }
+        ),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/pages/1/regenerate",
+        json={"mode": "random"},
+    )
+    assert response.status_code == 200, response.text
+    assert fake.payloads[0]["theme"] == "消防站的一天"
+
+    listing = client.get("/projects").json()
+    assert listing[0]["theme"] == "消防站的一天"
+
+
+def test_regenerate_page_falls_back_to_title(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    book_file = local_app.state.data_dir / "books" / project_id / "book.json"
+    stored = json.loads(book_file.read_text(encoding="utf-8"))
+    stored["meta"].pop("theme", None)
+    book_file.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    fake = use_fake(local_app, FakeCloud({"page": {"word_cn": "狮子", "word_en": "Lion"}}))
+
+    response = client.post(
+        f"/projects/{project_id}/pages/1/regenerate",
+        json={"mode": "random"},
+    )
+    assert response.status_code == 200, response.text
+    # 旧书没有 theme 时回退到 title_cn。
+    assert fake.payloads[0]["theme"] == "佩奇去动物园"
 
 
 def test_prompt_page_uses_cloud(client, local_app) -> None:

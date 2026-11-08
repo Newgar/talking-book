@@ -44,6 +44,7 @@ v2 数据在 win_py 读取/保存时自动迁移到 v3，win_app 不需要处理
     "id": "0f5c3f8e-1f2a-4c3d-9e4f-5a6b7c8d9e0f",
     "title_cn": "佩奇逛动物园",
     "title_en": "Peppa Visits the Zoo",
+    "theme": "佩奇逛动物园",
     "page_count": 3,
     "template_id": "peppa-zoo",
     "template_version": 1,
@@ -91,6 +92,9 @@ v2 数据在 win_py 读取/保存时自动迁移到 v3，win_app 不需要处理
 配音时音色也取 `character_ids[0]`，因此顺序决定谁来说这句台词。
 
 `meta.art_style` 固定包含 `id`（slug）、`name`（1–100）、`prompt`（1–1000）。
+
+`meta.theme` 是创建绘本时输入的故事主题（可选，0–200 字符）：大纲生成成功后写入本次请求的
+`theme`，换页时优先作为整本绘本的主题；缺失或为空白时回退 `meta.title_cn` / `meta.title_en`。
 以下 v2 字段已删除：`character_id`、`animal_cn`、`animal_en`、`transcript_en`。
 schema 设置了 `additionalProperties: false`，出现旧字段会被直接拒绝。
 
@@ -104,7 +108,7 @@ win_app 新建向导（标题/页数/模板/角色/插画风格）
   → win_py 转发云端 POST /api/v1/books/outline
   → server 调文本模型 → 规范化 pages[]
   → server 为每页拼接最终 image_prompt
-  → win_py 保存并校验 v3 book.json
+  → win_py 保存并校验 v3 book.json，成功后把本次请求的 theme 写入 meta.theme
 ```
 
 `characters` 会带上角色资料（`name_cn`、`name_en`、`species_type`、`species_name`、`gender`、
@@ -234,7 +238,7 @@ win_app 单页「换一个」弹窗支持两种方式：
   不要写画风、白底、无文字等固定约束，程序会注入。
 
 用户消息（role=user）是一个 JSON 对象，字段如下：
-- theme：整本绘本的主题；
+- theme：整本绘本的主题，优先取 `meta.theme`，缺失时回退 `meta.title_cn` / `meta.title_en`；
 - page_number：要重写的页码；page_count：整本页数；
 - characters：可用角色数组，字段含义同大纲（id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style）；
 - style：插画风格 {id, name, prompt}，只用来把握画面基调，不要写进 image_prompt；
@@ -425,6 +429,8 @@ FIXED CONSTRAINTS:
   再回退 `待填写` / `TBD`。
 - `transcript_en`、`character_id`、`animal_cn`、`animal_en` 迁移后删除，不写回 v3。
 - `meta.art_style` 缺失或字段不全时合并默认画风，保证 `id` / `name` / `prompt` 均满足 schema。
+- `meta.theme` 对所有版本的书都做补齐：已有非空字符串保持不变；缺失、非字符串或空白时用
+  `meta.title_cn` 回填，其次 `meta.title_en`，截断 200 字符。大纲生成成功后由 win_py 写入本次请求的 theme。
 - v1 `content.json` 仍由 `POST /projects/{id}/import` 调用 `migrate_v1()` 产出 v2，再经
   `save_book()` 自动升级到 v3。
 - v3 schema 的 `schema_version` 是常量 `3`，v2 文件不迁移直接校验会失败；win_py 不做降级写回。
@@ -449,14 +455,16 @@ cd E:\Media\点读书\program
   `image_prompt`；提示词拼接幂等。
 - server 多角色参考图：多图渠道走 `edit_many`；不支持时走合成图；合成失败回退/报错边界；
   1/2/3 张输出尺寸与序号正确。
-- win_py：新建绘本写入 `schema_version=3` 与 `art_style`；v2 → v3 迁移字段映射；页面内容变化
+- win_py：新建绘本写入 `schema_version=3` 与 `art_style`；大纲成功后写入 `meta.theme`；
+  换页优先使用 `meta.theme`；v2 → v3 迁移字段映射与 `meta.theme` 回填；页面内容变化
   清空旧图旧音；配音文本为「中文单词，英文单词，中文台词」，音色取第一个角色。
 - win_app：多选 1–3 个角色；画面描述保存不调用 LLM；点「重新生成提示词」调用
   `/pages/{n}/prompt`；「换一个」指定/随机请求体正确；内容变更提示覆盖旧资源。
 
 ### 10.2 验收标准
 
-1. 新建绘本的 `book.json` 为 `schema_version=3`，`meta.art_style` 有完整 `id/name/prompt`。
+1. 新建绘本的 `book.json` 为 `schema_version=3`，`meta.art_style` 有完整 `id/name/prompt`；
+   大纲生成成功后 `meta.theme` 等于本次请求的主题。
 2. 大纲返回每页 `word_cn`、`word_en`、`character_ids`、`visual_description`、`image_prompt`、
    `transcript_cn`，且最终 `image_prompt` 四段结构正确、没有重复堆叠。
 3. 「换一个」指定内容时页面核心单词等于用户输入；随机内容时与当前单词不同。

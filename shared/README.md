@@ -36,6 +36,9 @@ v3 的页面是「核心单词 + 1–3 个角色 + 中文台词 + 画面描述 +
 | `name` | string | 1–100 | 画风名称，如「水彩」 |
 | `prompt` | string | 1–1000 | 英文画风提示词，注入每页最终 `image_prompt` 的 `ART STYLE / 画风` 段 |
 
+`meta.theme` 是创建绘本时输入的故事主题（可选，0–200 字符）：大纲生成成功后写入，
+换页时优先作为主题；缺失或为空白时回退 `meta.title_cn` / `meta.title_en`。
+
 ### `pages[]`
 
 | 字段 | 类型 | 约束 | 说明 |
@@ -69,8 +72,9 @@ v3 的页面是「核心单词 + 1–3 个角色 + 中文台词 + 画面描述 +
   | `pages[i].animal_cn` / `animal_en` | 转成 `word_cn` / `word_en`；仍为空时回退角色名或 `待填写` / `TBD` |
   | `pages[i].transcript_en` | 删除，只保留 `transcript_cn` |
   | `meta.art_style` 缺失 | 合并默认画风，保证 `id` / `name` / `prompt` 都非空 |
+  | `meta.theme` 缺失或空白 | 用 `meta.title_cn` 回填，其次 `meta.title_en`，截断 200 字符；已有非空值保持不变 |
 
-  已是 v3 的数据原样返回；迁移不会把旧文件降级。v1 `content.json` 先由 `migrate_v1()` 产出 v2，
+  已是 v3 的数据只补齐 `meta.theme`，其余字段原样返回；迁移不会把旧文件降级。v1 `content.json` 先由 `migrate_v1()` 产出 v2，
   再统一经过 `save_book()` 的 v2 → v3 迁移。
 - **style**：没有独立版本号，随 `book.schema.json` 的 `schema_version` 走；`book.json.style` 是创建项目时的
   样式快照，模板升级不会改动旧书。

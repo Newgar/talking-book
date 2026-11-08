@@ -424,6 +424,7 @@ def generate_outline(
         result=result,
         selected=selected,
     )
+    book["meta"]["theme"] = str(payload.theme or "").strip()[:200]
     return store.save_book(project_id, book)
 
 

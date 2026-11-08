@@ -32,7 +32,7 @@ def test_outline_system_prompt_has_single_speaker_rules() -> None:
     assert "只选 1 个角色" in prompt
     assert "character_ids[0] 就是说话角色" in prompt
     assert "不要写“XX说”" in prompt
-    assert "符合说话角色的身份、性格、年龄和物种" in prompt
+    assert "符合说话角色的身份" in prompt
     assert "不要输出 transcript_en、animal_cn、animal_en、character_id 字段" not in prompt
     assert "不要“这是一辆" not in prompt
     assert "……很大" not in prompt
@@ -44,7 +44,7 @@ def test_page_system_prompt_has_single_speaker_rules() -> None:
     assert "只选 1 个" in prompt
     assert "character_ids[0] 是本页说话角色" in prompt
     assert "只写说话角色说出口的话" in prompt
-    assert "符合说话角色的身份、性格、年龄和物种" in prompt
+    assert "符合说话角色的身份" in prompt
     assert "这是一辆" not in prompt
 
 

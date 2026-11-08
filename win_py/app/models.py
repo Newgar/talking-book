@@ -351,6 +351,7 @@ def build_book(
             "id": project_id,
             "title_cn": title_cn,
             "title_en": title_en,
+            "theme": "",
             "page_count": int(page_count),
             "template_id": template_id,
             "template_version": int(template_version),
@@ -424,8 +425,21 @@ def _status(value: str) -> TaskStatus:
     return value if value in {"pending", "running", "done", "failed"} else "pending"  # type: ignore[return-value]
 
 
+def _fill_theme(meta: dict[str, Any]) -> None:
+    """补齐 meta.theme：已有非空主题保持原样，否则回退 book 标题。"""
+    theme = meta.get("theme")
+    if isinstance(theme, str) and theme.strip():
+        return
+    for key in ("title_cn", "title_en"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            meta["theme"] = value.strip()[:200]
+            return
+    meta["theme"] = ""
+
+
 def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
-    """把 schema v2 的页面结构升级为 v3；已是 v3 时原样返回。
+    """把 schema v2 的页面结构升级为 v3，并给所有版本补齐 meta.theme。
 
     迁移在内存中完成，调用方（store.save_book）决定是否落盘。
     """
@@ -435,13 +449,17 @@ def migrate_v2_to_v3(book: dict[str, Any]) -> dict[str, Any]:
         version = int(book.get("schema_version") or 0)
     except (TypeError, ValueError):
         version = 0
-    if version >= 3:
-        return book
 
     meta = book.get("meta")
     if not isinstance(meta, dict):
         meta = {}
         book["meta"] = meta
+    # theme 属于同一 schema 版本内的可选补全，v3 旧书也要补。
+    _fill_theme(meta)
+
+    if version >= 3:
+        return book
+
     meta["art_style"] = normalize_art_style(meta.get("art_style"))
 
     characters = book.get("characters") if isinstance(book.get("characters"), list) else []

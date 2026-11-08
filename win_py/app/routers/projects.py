@@ -173,7 +173,7 @@ def regenerate_page(
 
     cloud_payload = {
         "mode": "content",
-        "theme": meta.get("title_cn") or meta.get("title_en") or "",
+        "theme": meta.get("theme") or meta.get("title_cn") or meta.get("title_en") or "",
         "page_number": page.get("number"),
         "page_count": meta.get("page_count"),
         "characters": _page_characters(request, book, page),

@@ -199,6 +199,7 @@ def test_migrate_v2_to_v3() -> None:
 
     assert migrated["schema_version"] == 3
     assert migrated["meta"]["art_style"] == DEFAULT_ART_STYLE
+    assert migrated["meta"]["theme"] == "旧书"
     assert migrated["pages"][0]["character_ids"] == ["george"]
     assert migrated["pages"][0]["word_cn"] == "大象"
     assert migrated["pages"][0]["word_en"] == "Elephant"
@@ -264,6 +265,8 @@ def test_v3_book_is_not_affected_by_character_name_cleanup() -> None:
         page["word_en"] = "TBD"
     book["pages"][0]["word_cn"] = "妞妞妈妈"
     book["pages"][0]["word_en"] = "Mom"
+    # 已是 v3 且已有 theme，迁移只补 theme，不应改动其它字段。
+    book["meta"]["theme"] = "旧书"
     snapshot = copy.deepcopy(book)
 
     migrated = models.migrate_v2_to_v3(book)
@@ -272,6 +275,34 @@ def test_v3_book_is_not_affected_by_character_name_cleanup() -> None:
     assert migrated == snapshot
     assert migrated["pages"][0]["word_cn"] == "妞妞妈妈"
     assert migrated["pages"][0]["word_en"] == "Mom"
+
+
+def test_v3_book_without_theme_gets_title_cn() -> None:
+    book = v2_book()
+    book["schema_version"] = 3
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["schema_version"] == 3
+    assert migrated["meta"]["theme"] == "旧书"
+
+
+def test_existing_theme_is_kept() -> None:
+    book = v2_book()
+    book["meta"]["theme"] = "消防站的一天"
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["meta"]["theme"] == "消防站的一天"
+
+
+def test_blank_theme_falls_back_to_title() -> None:
+    book = v2_book()
+    book["meta"]["theme"] = "   "
+
+    migrated = models.migrate_v2_to_v3(book)
+
+    assert migrated["meta"]["theme"] == "旧书"
 
 
 def test_get_project_migrates_without_writing(client, local_app) -> None:

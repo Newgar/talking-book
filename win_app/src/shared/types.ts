@@ -71,6 +71,8 @@ export interface BookMeta {
   /** book.json v3 的插画风格。 */
   art_style: ArtStyle
   created_at: string
+  /** 故事主题；后端在大纲生成成功后写入，旧书可能没有，读取时以标题回填。 */
+  theme?: string
 }
 
 export interface Book {

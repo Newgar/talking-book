@@ -316,7 +316,7 @@ export function Wizard() {
         },
         characters: chosenCharacters
       })
-      setOutlineTheme(titleCn.trim())
+      setOutlineTheme(book.meta.theme || titleCn.trim())
       setOutlineError('')
       setCreatedBook(book)
     } catch (submitError) {
