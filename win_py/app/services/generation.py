@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,8 @@ from .store import (
     resolve_in_root,
 )
 
+logger = logging.getLogger(__name__)
+
 IMAGE_SIZE = "1024x1024"
 TASK_TIMEOUT_SECONDS = 15 * 60
 # 任务状态每 3 秒查询一次，避免频繁打 server。
@@ -36,6 +40,10 @@ POLL_INTERVAL_SECONDS = 3.0
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 AUDIO_SUFFIXES = {".wav", ".mp3"}
 MAX_CHARACTER_REF_BYTES = 10 * 1024 * 1024
+# 每页单独提交云端任务：单页最多首次 + 2 次重试，失败后按表退避。
+PAGE_MAX_ATTEMPTS = 3
+PAGE_RETRY_BACKOFF_SECONDS = (1.5, 3.0)
+MAX_PAGE_WORKERS = 16
 
 # 同一项目的图片/音频任务可能并行，保存 book.json 时必须串行化读改写。
 _BOOK_SAVE_LOCK = threading.RLock()
@@ -249,9 +257,148 @@ def _remember_balance(jobs: Any, job_id: str, created: dict[str, Any]) -> int | 
     return None
 
 
-def _finish_message(label: str, done: int, total: int, failed: list[int], balance: int | None) -> str:
+def _page_label(number: int) -> str:
+    """封面是伪页面 number=0，提示文案里不能出现「第 0 页」。"""
+    return "封面" if int(number) == 0 else f"第 {number} 页"
+
+
+def _retryable(exc: BaseException) -> bool:
+    """积分不足不重试；其余云端、上游与网络错误都值得再试一次。"""
+    message = str(exc)
+    if isinstance(exc, CloudError):
+        if "积分不足" in message or getattr(exc, "status_code", None) == 402:
+            return False
+        return True
+    # win_py 不直接 import 上游错误类型，按类名兼容 server 侧的 ProviderError。
+    if type(exc).__name__ == "ProviderError":
+        return True
+    return isinstance(exc, (ConnectionError, TimeoutError, OSError))
+
+
+def _sleep_before_retry(
+    attempt: int,
+    jobs: Any,
+    job_id: str,
+    label: str,
+    number: int,
+    exc: BaseException,
+) -> None:
+    """更新任务提示，并按退避表等待后再试。"""
+    index = max(0, min(int(attempt), len(PAGE_RETRY_BACKOFF_SECONDS)) - 1)
+    delay = float(PAGE_RETRY_BACKOFF_SECONDS[index])
+    jobs.update(
+        job_id,
+        message=(
+            f"{_page_label(number)}失败，正在重试"
+            f"（{attempt}/{PAGE_MAX_ATTEMPTS}）：{_text(exc, 160)}"
+        ),
+    )
+    logger.info(
+        "%s：%s 第 %s 次尝试失败，%.1f 秒后重试（%s）",
+        label,
+        _page_label(number),
+        attempt,
+        delay,
+        exc,
+    )
+    time.sleep(delay)
+
+
+def _worker_count(app_state: Any) -> int:
+    """每页一个任务，并发数取设置里的 1–16。"""
+    try:
+        raw = app_state.settings.get().get("concurrency")
+    except Exception:  # noqa: BLE001 - 设置读取失败按 1 处理，不影响生成
+        raw = None
+    try:
+        value = int(raw or 1)
+    except (TypeError, ValueError):
+        value = 1
+    return max(1, min(MAX_PAGE_WORKERS, value))
+
+
+class _RunState:
+    """一次任务内多线程共享的取消标记与逐页失败原因。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.cancelled = False
+        self.cancel_message = ""
+        self.failures: dict[int, str] = {}
+
+    def cancel(self, message: str) -> None:
+        with self._lock:
+            self.cancelled = True
+            if message:
+                self.cancel_message = message
+
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self.cancelled
+
+    def fail(self, number: int, exc: BaseException) -> None:
+        with self._lock:
+            self.failures[int(number)] = str(exc)
+
+
+class _Balance:
+    """多线程都会刷新余额，最终以最后一次成功写入为准。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.value: int | None = None
+
+    def remember(self, jobs: Any, job_id: str, created: dict[str, Any]) -> None:
+        balance = _remember_balance(jobs, job_id, created)
+        if balance is not None:
+            with self._lock:
+                self.value = balance
+
+
+def _run_page_tasks(app_state: Any, items: list[dict[str, Any]], worker: Any) -> None:
+    """线程池逐页执行；worker 自行重试并落盘，单页异常不外溢。"""
+    workers = _worker_count(app_state)
+    with ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix="winpy-page"
+    ) as pool:
+        futures = [pool.submit(worker, item) for item in items]
+        for future in futures:
+            try:
+                future.result()
+            except Exception as exc:  # noqa: BLE001 - 兜底，避免丢页
+                logger.warning("页面任务线程异常：%s", exc)
+
+
+def _mark_missing_pages(jobs: Any, job_id: str, pending: list[int]) -> None:
+    """线程意外退出时，没落过状态的页统一记为失败，避免任务卡住。"""
+    snapshot = jobs.snapshot(job_id) or {}
+    handled = {
+        int(number)
+        for number in (snapshot.get("pages_done") or []) + (snapshot.get("pages_failed") or [])
+    }
+    for number in pending:
+        if number not in handled:
+            jobs.page_failed(job_id, number)
+
+
+def _finish_message(
+    label: str,
+    done: int,
+    total: int,
+    failed: list[int],
+    balance: int | None,
+    reasons: dict[int, str] | None = None,
+) -> str:
     if failed:
-        message = f"{label}生成结束：成功 {done} 页，失败 {len(failed)} 页（{', '.join(map(str, failed))}）"
+        shown = "、".join(_page_label(number) for number in failed)
+        message = f"{label}生成结束：成功 {done} 页，失败 {len(failed)} 页（{shown}）"
+        detail = "；".join(
+            f"{_page_label(number)}：{_text((reasons or {}).get(number), 120)}"
+            for number in failed
+            if (reasons or {}).get(number)
+        )
+        if detail:
+            message += f"；失败原因：{detail}"
     else:
         message = f"{label}生成完成：共 {done} 页"
     if balance is not None:
@@ -636,6 +783,52 @@ def _page_character_refs(
     return refs
 
 
+def _run_image_page(
+    app_state: Any,
+    store: Any,
+    project_id: str,
+    job_id: str,
+    item: dict[str, Any],
+    state: _RunState,
+    balance: _Balance,
+) -> None:
+    """单页图片：独立任务、最多 3 次尝试、成功即落盘。"""
+    jobs = app_state.jobs
+    number = int(item["number"])
+    for attempt in range(1, PAGE_MAX_ATTEMPTS + 1):
+        if state.is_cancelled():
+            return
+        client = None
+        try:
+            client = make_client(app_state)
+            created = client.create_task("image", {"pages": [item]})
+            balance.remember(jobs, job_id, created)
+            task_id = _task_id(created)
+            finished = _wait_for_task(client, jobs, job_id, task_id)
+            name = _assets_for_numbers(_asset_names(finished), [number])[0]
+            if not name:
+                raise CloudError("云端没有返回图片资源", 502)
+            filename = _safe_asset_name(name, ".png", IMAGE_SUFFIXES)
+            content, _media_type = client.get_asset(task_id, name)
+            _save_image(store, project_id, number, filename, content)
+            jobs.page_done(job_id, number)
+            return
+        except JobCancelled as exc:
+            state.cancel(str(exc))
+            logger.info("%s图片任务已取消", _page_label(number))
+            return
+        except Exception as exc:  # noqa: BLE001 - 单页失败不能中断其他页
+            if attempt >= PAGE_MAX_ATTEMPTS or not _retryable(exc):
+                jobs.page_failed(job_id, number)
+                state.fail(number, exc)
+                logger.warning("%s图片生成失败：%s", _page_label(number), exc)
+                return
+            _sleep_before_retry(attempt, jobs, job_id, "图片", number, exc)
+        finally:
+            if client is not None:
+                close_client(client)
+
+
 def _run_image_job(
     app_state: Any,
     project_id: str,
@@ -645,13 +838,13 @@ def _run_image_job(
 ) -> None:
     jobs = app_state.jobs
     jobs.start(job_id, "正在准备图片任务")
-    balance: int | None = None
-    done = 0
+    state = _RunState()
+    balance = _Balance()
     try:
         store = app_state.projects
         book = store.get_project(project_id)
         pages = _page_map(book)
-        payload_pages: list[dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
         ref_cache: dict[str, dict[str, Any] | None] = {}
         for number in numbers:
             page = pages.get(number)
@@ -669,9 +862,9 @@ def _run_image_job(
             refs = _page_character_refs(app_state, page, ref_cache)
             if refs:
                 item["character_refs"] = refs
-            payload_pages.append(item)
+            items.append(item)
 
-        # 封面作为伪页面（number=0）追加在普通页之后，资产名固定为 000.png。
+        # 封面作为伪页面（number=0）单独提交一个任务，资产名固定为 000.png。
         if include_cover:
             cover = book.get("cover")
             if not isinstance(cover, dict):
@@ -687,50 +880,42 @@ def _run_image_job(
             refs = _page_character_refs(app_state, cover, ref_cache)
             if refs:
                 cover_item["character_refs"] = refs
-            payload_pages.append(cover_item)
+            items.append(cover_item)
 
-        pending = [int(item["number"]) for item in payload_pages]
+        pending = [int(item["number"]) for item in items]
         if not pending:
             raise ValidationError("没有需要生成图片的页面")
 
         jobs.set_progress(job_id, 3, "正在提交图片任务")
-        client = make_client(app_state)
-        try:
-            created = client.create_task("image", {"pages": payload_pages})
-            balance = _remember_balance(jobs, job_id, created)
-            task_id = _task_id(created)
-            finished = _wait_for_task(client, jobs, job_id, task_id)
-            names = _assets_for_numbers(_asset_names(finished), pending)
+        _run_page_tasks(
+            app_state,
+            items,
+            lambda item: _run_image_page(
+                app_state, store, project_id, job_id, item, state, balance
+            ),
+        )
 
-            for number, asset_name in zip(pending, names):
-                if not asset_name:
-                    jobs.page_failed(job_id, number)
-                    continue
-                try:
-                    filename = _safe_asset_name(asset_name, ".png", IMAGE_SUFFIXES)
-                    content, _media_type = client.get_asset(task_id, asset_name)
-                    _save_image(store, project_id, number, filename, content)
-                except Exception:  # noqa: BLE001 - 单页失败不应中断其他页
-                    jobs.page_failed(job_id, number)
-                    continue
-                jobs.page_done(job_id, number)
-                done += 1
-        finally:
-            close_client(client)
+        if state.is_cancelled():
+            jobs.finish(job_id, "cancelled", state.cancel_message or "图片任务已取消")
+            return
 
-        failed = list((jobs.snapshot(job_id) or {}).get("pages_failed") or [])
-        if failed or done == 0:
-            jobs.finish(
-                job_id,
-                "failed",
-                _finish_message("图片", done, len(pending), failed, balance),
-            )
-        else:
-            jobs.finish(
-                job_id,
-                "done",
-                _finish_message("图片", done, len(pending), failed, balance),
-            )
+        _mark_missing_pages(jobs, job_id, pending)
+        snapshot = jobs.snapshot(job_id) or {}
+        done_pages = [int(number) for number in snapshot.get("pages_done") or []]
+        failed_pages = [int(number) for number in snapshot.get("pages_failed") or []]
+        status = "failed" if failed_pages else "done"
+        jobs.finish(
+            job_id,
+            status,
+            _finish_message(
+                "图片",
+                len(done_pages),
+                len(pending),
+                failed_pages,
+                balance.value,
+                state.failures,
+            ),
+        )
     except JobCancelled as exc:
         jobs.finish(job_id, "cancelled", str(exc))
     except Exception as exc:  # noqa: BLE001 - 任何异常都要落到任务状态
@@ -781,11 +966,59 @@ def _save_audio(
         store.save_book(project_id, book)
 
 
+def _run_audio_page(
+    app_state: Any,
+    store: Any,
+    project_id: str,
+    job_id: str,
+    item: dict[str, Any],
+    state: _RunState,
+    balance: _Balance,
+) -> None:
+    """单页音频：独立 TTS 任务、最多 3 次尝试、成功即落盘。"""
+    jobs = app_state.jobs
+    number = int(item["number"])
+    # items 是本地契约；texts 兼容当前云端 TTS 实现。
+    payload = {"items": [item], "texts": [item["text"]]}
+    for attempt in range(1, PAGE_MAX_ATTEMPTS + 1):
+        if state.is_cancelled():
+            return
+        client = None
+        try:
+            client = make_client(app_state)
+            created = client.create_task("tts", payload)
+            balance.remember(jobs, job_id, created)
+            task_id = _task_id(created)
+            finished = _wait_for_task(client, jobs, job_id, task_id)
+            name = _assets_for_numbers(_asset_names(finished), [number])[0]
+            if not name:
+                raise CloudError("云端没有返回音频资源", 502)
+            _safe_asset_name(name, ".wav", AUDIO_SUFFIXES)
+            content, _media_type = client.get_asset(task_id, name)
+            _save_audio(store, project_id, number, f"{number:03d}.wav", content)
+            jobs.page_done(job_id, number)
+            return
+        except JobCancelled as exc:
+            state.cancel(str(exc))
+            logger.info("%s音频任务已取消", _page_label(number))
+            return
+        except Exception as exc:  # noqa: BLE001 - 单页失败不能中断其他页
+            if attempt >= PAGE_MAX_ATTEMPTS or not _retryable(exc):
+                jobs.page_failed(job_id, number)
+                state.fail(number, exc)
+                logger.warning("%s音频生成失败：%s", _page_label(number), exc)
+                return
+            _sleep_before_retry(attempt, jobs, job_id, "音频", number, exc)
+        finally:
+            if client is not None:
+                close_client(client)
+
+
 def _run_audio_job(app_state: Any, project_id: str, numbers: list[int], job_id: str) -> None:
     jobs = app_state.jobs
     jobs.start(job_id, "正在准备音频任务")
-    balance: int | None = None
-    done = 0
+    state = _RunState()
+    balance = _Balance()
     try:
         store = app_state.projects
         book = store.get_project(project_id)
@@ -816,49 +1049,35 @@ def _run_audio_job(app_state: Any, project_id: str, numbers: list[int], job_id: 
             raise ValidationError("没有需要生成音频的页面")
 
         jobs.set_progress(job_id, 3, "正在提交音频任务")
-        client = make_client(app_state)
-        try:
-            # items 是本地契约；texts/voice_ref 兼容当前云端 TTS 实现。
-            payload = {
-                "items": items,
-                "texts": [item["text"] for item in items],
-            }
-            created = client.create_task("tts", payload)
-            balance = _remember_balance(jobs, job_id, created)
-            task_id = _task_id(created)
-            finished = _wait_for_task(client, jobs, job_id, task_id)
-            names = _assets_for_numbers(_asset_names(finished), pending)
+        _run_page_tasks(
+            app_state,
+            items,
+            lambda item: _run_audio_page(
+                app_state, store, project_id, job_id, item, state, balance
+            ),
+        )
 
-            for number, asset_name in zip(pending, names):
-                if not asset_name:
-                    jobs.page_failed(job_id, number)
-                    continue
-                try:
-                    _safe_asset_name(asset_name, ".wav", AUDIO_SUFFIXES)
-                    content, _media_type = client.get_asset(task_id, asset_name)
-                    filename = f"{number:03d}.wav"
-                    _save_audio(store, project_id, number, filename, content)
-                except Exception:  # noqa: BLE001 - 单页失败不应中断其他页
-                    jobs.page_failed(job_id, number)
-                    continue
-                jobs.page_done(job_id, number)
-                done += 1
-        finally:
-            close_client(client)
+        if state.is_cancelled():
+            jobs.finish(job_id, "cancelled", state.cancel_message or "音频任务已取消")
+            return
 
-        failed = list((jobs.snapshot(job_id) or {}).get("pages_failed") or [])
-        if failed or done == 0:
-            jobs.finish(
-                job_id,
-                "failed",
-                _finish_message("音频", done, len(pending), failed, balance),
-            )
-        else:
-            jobs.finish(
-                job_id,
-                "done",
-                _finish_message("音频", done, len(pending), failed, balance),
-            )
+        _mark_missing_pages(jobs, job_id, pending)
+        snapshot = jobs.snapshot(job_id) or {}
+        done_pages = [int(number) for number in snapshot.get("pages_done") or []]
+        failed_pages = [int(number) for number in snapshot.get("pages_failed") or []]
+        status = "failed" if failed_pages else "done"
+        jobs.finish(
+            job_id,
+            status,
+            _finish_message(
+                "音频",
+                len(done_pages),
+                len(pending),
+                failed_pages,
+                balance.value,
+                state.failures,
+            ),
+        )
     except JobCancelled as exc:
         jobs.finish(job_id, "cancelled", str(exc))
     except Exception as exc:  # noqa: BLE001 - 任何异常都要落到任务状态

@@ -6,9 +6,35 @@ import base64
 import json
 import time
 
+import pytest
+
 from app.errors import CloudError
 
 MAX_REF = 10 * 1024 * 1024
+_REAL_MONOTONIC = time.monotonic
+
+
+class _FakeTimeModule:
+    """只实现 generation 用到的 sleep/monotonic，测试绝不真的等待。"""
+
+    def __init__(self, sleeps: list[float]) -> None:
+        self.sleeps = sleeps
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(float(seconds))
+
+    def monotonic(self) -> float:
+        return _REAL_MONOTONIC()
+
+
+@pytest.fixture(autouse=True)
+def retry_sleeps(monkeypatch) -> list[float]:
+    """记录逐页重试之间的退避时长。"""
+    from app.services import generation
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(generation, "time", _FakeTimeModule(sleeps))
+    return sleeps
 
 
 class FakeCloud:
@@ -40,9 +66,17 @@ class FakeCloud:
 
     def create_task(self, task_type: str, payload: dict) -> dict:
         self.created.append((task_type, payload))
-        if self.create_error is not None:
-            raise self.create_error
-        return {"task_id": f"{task_type}-1", "status": "pending", "balance": 42}
+        error = self._create_error_for(task_type, payload)
+        if error is not None:
+            raise error
+        return {
+            "task_id": f"{task_type}-{len(self.created)}",
+            "status": "pending",
+            "balance": 42,
+        }
+
+    def _create_error_for(self, task_type: str, payload: dict) -> Exception | None:
+        return self.create_error
 
     def get_task(self, task_id: str) -> dict:
         if self.task_error is not None:
@@ -59,6 +93,39 @@ class FakeCloud:
     def get_asset(self, task_id: str, name: str) -> tuple[bytes, str]:
         self.downloaded.append(name)
         return self.assets[name], "application/octet-stream"
+
+
+class FlakyCloud(FakeCloud):
+    """按页号注入失败次数；每次 create_task 都计入 attempts。"""
+
+    def __init__(self, failures: dict[int, int] | None = None, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.failures = dict(failures or {})
+        self.attempts: dict[int, int] = {}
+
+    def _create_error_for(self, task_type: str, payload: dict) -> Exception | None:
+        number = payload_number(payload)
+        self.attempts[number] = self.attempts.get(number, 0) + 1
+        remaining = self.failures.get(number, 0)
+        if remaining > 0:
+            self.failures[number] = remaining - 1
+            return CloudError("云端服务异常（HTTP 502）：上游超时", 502)
+        return super()._create_error_for(task_type, payload)
+
+
+def payload_number(payload: dict) -> int | None:
+    """单页任务的页码：图片看 pages[0].number，音频看 items[0].number。"""
+    for key in ("pages", "items"):
+        raw = payload.get(key)
+        if isinstance(raw, list) and raw and isinstance(raw[0], dict):
+            number = raw[0].get("number")
+            if isinstance(number, int):
+                return number
+    return None
+
+
+def payloads_by_number(fake: FakeCloud) -> dict[int | None, dict]:
+    return {payload_number(payload): payload for _kind, payload in fake.created}
 
 
 def use_fake(local_app, fake: FakeCloud) -> FakeCloud:
@@ -347,17 +414,22 @@ def test_image_job_lands_assets(client, local_app) -> None:
     job = wait_job(client, job_id)
     assert job["status"] == "done", job
     assert job["progress"] == 100
-    assert job["pages_done"] == [1, 2]
+    assert sorted(job["pages_done"]) == [1, 2]
     assert job["pages_failed"] == []
     assert "余额 42" in job["message"]
 
-    task_type, payload = fake.created[0]
-    assert task_type == "image"
-    assert [page["number"] for page in payload["pages"]] == [1, 2]
-    assert all(page["size"] == "1024x1024" for page in payload["pages"])
+    task_types = {task_type for task_type, _payload in fake.created}
+    assert task_types == {"image"}
+    # 每页一个云端任务，payload 只带这一页。
+    assert sorted(payload_number(payload) for _kind, payload in fake.created) == [1, 2]
+    assert all(len(payload["pages"]) == 1 for _kind, payload in fake.created)
+    assert all(
+        payload["pages"][0]["size"] == "1024x1024"
+        for _kind, payload in fake.created
+    )
     # 默认角色（库里没有形象图）不带任何参考图。
-    assert all("character_refs" not in page for page in payload["pages"])
-    assert all("ref_image_b64" not in page for page in payload["pages"])
+    assert all("character_refs" not in payload["pages"][0] for _kind, payload in fake.created)
+    assert all("ref_image_b64" not in payload["pages"][0] for _kind, payload in fake.created)
 
     project_dir = local_app.state.data_dir / "books" / project_id
     assert (project_dir / "pages" / "001.png").read_bytes() == b"fake-png-1"
@@ -417,11 +489,12 @@ def test_image_job_includes_cover(client, local_app) -> None:
     assert job["status"] == "done", job
     assert sorted(job["pages_done"]) == [0, 1]
     assert "共 2 页" in job["message"]
-    task_type, payload = fake.created[0]
-    assert task_type == "image"
-    assert [page["number"] for page in payload["pages"]] == [1, 0]
+    assert sorted(payload_number(payload) for _kind, payload in fake.created) == [0, 1]
+    assert all(len(payload["pages"]) == 1 for _kind, payload in fake.created)
 
-    cover_item = payload["pages"][1]
+    payload = payloads_by_number(fake)[0]
+    cover_item = payload["pages"][0]
+    assert cover_item["number"] == 0
     assert cover_item["image_prompt"] == "cover prompt"
     assert cover_item["size"] == "1024x1024"
     assert [ref["id"] for ref in cover_item["character_refs"]] == ["george", "peppa"]
@@ -459,6 +532,7 @@ def test_image_job_can_generate_cover_only(client, local_app) -> None:
 
     task_type, payload = fake.created[0]
     assert task_type == "image"
+    assert len(fake.created) == 1
     assert [page["number"] for page in payload["pages"]] == [0]
     assert payload["pages"][0]["image_prompt"] == "封面提示词"
 
@@ -497,13 +571,14 @@ def test_image_job_without_cover_keeps_pages_only(client, local_app) -> None:
 
     task_type, payload = fake.created[0]
     assert task_type == "image"
+    assert len(fake.created) == 1
     assert [page["number"] for page in payload["pages"]] == [1]
 
 
 def test_image_job_without_numbers_uses_all_pages(client, local_app) -> None:
     project = create_project(client, 3)
     project_id = project["meta"]["id"]
-    use_fake(
+    fake = use_fake(
         local_app,
         FakeCloud(
             assets={
@@ -518,7 +593,8 @@ def test_image_job_without_numbers_uses_all_pages(client, local_app) -> None:
     assert response.status_code == 202, response.text
     job = wait_job(client, response.json()["job_id"])
     assert job["status"] == "done", job
-    assert job["pages_done"] == [1, 2, 3]
+    assert sorted(job["pages_done"]) == [1, 2, 3]
+    assert sorted(payload_number(payload) for _kind, payload in fake.created) == [1, 2, 3]
 
 
 # --------------------------------------------------------------------------- 音频
@@ -560,16 +636,18 @@ def test_audio_job_lands_assets(client, local_app) -> None:
     assert response.status_code == 202, response.text
     job = wait_job(client, response.json()["job_id"])
     assert job["status"] == "done", job
-    assert job["pages_done"] == [1, 2]
+    assert sorted(job["pages_done"]) == [1, 2]
 
-    task_type, payload = fake.created[0]
-    assert task_type == "tts"
-    assert [item["number"] for item in payload["items"]] == [1, 2]
+    assert {task_type for task_type, _payload in fake.created} == {"tts"}
+    # 每页一个 TTS 任务。
+    assert sorted(payload_number(payload) for _kind, payload in fake.created) == [1, 2]
+    by_number = payloads_by_number(fake)
     # 朗读文本 = 中文单词，英文单词，中文台词。
-    assert payload["items"][0]["text"] == "苹果，Apple，台词 1"
-    assert payload["items"][0]["voice"] == "zh_female"
-    assert payload["items"][1]["voice"] == "zh_female"
-    assert payload["texts"] == ["苹果，Apple，台词 1", "苹果，Apple，台词 2"]
+    assert by_number[1]["items"][0]["text"] == "苹果，Apple，台词 1"
+    assert by_number[1]["items"][0]["voice"] == "zh_female"
+    assert by_number[2]["items"][0]["voice"] == "zh_female"
+    assert by_number[1]["texts"] == ["苹果，Apple，台词 1"]
+    assert by_number[2]["texts"] == ["苹果，Apple，台词 2"]
 
     project_dir = local_app.state.data_dir / "books" / project_id
     assert (project_dir / "audio" / "001.wav").read_bytes() == b"RIFF-1"
@@ -582,13 +660,16 @@ def test_audio_job_lands_assets(client, local_app) -> None:
     assert book["pages"][2]["audio"] == ""
 
 
-# --------------------------------------------------------------------------- 失败
+# --------------------------------------------------------------------------- 失败与重试
 
 
-def test_job_failure_keeps_pages_untouched(client, local_app) -> None:
+def test_job_failure_keeps_pages_untouched(client, local_app, retry_sleeps) -> None:
     project = create_project(client, 3)
     project_id = project["meta"]["id"]
-    use_fake(local_app, FakeCloud(create_error=CloudError("积分不足，请充值后再试", 402)))
+    fake = use_fake(
+        local_app,
+        FakeCloud(create_error=CloudError("积分不足，请充值后再试", 402)),
+    )
 
     response = client.post(
         f"/projects/{project_id}/generate/images",
@@ -599,6 +680,10 @@ def test_job_failure_keeps_pages_untouched(client, local_app) -> None:
     assert job["status"] == "failed", job
     assert "积分不足" in job["message"]
     assert job["pages_done"] == []
+    assert job["pages_failed"] == [1]
+    # 积分不足属于不可重试错误，只提交一次、不等待。
+    assert len(fake.created) == 1
+    assert retry_sleeps == []
 
     book = client.get(f"/projects/{project_id}").json()
     assert book["pages"][0]["image"] == ""
@@ -606,10 +691,10 @@ def test_job_failure_keeps_pages_untouched(client, local_app) -> None:
     assert not (local_app.state.data_dir / "books" / project_id / "pages" / "001.png").exists()
 
 
-def test_job_fails_when_cloud_task_fails(client, local_app) -> None:
+def test_job_fails_when_cloud_task_fails(client, local_app, retry_sleeps) -> None:
     project = create_project(client, 3)
     project_id = project["meta"]["id"]
-    use_fake(local_app, FakeCloud(fail_status=True))
+    fake = use_fake(local_app, FakeCloud(fail_status=True))
 
     response = client.post(
         f"/projects/{project_id}/generate/audio",
@@ -619,6 +704,191 @@ def test_job_fails_when_cloud_task_fails(client, local_app) -> None:
     job = wait_job(client, response.json()["job_id"])
     assert job["status"] == "failed", job
     assert "上游生成失败" in job["message"]
+    assert job["pages_failed"] == [1]
+    # 云端任务失败可重试：首次 + 2 次重试。
+    assert len(fake.created) == 3
+    assert retry_sleeps == [1.5, 3.0]
+
+
+def test_image_job_submits_one_task_per_page(client, local_app) -> None:
+    project = create_project(client, 4)
+    project_id = project["meta"]["id"]
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            assets={f"{number:03d}.png": f"img-{number}".encode() for number in (1, 2, 3, 4)}
+        ),
+    )
+
+    response = client.post(f"/projects/{project_id}/generate/images")
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    assert sorted(job["pages_done"]) == [1, 2, 3, 4]
+
+    assert sorted(payload_number(payload) for _kind, payload in fake.created) == [1, 2, 3, 4]
+    assert all(len(payload["pages"]) == 1 for _kind, payload in fake.created)
+    assert all(payload["pages"][0]["number"] in (1, 2, 3, 4) for _kind, payload in fake.created)
+
+
+def test_image_job_retries_failed_page(client, local_app, retry_sleeps) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    fake = use_fake(
+        local_app,
+        FlakyCloud(
+            failures={2: 1},
+            assets={"001.png": b"1", "002.png": b"2", "003.png": b"3"},
+        ),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [1, 2, 3]},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    assert job["pages_failed"] == []
+    assert sorted(job["pages_done"]) == [1, 2, 3]
+    # 第 2 页首次失败、第二次成功；其它页各只提交一次。
+    assert fake.attempts[2] == 2
+    assert fake.attempts[1] == 1
+    assert fake.attempts[3] == 1
+    assert retry_sleeps == [1.5]
+
+    project_dir = local_app.state.data_dir / "books" / project_id
+    assert (project_dir / "pages" / "002.png").read_bytes() == b"2"
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["pages"][1]["image"] == "pages/002.png"
+    assert book["pages"][1]["status"]["image"] == "done"
+
+
+def test_image_job_isolates_final_page_failure(client, local_app, retry_sleeps) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    fake = use_fake(
+        local_app,
+        FlakyCloud(failures={2: 99}, assets={"001.png": b"1", "003.png": b"3"}),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [1, 2, 3]},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "failed", job
+    assert job["pages_failed"] == [2]
+    assert sorted(job["pages_done"]) == [1, 3]
+    assert fake.attempts[2] == 3
+    assert retry_sleeps == [1.5, 3.0]
+    assert "第 2 页" in job["message"]
+
+    project_dir = local_app.state.data_dir / "books" / project_id
+    assert (project_dir / "pages" / "001.png").read_bytes() == b"1"
+    assert (project_dir / "pages" / "003.png").read_bytes() == b"3"
+    assert not (project_dir / "pages" / "002.png").exists()
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["pages"][0]["image"] == "pages/001.png"
+    assert book["pages"][1]["image"] == ""
+    assert book["pages"][1]["status"]["image"] == "pending"
+    assert book["pages"][2]["image"] == "pages/003.png"
+
+
+def test_image_job_cover_failure_uses_cover_label(client, local_app) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    cover = client.put(
+        f"/projects/{project_id}/cover",
+        json={"image_prompt": "封面提示词"},
+    )
+    assert cover.status_code == 200, cover.text
+    fake = use_fake(
+        local_app,
+        FlakyCloud(failures={0: 99}, assets={"001.png": b"1"}),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/generate/images",
+        json={"numbers": [1], "include_cover": True},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "failed", job
+    assert job["pages_failed"] == [0]
+    assert job["pages_done"] == [1]
+    assert fake.attempts[0] == 3
+    assert "封面" in job["message"]
+    assert "第 0 页" not in job["message"]
+
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["cover"]["image"] == ""
+    assert book["pages"][0]["image"] == "pages/001.png"
+
+
+def test_audio_job_retries_and_isolates_pages(client, local_app, retry_sleeps) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    fake = use_fake(
+        local_app,
+        FlakyCloud(
+            failures={2: 1},
+            assets={"001.wav": b"RIFF-1", "002.wav": b"RIFF-2", "003.wav": b"RIFF-3"},
+        ),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/generate/audio",
+        json={"numbers": [1, 2, 3]},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    # 每页一个 TTS 任务；第 2 页重试一次后成功。
+    assert sorted(payload_number(payload) for _kind, payload in fake.created) == [1, 2, 2, 3]
+    assert all(len(payload["items"]) == 1 for _kind, payload in fake.created)
+    assert all(len(payload["texts"]) == 1 for _kind, payload in fake.created)
+    assert job["pages_failed"] == []
+    assert sorted(job["pages_done"]) == [1, 2, 3]
+    assert fake.attempts[2] == 2
+    assert retry_sleeps == [1.5]
+
+    project_dir = local_app.state.data_dir / "books" / project_id
+    for number in (1, 2, 3):
+        assert (project_dir / "audio" / f"{number:03d}.wav").exists()
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["pages"][1]["audio"] == "audio/002.wav"
+
+
+def test_audio_job_isolates_final_page_failure(client, local_app, retry_sleeps) -> None:
+    project = create_project(client, 3)
+    project_id = project["meta"]["id"]
+    fake = use_fake(
+        local_app,
+        FlakyCloud(failures={2: 99}, assets={"001.wav": b"RIFF-1", "003.wav": b"RIFF-3"}),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/generate/audio",
+        json={"numbers": [1, 2, 3]},
+    )
+    assert response.status_code == 202, response.text
+    job = wait_job(client, response.json()["job_id"])
+    assert job["status"] == "failed", job
+    assert job["pages_failed"] == [2]
+    assert sorted(job["pages_done"]) == [1, 3]
+    assert fake.attempts[2] == 3
+    assert retry_sleeps == [1.5, 3.0]
+
+    project_dir = local_app.state.data_dir / "books" / project_id
+    assert (project_dir / "audio" / "001.wav").read_bytes() == b"RIFF-1"
+    assert (project_dir / "audio" / "003.wav").read_bytes() == b"RIFF-3"
+    assert not (project_dir / "audio" / "002.wav").exists()
+    book = client.get(f"/projects/{project_id}").json()
+    assert book["pages"][0]["audio"] == "audio/001.wav"
+    assert book["pages"][1]["audio"] == ""
+    assert book["pages"][2]["audio"] == "audio/003.wav"
 
 
 # --------------------------------------------------------------------------- 角色参考图
@@ -658,18 +928,20 @@ def test_image_job_sends_character_refs(client, local_app) -> None:
     job = wait_job(client, response.json()["job_id"])
     assert job["status"] == "done", job
 
-    task_type, payload = fake.created[0]
-    assert task_type == "image"
+    task_types = {task_type for task_type, _payload in fake.created}
+    assert task_types == {"image"}
     peppa_b64 = base64.b64encode(peppa_bytes).decode("ascii")
     george_b64 = base64.b64encode(george_bytes).decode("ascii")
     expected = [
         {"id": "peppa", "name": "佩奇", "image_b64": peppa_b64},
         {"id": "george", "name": "乔治", "image_b64": george_b64},
     ]
-    assert [page["number"] for page in payload["pages"]] == [1, 2]
-    assert [page["character_refs"] for page in payload["pages"]] == [expected, expected]
+    by_number = payloads_by_number(fake)
+    assert sorted(number for number in by_number if number is not None) == [1, 2]
+    assert by_number[1]["pages"][0]["character_refs"] == expected
+    assert by_number[2]["pages"][0]["character_refs"] == expected
     # 旧版单张参考图字段不再发送。
-    assert all("ref_image_b64" not in page for page in payload["pages"])
+    assert all("ref_image_b64" not in payload["pages"][0] for _kind, payload in fake.created)
 
 
 def test_character_ref_b64_returns_none_for_missing_character(local_app) -> None:

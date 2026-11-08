@@ -14,6 +14,7 @@ import {
 import { Badge, ErrorBanner, Loading, Modal, NoticeBanner, PageHeader } from '../components/ui'
 import { stateLabel, stateTone, summarizePages } from '../lib/project'
 import { jobPageCount, jobProgressPercent, pollJob } from '../lib/pollJob'
+import { nextRefreshDone } from '../lib/jobRefresh'
 import {
   MAX_PAGE_CHARACTERS,
   pageDraftToPayload,
@@ -1201,6 +1202,20 @@ export function Editor() {
         kind === 'images'
           ? await generationApi.images(book.meta.id, undefined, { includeCover: true })
           : await generationApi.audio(book.meta.id)
+
+      // 逐页完成即刷新：记录已刷新的完成页数，并用 in-flight 标记避免刷新堆叠。
+      let refreshedDone = 0
+      let refreshing = false
+      const refreshProgress = () => {
+        if (refreshing) return
+        refreshing = true
+        void load({ silent: true })
+          .catch(() => undefined)
+          .finally(() => {
+            refreshing = false
+          })
+      }
+
       const finished = await pollJob(generationApi.job, accepted.job_id, {
         interval: 3000,
         timeout: kind === 'images' ? 20 * 60 * 1000 : 15 * 60 * 1000,
@@ -1211,6 +1226,14 @@ export function Editor() {
             progress: jobProgressPercent(job),
             message: job.message?.trim() || `${label}进行中…`
           })
+          // 上一次刷新还没回来时先不记录，等下一轮轮询再补刷，避免刷新堆叠。
+          if (!refreshing) {
+            const nextDone = nextRefreshDone(refreshedDone, job)
+            if (nextDone > refreshedDone) {
+              refreshedDone = nextDone
+              refreshProgress()
+            }
+          }
         }
       })
       setBatchJob(null)

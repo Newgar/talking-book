@@ -270,6 +270,56 @@ def test_legacy_single_ref_image_still_works(client, monkeypatch) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# 页号与资产命名
+# --------------------------------------------------------------------------- #
+
+
+def test_cover_page_number_zero_keeps_000_asset(client, monkeypatch) -> None:
+    """封面伪页面 number=0 不能被当成缺省值改成 1。"""
+    provider = RecordingImageProvider(model="gpt-image-x")
+    _install_provider(monkeypatch, provider)
+    token, auth = _registered(client)
+
+    task_id = _submit(client, token, [{"number": 0, "image_prompt": "cover"}])
+    finished = wait_task(client, token, task_id)
+    assert finished["status"] == "done", finished
+    assert [asset["name"] for asset in finished["result"]["assets"]] == ["000.png"]
+
+    asset = client.get(f"/api/v1/tasks/{task_id}/assets/000.png", headers=auth)
+    assert asset.status_code == 200
+    assert asset.content.startswith(b"\x89PNG\r\n\x1a\n")
+    missing = client.get(f"/api/v1/tasks/{task_id}/assets/001.png", headers=auth)
+    assert missing.status_code == 404
+
+
+def test_normal_page_number_is_used_for_asset_name(client, monkeypatch) -> None:
+    provider = RecordingImageProvider(model="gpt-image-x")
+    _install_provider(monkeypatch, provider)
+    token, _auth = _registered(client)
+
+    task_id = _submit(client, token, [{"number": 2, "image_prompt": "第二页"}])
+    finished = wait_task(client, token, task_id)
+    assert finished["status"] == "done", finished
+    assert [asset["name"] for asset in finished["result"]["assets"]] == ["002.png"]
+
+
+def test_missing_number_falls_back_to_page_order(client, monkeypatch) -> None:
+    provider = RecordingImageProvider(model="gpt-image-x")
+    _install_provider(monkeypatch, provider)
+    token, _auth = _registered(client)
+
+    task_id = _submit(
+        client, token, [{"image_prompt": "第一页"}, {"image_prompt": "第二页"}]
+    )
+    finished = wait_task(client, token, task_id)
+    assert finished["status"] == "done", finished
+    assert [asset["name"] for asset in finished["result"]["assets"]] == [
+        "001.png",
+        "002.png",
+    ]
+
+
+# --------------------------------------------------------------------------- #
 # new-api 多图出口
 # --------------------------------------------------------------------------- #
 

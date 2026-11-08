@@ -317,7 +317,14 @@ def _run_images(
     for index, ((_index, item, _prompt), data) in enumerate(zip(jobs, images)):
         if _cancelled(db, task.id):
             return {"assets": assets, "cancelled": True}
-        number = int(item.get("number") or index + 1)
+        raw_number = item.get("number")
+        if raw_number in (None, ""):
+            number = index + 1
+        else:
+            try:
+                number = int(raw_number)
+            except (TypeError, ValueError) as exc:
+                raise ProviderError(f"第 {index + 1} 页的页码无效") from exc
         name = f"{number:03d}.png"
         store.write_asset(task.id, name, data)
         assets.append(_asset_public(name, len(data), "image/png"))
