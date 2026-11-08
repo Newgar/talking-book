@@ -9,22 +9,22 @@ from ..providers.base import ChatProvider, ProviderError
 from .outline import _FALLBACK_WORDS, _style_payload, normalize_characters
 from .prompt import compose_image_prompt
 
-PAGE_SYSTEM_PROMPT = (
-    "你是儿童英语绘本的分页策划。根据主题、页码、角色列表、插画风格和当前页内容，重写这一页。\n"
-    "只输出严格合法的 JSON，不要 markdown 代码块、注释或额外文字。\n"
-    "输出字段：word_cn, word_en, character_ids, visual_description, image_prompt, transcript_cn。\n"
-    "规则：\n"
-    "- word_cn/word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。\n"
-    "- replacement.mode=specified 时 word_cn 必须使用用户指定内容，并给出对应英文。\n"
-    "- replacement.mode=random 时换一个同主题但不同于 current.word_cn 的核心单词。\n"
-    "- character_ids 从角色列表选 1–3 个。\n"
-    "- transcript_cn 必须包含核心单词，并让至少一个角色产生互动、情绪或小情节；\n"
-    "  15–40 个汉字，不要英文，不要“这是一辆……”“……很大”这种平铺直叙。\n"
-    "- visual_description 是中文画面描述。\n"
-    "- image_prompt 是英文生图主体提示词，只写场景、角色动作/互动、核心物体、构图；\n"
-    "  不要写画风、白底、无文字等固定约束，程序会注入。\n"
-    "- 不要输出英文台词、animal_cn、animal_en、character_id。"
-)
+PAGE_SYSTEM_PROMPT = """你是儿童英语绘本的分页策划。根据主题、页码、角色列表、插画风格和当前页内容，重写这一页。
+只输出严格合法的 JSON，不要 markdown 代码块、注释或额外文字。
+输出字段：number, character_ids, word_cn, word_en, visual_description, image_prompt, transcript_cn。
+规则：
+- word_cn / word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。
+- replacement.mode=specified 时 word_cn 必须使用用户指定内容，并给出对应英文。
+- replacement.mode=random 时换一个同主题但不同于 current.word_cn 的核心单词。
+- character_ids 从角色列表选 1 到 3 个；绝大多数页面只选 1 个，只有核心物体需要互动或情节需要时才选 2 到 3 个。
+- 多角色页面只是画面里有多个角色，台词仍然只由 1 个角色说；character_ids[0] 是本页说话角色。
+- transcript_cn 只写说话角色说出口的话，不要叙述、动作或场景描写，不要加引号、冒号、角色名前缀；
+  必须包含核心单词，用孩子会说的口语，带情绪、疑问或请求，不要平铺直叙地介绍画面或物品；
+  长度 15 到 40 个汉字，不要英文，并符合说话角色的身份、性格、年龄和物种。
+- visual_description 是中文画面描述。
+- image_prompt 是英文生图主体提示词，只写场景、角色动作/互动、核心物体、构图；
+  不要写画风、白底、无文字等固定约束，程序会注入。
+"""
 
 PROMPT_SYSTEM_PROMPT = (
     "你是儿童绘本生图提示词助手。根据画面描述、角色资料和插画风格，"
@@ -121,7 +121,7 @@ def _transcript_cn(payload: dict, word_cn: str) -> str:
     transcript = _text(payload.get("transcript_cn"))[:1000]
     if transcript:
         return transcript
-    return f"大家围着{word_cn}又惊又喜，忍不住一起拍手笑起来。"
+    return f"哇，是{word_cn}！我好想过去看一看！"
 
 
 def generate_page(

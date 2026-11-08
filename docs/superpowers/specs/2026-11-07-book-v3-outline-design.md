@@ -65,7 +65,7 @@ v2 数据在 win_py 读取/保存时自动迁移到 v3，win_app 不需要处理
       "word_en": "Elephant",
       "visual_description": "佩奇和乔治在草地上向大象挥手",
       "image_prompt": "ART STYLE / 画风:\n...",
-      "transcript_cn": "佩奇拉着乔治去看大象，乔治高兴得跳了起来！",
+      "transcript_cn": "哇，好大的大象！乔治你快看呀！",
       "image": "",
       "audio": "",
       "status": { "script": "done", "image": "pending", "audio": "pending" }
@@ -86,6 +86,9 @@ v2 数据在 win_py 读取/保存时自动迁移到 v3，win_app 不需要处理
 | `transcript_cn` | 0–1000 字符，可为空 |
 | `image` / `audio` | 项目内相对路径，或 `""` / `null` 表示未生成 |
 | `status` | `script` / `image` / `audio`，取值 `pending` / `running` / `done` / `failed` |
+
+`character_ids[0]` 是本页的说话角色，`transcript_cn` 只写它说出口的话；多角色页面中其它角色只出现在画面里。
+配音时音色也取 `character_ids[0]`，因此顺序决定谁来说这句台词。
 
 `meta.art_style` 固定包含 `id`（slug）、`name`（1–100）、`prompt`（1–1000）。
 以下 v2 字段已删除：`character_id`、`animal_cn`、`animal_en`、`transcript_en`。
@@ -110,19 +113,27 @@ win_app 新建向导（标题/页数/模板/角色/插画风格）
 ### 3.2 System 提示词
 
 ```text
-你是儿童英语点读书的分页策划助手。根据用户给出的主题、页数、角色列表和插画风格，输出严格合法的 JSON，格式为 {"pages": [...]}；不要输出 markdown 代码块、注释或额外文字。
-每页必须且只能包含以下字段：
-number：页码，从 1 开始；
-character_ids：从给定角色列表中选 1 到 3 个角色 id 组成的数组；
-word_cn / word_en：本页核心单词的中文与英文（动物、交通工具、食物、日常用品等），不是角色名字；
-visual_description：中文画面描述，写清角色在做什么、和核心物体怎样互动；
-image_prompt：英文画面提示词主体，只描述场景、角色动作与互动、核心物体和构图；
-transcript_cn：中文点读台词。
-要求：
-1. 每页核心单词不得重复。
-2. transcript_cn 必须包含本页核心单词，让角色产生互动、情绪或小情节；长度 15 到 40 个汉字；不要英文；不要“这是一辆……”“……很大”这种平铺直叙。
-3. image_prompt 不要写画风、纯白背景、无文字、无其他角色等固定约束，程序会自动注入。
-4. 不要输出 transcript_en、animal_cn、animal_en、character_id 字段。
+你是儿童英语点读书的分页策划助手。根据用户给出的主题、页数、角色列表和插画风格，输出严格合法的 JSON，不要输出 markdown 代码块、注释或额外文字。
+
+输出格式为 {"pages": [...]}。pages 中每一项必须按下面的字段填写（示例中的值是对该字段的要求，输出时替换成实际内容）：
+{
+  "number": "页码，从 1 开始",
+  "character_ids": "从给定角色列表中选 1 到 3 个角色 id 组成的数组；绝大多数页面只选 1 个，数组第一个必须是本页说台词的角色",
+  "word_cn": "本页核心单词的中文（动物、交通工具、食物、日常用品等）",
+  "word_en": "本页核心单词的英文",
+  "visual_description": "中文画面描述，写清角色在做什么、和核心物体怎样互动",
+  "image_prompt": "英文画面提示词主体，只描述场景、角色动作与互动、核心物体和构图",
+  "transcript_cn": "本页说话角色说出口的中文台词，只写说话内容本身"
+}
+
+规则：
+1. 每页核心单词不得重复；word_cn / word_en 不能是角色名字。
+2. 整本书大多数页面（至少三分之二）只选 1 个角色；只有核心物体需要互动或情节需要时，才选 2 到 3 个角色。
+3. 多角色页面只是画面里有多个角色，台词仍然只由 1 个角色说。character_ids[0] 就是说话角色，其余角色只出现在画面里。
+4. transcript_cn 只写说话角色说出口的话：不要写“XX说”“XX喊”“XX拉着YY……”这类叙述、动作或场景，不要加引号、冒号、角色名前缀；可以保留问号和感叹号。
+5. transcript_cn 必须包含本页核心单词，用孩子会说的口语，带情绪、疑问、请求或小情节，不要平铺直叙地介绍画面或物品；长度 15 到 40 个汉字，不要英文。
+6. transcript_cn 必须符合说话角色的身份、性格、年龄和物种，例如孩子用孩子的口吻，动物不会说人类的复杂句子。
+7. image_prompt 不要写画风、纯白背景、无文字、无其他角色等固定约束，程序会自动注入。
 ```
 
 ### 3.3 User 消息
@@ -168,7 +179,7 @@ transcript_cn：中文点读台词。
       "word_en": "Elephant",
       "visual_description": "佩奇和乔治在草地上向大象挥手",
       "image_prompt": "Peppa and George wave at a friendly elephant on a sunny meadow",
-      "transcript_cn": "佩奇拉着乔治去看大象，乔治高兴得跳了起来！"
+      "transcript_cn": "哇，好大的大象！乔治你快看呀！"
     }
   ]
 }
@@ -202,18 +213,19 @@ win_app 单页「换一个」弹窗支持两种方式：
 ```text
 你是儿童英语绘本的分页策划。根据主题、页码、角色列表、插画风格和当前页内容，重写这一页。
 只输出严格合法的 JSON，不要 markdown 代码块、注释或额外文字。
-输出字段：word_cn, word_en, character_ids, visual_description, image_prompt, transcript_cn。
+输出字段：number, character_ids, word_cn, word_en, visual_description, image_prompt, transcript_cn。
 规则：
-- word_cn/word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。
+- word_cn / word_en 是本页核心单词（物体、动物、交通工具等），不能是角色名。
 - replacement.mode=specified 时 word_cn 必须使用用户指定内容，并给出对应英文。
 - replacement.mode=random 时换一个同主题但不同于 current.word_cn 的核心单词。
-- character_ids 从角色列表选 1–3 个。
-- transcript_cn 必须包含核心单词，并让至少一个角色产生互动、情绪或小情节；
-  15–40 个汉字，不要英文，不要“这是一辆……”“……很大”这种平铺直叙。
+- character_ids 从角色列表选 1 到 3 个；绝大多数页面只选 1 个，只有核心物体需要互动或情节需要时才选 2 到 3 个。
+- 多角色页面只是画面里有多个角色，台词仍然只由 1 个角色说；character_ids[0] 是本页说话角色。
+- transcript_cn 只写说话角色说出口的话，不要叙述、动作或场景描写，不要加引号、冒号、角色名前缀；
+  必须包含核心单词，用孩子会说的口语，带情绪、疑问或请求，不要平铺直叙地介绍画面或物品；
+  长度 15 到 40 个汉字，不要英文，并符合说话角色的身份、性格、年龄和物种。
 - visual_description 是中文画面描述。
 - image_prompt 是英文生图主体提示词，只写场景、角色动作/互动、核心物体、构图；
   不要写画风、白底、无文字等固定约束，程序会注入。
-- 不要输出英文台词、animal_cn、animal_en、character_id。
 ```
 
 ### 4.3 User 消息
@@ -238,7 +250,7 @@ win_app 单页「换一个」弹窗支持两种方式：
     "word_en": "Elephant",
     "visual_description": "佩奇在草地上向大象挥手",
     "image_prompt": "Peppa waves at an elephant on a meadow",
-    "transcript_cn": "佩奇向大象挥手，大象用鼻子碰了碰她的帽子。"
+    "transcript_cn": "大象你好！你可以用鼻子碰碰我的帽子吗？"
   },
   "replacement": { "mode": "specified", "word_cn": "消防车" }
 }
@@ -253,7 +265,7 @@ win_app 单页「换一个」弹窗支持两种方式：
 - `random`：LLM 返回的单词为空或与 `current.word_cn` 相同时，用内置词表换一个不同单词。
 - `character_ids` 只保留合法角色，最多 3 个，兜底第一个角色。
 - `visual_description` 缺失时用当前页，再缺用通用描述。
-- `transcript_cn` 缺失时用包含核心单词的通用中文台词。
+- `transcript_cn` 缺失时用包含核心单词的一句纯口语台词，不写叙述或动作描写。
 - `image_prompt` 主体为空时退回 `visual_description`，然后由程序拼接最终提示词。
 - 返回整页字段：`number`、`character_ids`、`word_cn`、`word_en`、`visual_description`、
   `image_prompt`、`transcript_cn`，另带 `charged_points` / `balance`。
@@ -280,7 +292,7 @@ win_app 单页「换一个」弹窗支持两种方式：
     "word_cn": "消防车",
     "word_en": "Fire engine",
     "visual_description": "佩奇戴上红色头盔，爬上消防车，乔治在下面拍手",
-    "transcript_cn": "佩奇爬上消防车，乔治在下面拍手叫好。",
+    "transcript_cn": "乔治你看，我爬上消防车啦！",
     "character_ids": ["peppa", "george"]
   },
   "characters": [

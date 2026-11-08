@@ -120,8 +120,7 @@ class MockChatProvider(ChatProvider):
                         f"{name_en} smiling and playing with the {word_en}"
                     ),
                     "transcript_cn": (
-                        f"哇，{name_cn}发现了{word_cn}，"
-                        f"它兴奋地围着{word_cn}转起了圈！"
+                        f"哇，好大的{word_cn}！我可以摸一摸它吗？"
                     ),
                     "image": "",
                     "audio": "",
