@@ -1406,29 +1406,6 @@ button {
   text-align: right;
 }
 
-.page-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 12px;
-}
-
-.page-card-preview {
-  gap: 6px;
-  padding: 12px 14px;
-  box-shadow: none;
-}
-
-.cover-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.cover-thumb {
-  max-width: 360px;
-}
-
 .modal-overlay {
   position: fixed;
   inset: 0;

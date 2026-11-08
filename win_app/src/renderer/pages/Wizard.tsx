@@ -6,13 +6,11 @@ import {
   characterRefUrl,
   charactersApi,
   generationApi,
-  localAssetUrl,
   primaryRefImage,
   projectsApi,
   settingsApi,
   stylesApi,
   templatesApi,
-  toChineseError,
   toGenerationError
 } from '../api/local'
 import { CharacterDialog } from '../components/CharacterDialog'
@@ -25,12 +23,12 @@ import {
 } from '../lib/characterSelection'
 import {
   THEME_MAX_LENGTH,
-  buildCoverUpdatePayload,
   buildOutlinePayload,
   buildProjectPayload,
   validateTheme
 } from '../lib/createBook'
 import { visibleTemplates } from '../lib/templates'
+import { STEPS, type Step } from '../lib/wizardSteps'
 
 /** 后端不可达时的兜底模板；不展示任何模板文件名或磁盘路径。 */
 const FALLBACK_TEMPLATE: TemplateInfo = {
@@ -49,15 +47,6 @@ const FALLBACK_ART_STYLE: ArtStyle = {
   name: '3D',
   prompt: '3D cartoon character, soft shading, clean render'
 }
-
-type Step = 'template' | 'info' | 'characters' | 'pages'
-
-const STEPS: { key: Step; title: string }[] = [
-  { key: 'template', title: '选择模板' },
-  { key: 'info', title: '基本信息' },
-  { key: 'characters', title: '选择角色' },
-  { key: 'pages', title: '分页卡片' }
-]
 
 export function Wizard() {
   const navigate = useNavigate()
@@ -80,13 +69,9 @@ export function Wizard() {
   const [step, setStep] = useState<Step>('template')
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
-  const [savingCover, setSavingCover] = useState(false)
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
   const [createdBook, setCreatedBook] = useState<Book | null>(null)
-  const [coverTitleCn, setCoverTitleCn] = useState('')
-  const [coverTitleEn, setCoverTitleEn] = useState('')
-  const [coverVisualDescription, setCoverVisualDescription] = useState('')
   const [registered, setRegistered] = useState<boolean | null>(null)
 
   useEffect(() => {
@@ -341,71 +326,14 @@ export function Wizard() {
         })
       )
       setCreatedBook(outlined)
-      setCoverTitleCn(outlined.meta.title_cn || '')
-      setCoverTitleEn(outlined.meta.title_en || '')
-      setCoverVisualDescription(outlined.cover?.visual_description || '')
-      setStep('pages')
+      // 大纲生成后封面由编辑器承载，向导到此结束。
+      navigate(`/books/${outlined.meta.id}`)
     } catch (outlineFailure) {
       setError(toGenerationError(outlineFailure))
     } finally {
       setSubmitting(false)
     }
   }
-
-  /** 第四步：保存封面改动后进入编辑器。 */
-  async function saveAndEdit() {
-    if (!createdBook || savingCover) return
-    setError('')
-    const payload = buildCoverUpdatePayload(
-      {
-        titleCn: createdBook.meta.title_cn || '',
-        titleEn: createdBook.meta.title_en || '',
-        visualDescription: createdBook.cover?.visual_description || ''
-      },
-      {
-        titleCn: coverTitleCn,
-        titleEn: coverTitleEn,
-        visualDescription: coverVisualDescription
-      }
-    )
-    if (!payload) {
-      navigate(`/books/${createdBook.meta.id}`)
-      return
-    }
-
-    setSavingCover(true)
-    try {
-      const updated = await projectsApi.updateCover(createdBook.meta.id, payload)
-      setCreatedBook(updated)
-      navigate(`/books/${updated.meta.id}`)
-    } catch (saveFailure) {
-      setError(toChineseError(saveFailure))
-    } finally {
-      setSavingCover(false)
-    }
-  }
-
-  const selectedNames = characters
-    .filter((character) => selectedCharacters.includes(character.id))
-    .map((character) => character.name_cn)
-    .filter(Boolean)
-
-  function characterName(characterId: string): string {
-    return (
-      createdBook?.characters.find((character) => character.id === characterId)?.name_cn ||
-      characterId
-    )
-  }
-
-  const coverCharacterNames = (createdBook?.cover?.character_ids ?? [])
-    .map(characterName)
-    .filter(Boolean)
-    .join('、')
-
-  const coverImage =
-    createdBook?.cover?.image && typeof window !== 'undefined' && window.api
-      ? localAssetUrl(createdBook.meta.id, createdBook.cover.image)
-      : ''
 
   function renderCharacterPicker(locked = false) {
     const selectedItems = selectedCharacters
@@ -531,7 +459,7 @@ export function Wizard() {
     <div className="page">
       <PageHeader
         title="新建绘本"
-        description="按步骤确定模板、故事主题与角色；生成大纲后会自动得到标题、封面与分页内容。"
+        description="按步骤确定模板、故事主题与角色；生成大纲后直接进入编辑器，封面与分页都在编辑器里调整。"
         actions={
           <Link to="/books" className="button">
             返回列表
@@ -677,103 +605,8 @@ export function Wizard() {
             </section>
           ) : null}
 
-          {step === 'pages' && createdBook ? (
-            <>
-              <section className="panel">
-                <h2>封面</h2>
-                <p className="muted">
-                  标题与画面描述由 AI 生成，可直接修改；保存后会同步到封面。
-                </p>
-                <div className="form-grid">
-                  <label className="field">
-                    <span>中文标题</span>
-                    <input
-                      value={coverTitleCn}
-                      maxLength={200}
-                      placeholder="例如：佩奇去动物园"
-                      onChange={(event) => setCoverTitleCn(event.target.value)}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>英文标题</span>
-                    <input
-                      value={coverTitleEn}
-                      maxLength={200}
-                      placeholder="例如：Peppa Goes to the Zoo"
-                      onChange={(event) => setCoverTitleEn(event.target.value)}
-                    />
-                  </label>
-                </div>
-                <label className="field">
-                  <span>画面描述</span>
-                  <textarea
-                    value={coverVisualDescription}
-                    maxLength={2000}
-                    rows={3}
-                    placeholder="例如：佩奇和乔治站在动物园门口"
-                    onChange={(event) => setCoverVisualDescription(event.target.value)}
-                  />
-                </label>
-                <div className="cover-meta">
-                  <p className="muted small">
-                    封面角色：{coverCharacterNames || '未指定'}
-                  </p>
-                  <div className="page-thumb cover-thumb">
-                    {coverImage ? (
-                      <img src={coverImage} alt="绘本封面" />
-                    ) : (
-                      <div className="thumb-placeholder">
-                        <span aria-hidden="true">🖼</span>
-                        <small>封面图将在编辑器中生成</small>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </section>
-
-              <section className="panel">
-                <h2>分页卡片</h2>
-                <p className="muted">
-                  {createdBook.pages.length > 0
-                    ? `共 ${createdBook.pages.length} 页，进入编辑器后可逐页微调单词、台词与插图。`
-                    : `共 ${pageCount} 页，进入编辑器后可逐页填写单词、台词与插图。`}
-                </p>
-                <div className="page-card-grid">
-                  {createdBook.pages.length > 0
-                    ? createdBook.pages.map((page) => {
-                        const names = page.character_ids.map(characterName).filter(Boolean)
-                        return (
-                          <article className="page-card page-card-preview" key={page.number}>
-                            <div className="page-card-header">
-                              <span className="page-number">第 {page.number} 页</span>
-                            </div>
-                            <strong>{page.word_cn || '未填写单词'}</strong>
-                            {page.word_en ? <small className="muted">{page.word_en}</small> : null}
-                            <p className="muted small">
-                              {names.length > 0 ? `角色：${names.join('、')}` : '未指定角色'}
-                            </p>
-                          </article>
-                        )
-                      })
-                    : Array.from({ length: pageCount }, (_, index) => (
-                        <article className="page-card page-card-preview" key={index}>
-                          <div className="page-card-header">
-                            <span className="page-number">第 {index + 1} 页</span>
-                          </div>
-                          <p className="muted small">
-                            {selectedNames.length > 0
-                              ? `角色：${selectedNames.join('、')}`
-                              : '未指定角色'}
-                          </p>
-                        </article>
-                      ))}
-                </div>
-              </section>
-            </>
-          ) : null}
-
           <div className="form-actions">
-            {step === 'pages' ? null : stepIndex > 0 ? (
+            {stepIndex > 0 ? (
               <button type="button" className="button" onClick={goBack}>
                 上一步
               </button>
@@ -782,16 +615,7 @@ export function Wizard() {
                 取消
               </Link>
             )}
-            {step === 'pages' ? (
-              <button
-                type="button"
-                className="button button-primary"
-                disabled={savingCover}
-                onClick={() => void saveAndEdit()}
-              >
-                {savingCover ? '保存中…' : '保存并进入编辑器'}
-              </button>
-            ) : step === 'characters' ? (
+            {step === 'characters' ? (
               <button
                 type="button"
                 className="button button-primary"
