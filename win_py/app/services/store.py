@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import secrets
@@ -27,6 +28,11 @@ from ..errors import (
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 WINDOWS_BAD_CHARS = set('<>:"|?*')
 MAX_PATH_LENGTH = 260
+
+#: 删除时先把目录改名为带此后缀的回收站目录，再尽力清理。
+TRASH_SUFFIX = ".__deleted__"
+
+logger = logging.getLogger("diandushu.store")
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -243,6 +249,8 @@ class LibraryStore:
         for directory in sorted(self.books_root.iterdir()):
             if not directory.is_dir():
                 continue
+            if TRASH_SUFFIX in directory.name:
+                continue
             book_file = directory / "book.json"
             if not book_file.is_file():
                 continue
@@ -357,11 +365,35 @@ class LibraryStore:
 
         return self.save_book(project_id, book)
 
+    def cleanup_trash(self) -> None:
+        """尽力清理上次删除失败遗留的回收站目录。"""
+        if not self.books_root.is_dir():
+            return
+        for entry in self.books_root.iterdir():
+            if entry.is_dir() and TRASH_SUFFIX in entry.name:
+                shutil.rmtree(entry, ignore_errors=True)
+
     def delete_project(self, project_id: str) -> None:
         directory = self.project_dir(project_id)
         if not directory.is_dir():
             raise NotFoundError(f"项目不存在：{project_id}")
-        shutil.rmtree(directory)
+        self.cleanup_trash()
+        # 先原子改名：成功即视为删除成功，避免删到一半留下空壳目录。
+        trash = directory.with_name(
+            f"{directory.name}{TRASH_SUFFIX}{secrets.token_hex(4)}"
+        )
+        try:
+            directory.rename(trash)
+        except PermissionError as exc:
+            raise ConflictError(
+                "项目文件正在被其他程序占用（例如图片或文档已打开），请关闭后重试"
+            ) from exc
+        except OSError as exc:
+            raise ConflictError(f"无法删除项目：{exc}") from exc
+        try:
+            shutil.rmtree(trash, ignore_errors=True)
+        except OSError as exc:  # ignore_errors 通常不会抛，兜底
+            logger.warning("回收站清理失败：%s（%s）", trash.name, exc)
 
     def update_page(self, project_id: str, number: int, patch: dict[str, Any]) -> dict[str, Any]:
         book = self.get_project(project_id)

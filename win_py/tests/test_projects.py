@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import pathlib
+import shutil
 
 from fastapi.testclient import TestClient
 
 from app.models import DEFAULT_ART_STYLE, validate_book
+from app.services import store as store_module
 
 
 class FakeCloud:
@@ -113,6 +116,77 @@ def test_project_update_and_delete(client) -> None:
 
     assert client.delete(f"/projects/{project_id}").status_code == 200
     assert client.get(f"/projects/{project_id}").status_code == 404
+
+
+def test_delete_project_locked_keeps_files_and_returns_409(
+    client, local_app, monkeypatch
+) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    project_dir = local_app.state.data_dir / "books" / project_id
+
+    original_rename = pathlib.Path.rename
+
+    def fake_rename(self, target):
+        if store_module.TRASH_SUFFIX in pathlib.Path(target).name:
+            raise PermissionError(32, "in use")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "rename", fake_rename)
+
+    response = client.delete(f"/projects/{project_id}")
+    assert response.status_code == 409, response.text
+    assert "占用" in response.json()["detail"]
+
+    # 改名失败时什么都不删：项目和 book.json 都还在。
+    assert client.get(f"/projects/{project_id}").status_code == 200
+    assert (project_dir / "book.json").is_file()
+
+
+def test_delete_project_cleanup_failure_still_succeeds(
+    client, local_app, monkeypatch
+) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    project_dir = local_app.state.data_dir / "books" / project_id
+
+    original_rmtree = shutil.rmtree
+    rmtree_calls: list[pathlib.Path] = []
+
+    def fake_rmtree(path, *args, **kwargs):
+        target = pathlib.Path(path)
+        if store_module.TRASH_SUFFIX in target.name:
+            rmtree_calls.append(target)
+            raise PermissionError(32, "in use")
+        return original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.shutil, "rmtree", fake_rmtree)
+
+    response = client.delete(f"/projects/{project_id}")
+    assert response.status_code == 200, response.text
+    assert rmtree_calls, "应尝试清理回收站目录"
+
+    assert client.get(f"/projects/{project_id}").status_code == 404
+    listing = client.get("/projects").json()
+    assert project_id not in [item["id"] for item in listing]
+    # 回收站目录可能残留，这是允许的。
+    assert not project_dir.is_dir()
+
+
+def test_list_projects_ignores_trash_dirs(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    books_root = local_app.state.data_dir / "books"
+    project_dir = books_root / project_id
+    trash_dir = books_root / f"{project_id}{store_module.TRASH_SUFFIX}test"
+    project_dir.rename(trash_dir)
+    assert (trash_dir / "book.json").is_file()
+
+    listing = client.get("/projects").json()
+    assert project_id not in [item["id"] for item in listing]
+
+    client.app.state.projects.cleanup_trash()
+    assert not trash_dir.exists()
 
 
 def test_update_page_v3_fields_resets_assets(client) -> None:

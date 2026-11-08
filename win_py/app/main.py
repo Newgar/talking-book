@@ -135,6 +135,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         data_path.mkdir(parents=True, exist_ok=True)
+        # 上次删除时可能有文件被占用，留下回收站目录；启动时尽力清掉。
+        try:
+            await asyncio.to_thread(app.state.projects.cleanup_trash)
+        except Exception:  # noqa: BLE001 - 清理失败不影响启动
+            logger.warning("清理回收站失败", exc_info=True)
         if not getattr(app.state, "local_token", None):
             app.state.local_token = load_or_create_token(data_path / "local_token")
         # 首次启动自动开户；后续启动复用 session token。失败只记日志，
