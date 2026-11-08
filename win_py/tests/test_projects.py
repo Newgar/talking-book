@@ -4,8 +4,10 @@ import json
 import pathlib
 import shutil
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.errors import CloudError, ValidationError
 from app.models import DEFAULT_ART_STYLE, validate_book
 from app.services import store as store_module
 
@@ -13,13 +15,16 @@ from app.services import store as store_module
 class FakeCloud:
     """只实现 page()，用于 capture 请求 payload。"""
 
-    def __init__(self, result: dict) -> None:
+    def __init__(self, result: dict, error: Exception | None = None) -> None:
         self.result = result
+        self.error = error
         self.payloads: list[dict] = []
         self.closed = False
 
     def page(self, payload: dict) -> dict:
         self.payloads.append(payload)
+        if self.error is not None:
+            raise self.error
         return self.result
 
     def close(self) -> None:
@@ -809,3 +814,229 @@ def test_local_token_required(local_app) -> None:
         assert response.status_code == 401
 
         assert raw.get("/health").status_code == 200
+
+
+def _prepare_visual_page(client, project_id: str) -> None:
+    """第 2 页写入完整的旧画面/配音/台词，供重画测试断言保留效果。"""
+    response = client.put(
+        f"/projects/{project_id}/pages/2",
+        json={
+            "character_ids": ["peppa"],
+            "word_cn": "雨伞",
+            "word_en": "Umbrella",
+            "visual_description": "佩奇在门口看雨",
+            "image_prompt": "Peppa watching the rain",
+            "transcript_cn": "下雨啦，我们带伞吧",
+            "image": "pages/002.png",
+            "audio": "audio/002.mp3",
+            "status": {"script": "done", "image": "done", "audio": "done"},
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_page_visual_regenerates_description_and_keeps_audio(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    _prepare_visual_page(client, project_id)
+
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            {
+                "mode": "visual",
+                "visual_description": "佩奇撑着黄伞在雨里散步",
+                "image_prompt": "Peppa walking in the rain with a yellow umbrella",
+                "charged_points": 2,
+                "balance": 66,
+            }
+        ),
+    )
+
+    response = client.post(f"/projects/{project_id}/pages/2/visual", json={})
+    assert response.status_code == 200, response.text
+    assert fake.closed is True
+    assert len(fake.payloads) == 1
+    payload = fake.payloads[0]
+    assert payload["mode"] == "visual"
+    assert payload["theme"] == "佩奇去动物园"
+    assert payload["page_number"] == 2
+    assert payload["page_count"] == 3
+    assert payload["style"] == DEFAULT_ART_STYLE
+    assert payload["characters"][0]["id"] == "peppa"
+    assert payload["current"]["number"] == 2
+    # 新画面描述模式必须把旧描述交给云端参考。
+    assert payload["current"]["visual_description"] == "佩奇在门口看雨"
+    assert set(payload["current"]) == {
+        "number",
+        "character_ids",
+        "word_cn",
+        "word_en",
+        "visual_description",
+        "image_prompt",
+        "transcript_cn",
+    }
+
+    page = response.json()
+    assert page["number"] == 2
+    assert page["visual_description"] == "佩奇撑着黄伞在雨里散步"
+    assert page["image_prompt"] == "Peppa walking in the rain with a yellow umbrella"
+    # 只重置图片：旧图清空、图片状态回到 pending。
+    assert page["image"] == ""
+    assert page["status"]["image"] == "pending"
+    # 配音和台词必须原样保留。
+    assert page["audio"] == "audio/002.mp3"
+    assert page["status"]["audio"] == "done"
+    assert page["status"]["script"] == "done"
+    assert page["transcript_cn"] == "下雨啦，我们带伞吧"
+    assert page["word_cn"] == "雨伞"
+    assert page["word_en"] == "Umbrella"
+    assert page["character_ids"] == ["peppa"]
+    assert page["balance"] == 66
+
+    saved = client.get(f"/projects/{project_id}").json()
+    assert saved["pages"][1]["image"] == ""
+    assert saved["pages"][1]["audio"] == "audio/002.mp3"
+    assert saved["pages"][1]["status"]["audio"] == "done"
+    validate_book(saved)
+
+
+def test_page_visual_custom_description_uses_prompt_mode(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    _prepare_visual_page(client, project_id)
+
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            {
+                "mode": "prompt",
+                "image_prompt": "Peppa flying a kite on the green grass",
+                "balance": 55,
+            }
+        ),
+    )
+
+    custom = "  佩奇在草地上放风筝  "
+    response = client.post(
+        f"/projects/{project_id}/pages/2/visual",
+        json={"visual_description": custom},
+    )
+    assert response.status_code == 200, response.text
+    assert fake.closed is True
+    payload = fake.payloads[0]
+    assert payload["mode"] == "prompt"
+    assert payload["theme"] == "佩奇去动物园"
+    assert payload["page_count"] == 3
+    assert payload["style"] == DEFAULT_ART_STYLE
+    # 自定义描述去掉首尾空白后传给云端。
+    assert payload["current"]["visual_description"] == "佩奇在草地上放风筝"
+
+    page = response.json()
+    assert page["visual_description"] == "佩奇在草地上放风筝"
+    assert page["image_prompt"] == "Peppa flying a kite on the green grass"
+    assert page["image"] == ""
+    assert page["status"]["image"] == "pending"
+    assert page["audio"] == "audio/002.mp3"
+    assert page["status"]["audio"] == "done"
+    assert page["balance"] == 55
+
+    saved = client.get(f"/projects/{project_id}").json()
+    assert saved["pages"][1]["visual_description"] == "佩奇在草地上放风筝"
+    assert saved["pages"][1]["audio"] == "audio/002.mp3"
+
+
+def test_page_visual_blank_description_falls_back_to_visual_mode(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    _prepare_visual_page(client, project_id)
+
+    fake = use_fake(
+        local_app,
+        FakeCloud(
+            {
+                "visual_description": "佩奇在门口看雨",
+                "image_prompt": "Peppa watching the rain from the door",
+            }
+        ),
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/pages/2/visual",
+        json={"visual_description": "   "},
+    )
+    assert response.status_code == 200, response.text
+    assert fake.payloads[0]["mode"] == "visual"
+    assert fake.payloads[0]["current"]["visual_description"] == "佩奇在门口看雨"
+
+
+def test_page_visual_missing_cloud_fields_returns_chinese(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    _prepare_visual_page(client, project_id)
+
+    # 新画面描述模式缺少 visual_description。
+    use_fake(local_app, FakeCloud({"image_prompt": "Peppa watching the rain"}))
+    response = client.post(f"/projects/{project_id}/pages/2/visual", json={})
+    assert response.status_code == 400, response.text
+    assert "画面描述" in response.json()["detail"]
+
+    # 缺少生图提示词。
+    use_fake(local_app, FakeCloud({"visual_description": "新的画面"}))
+    response = client.post(f"/projects/{project_id}/pages/2/visual", json={})
+    assert response.status_code == 400, response.text
+    assert "生图提示词" in response.json()["detail"]
+
+    # 失败时不能改动页面。
+    saved = client.get(f"/projects/{project_id}").json()
+    assert saved["pages"][1]["visual_description"] == "佩奇在门口看雨"
+    assert saved["pages"][1]["image"] == "pages/002.png"
+
+
+def test_page_visual_cloud_error_returns_chinese(client, local_app) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+    _prepare_visual_page(client, project_id)
+
+    fake = use_fake(
+        local_app,
+        FakeCloud({}, error=CloudError("积分不足，请充值后再试", 402)),
+    )
+
+    response = client.post(f"/projects/{project_id}/pages/2/visual", json={})
+    assert response.status_code == 402, response.text
+    assert "积分不足" in response.json()["detail"]
+    assert fake.closed is True
+
+    saved = client.get(f"/projects/{project_id}").json()
+    assert saved["pages"][1]["image"] == "pages/002.png"
+    assert saved["pages"][1]["audio"] == "audio/002.mp3"
+
+
+def test_page_visual_missing_page_returns_404(client) -> None:
+    book = make_project(client, 3)
+    project_id = book["meta"]["id"]
+
+    response = client.post(f"/projects/{project_id}/pages/9/visual", json={})
+    assert response.status_code == 404, response.text
+    assert "第 9 页不存在" in response.json()["detail"]
+
+
+def test_update_page_visual_validates_length(local_app) -> None:
+    store = local_app.state.projects
+    book = store.create_project(
+        title_cn="测试书",
+        title_en="Test Book",
+        theme="测试主题",
+        page_count=3,
+    )
+    project_id = book["meta"]["id"]
+
+    with pytest.raises(ValidationError):
+        store.update_page_visual(project_id, 1, "画面", "x" * 4001)
+
+    with pytest.raises(ValidationError):
+        store.update_page_visual(project_id, 1, "x" * 2001, "prompt")
+
+    with pytest.raises(ValidationError):
+        store.update_page_visual(project_id, 1, "   ", "prompt")

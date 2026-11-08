@@ -54,6 +54,23 @@ PROMPT_SYSTEM_PROMPT = (
 )
 
 
+VISUAL_SYSTEM_PROMPT = (
+    "你是儿童绘本画面描述助手。根据主题、当前页内容和角色资料，写一段新的中文画面描述，"
+    "并给出对应的英文生图提示词主体。\n"
+    '只输出 JSON：{"visual_description":"...","image_prompt":"..."}\n'
+    "visual_description：中文，60 到 150 字，必须与核心单词、台词和角色一致，"
+    "但场景、动作或构图要与 current.visual_description 明显不同；不要写画风、白底、无文字等约束。\n"
+    "image_prompt：英文画面提示词主体，只写场景、角色动作/互动、核心物体和构图；"
+    "不要写画风、白底、无文字等固定约束，程序会注入。\n"
+    "用户消息（role=user）是一个 JSON 对象，字段如下：\n"
+    "- theme：整本绘本的主题；\n"
+    "- page_number：当前页码；page_count：整本页数；\n"
+    "- characters：可用角色数组，每项包含 id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style；\n"
+    "- current：当前页内容 {number, character_ids, word_cn, word_en, visual_description, image_prompt, transcript_cn}；\n"
+    "- style：插画风格 {id, name, prompt}，只用来把握画面基调，不要写进 image_prompt。"
+)
+
+
 def _text(value) -> str:
     if value is None:
         return ""
@@ -274,3 +291,55 @@ def generate_image_prompt(
     if not body:
         raise ProviderError("生图提示词服务没有返回 image_prompt")
     return compose_image_prompt(body, style, clean_characters)
+
+
+def generate_visual_description(
+    theme: str,
+    page_number: int,
+    page_count: int,
+    characters,
+    style: dict | None,
+    current: dict | None,
+    chat: ChatProvider,
+) -> dict:
+    """重写中文画面描述与生图主体，再由程序注入画风、角色与固定约束。"""
+    clean_characters = normalize_characters(characters)
+    current_page = current if isinstance(current, dict) else {}
+
+    request = {
+        "theme": _text(theme),
+        "page_number": int(page_number),
+        "page_count": int(page_count),
+        "characters": clean_characters,
+        "current": current_page,
+        "style": _style_payload(style),
+    }
+    raw = chat.complete(
+        [
+            {"role": "system", "content": VISUAL_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
+        ]
+    )
+    payload = _parse_json(raw, "画面描述服务")
+
+    visual_description = _text(payload.get("visual_description"))[:2000]
+    if not visual_description:
+        raise ProviderError("画面描述服务没有返回画面描述")
+
+    image_prompt_body = (
+        _text(payload.get("image_prompt"))[:4000] or visual_description
+    )
+    selected_ids = _pick_character_ids(current_page, clean_characters)
+    selected_characters = [
+        character
+        for character in clean_characters
+        if character["id"] in selected_ids
+    ]
+
+    return {
+        "number": int(page_number),
+        "visual_description": visual_description,
+        "image_prompt": compose_image_prompt(
+            image_prompt_body, style, selected_characters
+        ),
+    }

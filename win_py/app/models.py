@@ -198,6 +198,12 @@ class PageRegenerateIn(ApiModel):
     word_cn: str | None = Field(default=None, max_length=100)
 
 
+class PageVisualIn(ApiModel):
+    """重画插图前准备画面：留空表示由云端生成新描述，填写则作为自定义描述。"""
+
+    visual_description: str | None = Field(default=None, max_length=2000)
+
+
 class ExportRequest(ApiModel):
     template_id: str | None = Field(default=None, pattern=SLUG_PATTERN, max_length=64)
 

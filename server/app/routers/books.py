@@ -11,7 +11,11 @@ from ..config import settings
 from ..db import get_db, get_price
 from ..models import Task, TaskStatus, TaskType, User
 from ..orchestrator.outline import generate_outline
-from ..orchestrator.page import generate_image_prompt, generate_page
+from ..orchestrator.page import (
+    generate_image_prompt,
+    generate_page,
+    generate_visual_description,
+)
 from ..orchestrator.prompt import compose_image_prompt
 from ..providers import ProviderError, build_chat_provider, newapi_admin
 from ..providers.newapi import start_usage_collection
@@ -36,7 +40,7 @@ class PromptIn(BaseModel):
 
 
 class PageIn(BaseModel):
-    mode: str = Field(default="content", pattern="^(content|prompt)$")
+    mode: str = Field(default="content", pattern="^(content|prompt|visual)$")
     theme: str = Field(default="", max_length=200)
     page_number: int = Field(default=1, ge=1, le=30)
     page_count: int = Field(default=1, ge=1, le=30)
@@ -176,6 +180,21 @@ def page(
                     style=body.style,
                     chat=chat,
                 ),
+            }
+        elif body.mode == "visual":
+            visual = generate_visual_description(
+                theme=body.theme,
+                page_number=body.page_number,
+                page_count=body.page_count,
+                characters=body.characters,
+                style=body.style,
+                current=body.current,
+                chat=chat,
+            )
+            result = {
+                "mode": "visual",
+                "visual_description": visual["visual_description"],
+                "image_prompt": visual["image_prompt"],
             }
         else:
             result = {

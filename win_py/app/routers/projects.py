@@ -325,6 +325,76 @@ def rebuild_page_prompt(
     return store.update_page(project_id, number, {"image_prompt": image_prompt})
 
 
+@router.post("/{project_id}/pages/{number}/visual")
+def rebuild_page_visual(
+    project_id: str,
+    number: int,
+    payload: models.PageVisualIn,
+    request: Request,
+) -> dict[str, Any]:
+    """重画插图前准备画面。
+
+    * 不传自定义描述：走云端 `mode=visual`，生成新的画面描述与提示词；
+    * 传了自定义描述：走云端 `mode=prompt`，按用户描述重写提示词。
+
+    两种方式都只重置图片，保留配音和台词。
+    """
+    store = _store(request)
+    book = store.get_project(project_id)
+    page = _page_or_404(book, number)
+    meta = book.get("meta") or {}
+
+    custom = (payload.visual_description or "").strip()
+    current = _current_page(page)
+    if custom:
+        current["visual_description"] = custom
+        mode = "prompt"
+    else:
+        mode = "visual"
+
+    cloud_payload = {
+        "mode": mode,
+        "theme": meta.get("theme") or meta.get("title_cn") or meta.get("title_en") or "",
+        "page_number": page.get("number"),
+        "page_count": meta.get("page_count"),
+        "characters": _page_characters(request, book, page),
+        "style": meta.get("art_style"),
+        "current": current,
+    }
+
+    client = _cloud_client(request)
+    try:
+        result = client.page(cloud_payload)
+    finally:
+        _close(client)
+
+    if not isinstance(result, dict):
+        raise ValidationError("云端没有返回有效的页面画面")
+
+    image_prompt = result.get("image_prompt")
+    if not isinstance(image_prompt, str) or not image_prompt.strip():
+        raise ValidationError("云端没有返回有效的生图提示词")
+
+    if custom:
+        visual_description = custom
+    else:
+        remote_visual = result.get("visual_description")
+        if not isinstance(remote_visual, str) or not remote_visual.strip():
+            raise ValidationError("云端没有返回有效的画面描述")
+        visual_description = remote_visual.strip()
+
+    saved = store.update_page_visual(
+        project_id,
+        number,
+        visual_description=visual_description,
+        image_prompt=image_prompt,
+    )
+    response = dict(saved)
+    if result.get("balance") is not None:
+        response["balance"] = result["balance"]
+    return response
+
+
 @router.post("/{project_id}/import")
 def import_v1(
     project_id: str,

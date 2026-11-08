@@ -470,6 +470,41 @@ class LibraryStore:
         book = self.save_book(project_id, book)
         return book["pages"][number - 1]
 
+    def update_page_visual(
+        self,
+        project_id: str,
+        number: int,
+        visual_description: str,
+        image_prompt: str,
+    ) -> dict[str, Any]:
+        """重画插图前更新画面描述与提示词。
+
+        只清空旧图并重置图片状态，配音、台词和单词等其它内容保持不变。
+        """
+        book = self.get_project(project_id)
+        if not 1 <= number <= len(book["pages"]):
+            raise NotFoundError(f"第 {number} 页不存在")
+
+        visual = str(visual_description or "").strip()
+        prompt = str(image_prompt or "").strip()
+        if not visual:
+            raise ValidationError("画面描述不能为空")
+        if len(visual) > 2000:
+            raise ValidationError("画面描述不能超过 2000 个字符")
+        if len(prompt) > 4000:
+            raise ValidationError("生图提示词不能超过 4000 个字符")
+
+        page = book["pages"][number - 1]
+        page["visual_description"] = visual
+        page["image_prompt"] = prompt
+        page["image"] = ""
+        status = dict(page.get("status") or {})
+        status["image"] = "pending"
+        page["status"] = status
+
+        book = self.save_book(project_id, book)
+        return book["pages"][number - 1]
+
     def update_cover(
         self,
         project_id: str,

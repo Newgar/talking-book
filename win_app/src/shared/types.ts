@@ -352,6 +352,11 @@ export interface PageRegeneratePayload {
   word_cn?: string
 }
 
+/** `POST /projects/{id}/pages/{n}/visual`：重画插图的画面准备。 */
+export interface PageVisualPayload {
+  visual_description?: string
+}
+
 /** 生成任务状态，与 win_py `GET /jobs/{id}` 保持一致。 */
 export type JobStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
 

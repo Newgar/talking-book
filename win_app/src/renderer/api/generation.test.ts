@@ -200,6 +200,44 @@ describe('projects page regenerate api', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ mode: 'random' })
   })
 
+  it('重新生成画面（AI 重写）使用 POST /projects/{id}/pages/{n}/visual 并提交空对象', async () => {
+    setBridge()
+    const updated = {
+      number: 2,
+      visual_description: '佩奇在雨后的水坑里跳来跳去',
+      image_prompt: 'peppa jumping in puddles',
+      audio: 'audio/2.mp3',
+      status: { script: 'done', image: 'pending', audio: 'done' }
+    }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(updated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await projectsApi.regenerateVisual('book-1', 2)
+
+    expect(result).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/pages/2/visual')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({})
+  })
+
+  it('自定义画面描述时提交 visual_description', async () => {
+    setBridge()
+    const updated = { number: 2, visual_description: '佩奇打伞', image_prompt: 'peppa with umbrella' }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(updated))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await projectsApi.regenerateVisual('book-1', 2, {
+      visual_description: '佩奇打伞'
+    })
+
+    expect(result).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/pages/2/visual')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ visual_description: '佩奇打伞' })
+  })
+
   it('重新生成提示词使用 POST /projects/{id}/pages/{n}/prompt', async () => {
     setBridge()
     const updated = { number: 4, image_prompt: 'new prompt' }

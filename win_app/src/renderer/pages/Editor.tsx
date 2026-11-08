@@ -7,6 +7,7 @@ import {
   localAssetUrl,
   projectsApi,
   settingsApi,
+  templatesApi,
   toChineseError,
   toGenerationError
 } from '../api/local'
@@ -29,9 +30,34 @@ import {
   type CoverDraft
 } from '../lib/coverDraft'
 import { duplicateWordMessage, findDuplicateWords } from '../lib/replaceWord'
+import {
+  editorDescription,
+  headerTitleFromBook,
+  templateDisplayName,
+  templateNameMap
+} from '../lib/editorHeader'
 
 type BatchKind = 'images' | 'audio'
 type ReplaceMode = 'specified' | 'random'
+type VisualMode = 'original' | 'new' | 'custom'
+
+const VISUAL_MODE_OPTIONS: Array<{ value: VisualMode; label: string; hint: string }> = [
+  {
+    value: 'original',
+    label: '原画面描述',
+    hint: '沿用当前画面描述和提示词，直接重新生图。'
+  },
+  {
+    value: 'new',
+    label: '新画面描述',
+    hint: '让 AI 重写画面描述和生图提示词，再重新生图。'
+  },
+  {
+    value: 'custom',
+    label: '自定义画面描述',
+    hint: '自己填写画面描述，AI 据此重写提示词，再重新生图。'
+  }
+]
 
 interface BatchJobState {
   kind: BatchKind
@@ -66,7 +92,13 @@ function PageCard({
   const [imageBroken, setImageBroken] = useState(false)
   const [jobProgress, setJobProgress] = useState<number | null>(null)
   const [jobMessage, setJobMessage] = useState('')
-  const [promptLoading, setPromptLoading] = useState(false)
+  const [audioProgress, setAudioProgress] = useState<number | null>(null)
+  const [audioMessage, setAudioMessage] = useState('')
+  const [visualOpen, setVisualOpen] = useState(false)
+  const [visualMode, setVisualMode] = useState<VisualMode>('original')
+  const [visualDescription, setVisualDescription] = useState('')
+  const [visualError, setVisualError] = useState('')
+  const [visualLoading, setVisualLoading] = useState(false)
   const [replaceOpen, setReplaceOpen] = useState(false)
   const [replaceMode, setReplaceMode] = useState<ReplaceMode>('specified')
   const [replaceWord, setReplaceWord] = useState('')
@@ -76,6 +108,7 @@ function PageCard({
   const [duplicatePages, setDuplicatePages] = useState<number[]>([])
   const [duplicateWord, setDuplicateWord] = useState('')
   const jobAbort = useRef<AbortController | null>(null)
+  const audioAbort = useRef<AbortController | null>(null)
 
   useEffect(() => {
     setDraft(toPageDraft(page))
@@ -88,6 +121,7 @@ function PageCard({
   useEffect(() => {
     return () => {
       jobAbort.current?.abort()
+      audioAbort.current?.abort()
     }
   }, [])
 
@@ -133,50 +167,85 @@ function PageCard({
     }
   }
 
-  async function regeneratePrompt() {
-    if (promptLoading) return
-    if (registered === false) {
-      setSaved(false)
-      setNotice('')
-      setError(ACCOUNT_UNBOUND_MESSAGE)
-      return
-    }
-    if (draft.characterIds.length < 1) {
-      setSaved(false)
-      setNotice('')
-      setError('每页至少需要选择 1 个角色')
-      return
-    }
-    if (draft.characterIds.length > MAX_PAGE_CHARACTERS) {
-      setSaved(false)
-      setNotice('')
-      setError(`每页最多选择 ${MAX_PAGE_CHARACTERS} 个角色`)
-      return
-    }
-    setPromptLoading(true)
+  function openVisual() {
+    if (jobProgress !== null || audioProgress !== null || batchBusy) return
     setSaved(false)
     setNotice('')
     setError('')
-    try {
-      const savedPage = await projectsApi.updatePage(
-        projectId,
-        page.number,
-        pageDraftToPayload(draft)
-      )
-      onSaved(savedPage)
-    } catch (saveError) {
-      setError(toChineseError(saveError))
-      setPromptLoading(false)
+    if (registered === false) {
+      setError(ACCOUNT_UNBOUND_MESSAGE)
       return
     }
+    setVisualMode('original')
+    setVisualDescription('')
+    setVisualError('')
+    setVisualOpen(true)
+  }
+
+  async function confirmVisual() {
+    if (visualLoading) return
+    const description = visualDescription.trim()
+    if (visualMode === 'custom' && !description) {
+      setVisualError('请填写画面描述，例如：佩奇和乔治在雨后的水坑里跳来跳去')
+      return
+    }
+    const controller = new AbortController()
+    jobAbort.current = controller
+    setVisualError('')
+    setSaved(false)
+    setNotice('')
+    setError('')
+    setVisualLoading(true)
+    let submitted = false
     try {
-      const updated = await projectsApi.regeneratePrompt(projectId, page.number)
-      onSaved(updated)
-      setNotice('生图提示词已更新')
-    } catch (promptError) {
-      setError(toGenerationError(promptError))
+      if (visualMode !== 'original') {
+        const updated =
+          visualMode === 'custom'
+            ? await projectsApi.regenerateVisual(projectId, page.number, {
+                visual_description: description
+              })
+            : await projectsApi.regenerateVisual(projectId, page.number)
+        onSaved(updated)
+      }
+      // 文本请求成功后才进入生图；提交成功即关闭弹窗，沿用页面卡片的进度块。
+      setJobProgress(0)
+      setJobMessage('正在提交生图任务…')
+      const accepted = await generationApi.images(projectId, [page.number])
+      submitted = true
+      setVisualLoading(false)
+      setVisualOpen(false)
+      const finished = await pollJob(generationApi.job, accepted.job_id, {
+        interval: 3000,
+        timeout: 5 * 60 * 1000,
+        signal: controller.signal,
+        onUpdate: (job) => {
+          setJobProgress(jobProgressPercent(job))
+          if (job.message) setJobMessage(job.message)
+        }
+      })
+      setJobProgress(null)
+      setJobMessage('')
+      const failed = jobPageCount(finished.pages_failed)
+      setNotice(
+        failed > 0
+          ? `第 ${page.number} 页生成完成，但有 ${failed} 页失败，请重试`
+          : `第 ${page.number} 页插图已更新`
+      )
+      await onRefresh()
+    } catch (jobError) {
+      if (controller.signal.aborted) return
+      setVisualLoading(false)
+      setJobProgress(null)
+      setJobMessage('')
+      if (submitted) {
+        setError(toGenerationError(jobError))
+      } else {
+        setVisualError(toGenerationError(jobError))
+      }
     } finally {
-      setPromptLoading(false)
+      if (jobAbort.current === controller) {
+        jobAbort.current = null
+      }
     }
   }
 
@@ -231,8 +300,8 @@ function PageCard({
     }
   }
 
-  async function regenerate() {
-    if (jobProgress !== null) return
+  async function regenerateAudio() {
+    if (audioProgress !== null) return
     if (registered === false) {
       setSaved(false)
       setNotice('')
@@ -240,45 +309,52 @@ function PageCard({
       return
     }
     const controller = new AbortController()
-    jobAbort.current = controller
+    audioAbort.current = controller
     setSaved(false)
     setNotice('')
     setError('')
-    setJobProgress(0)
-    setJobMessage('正在提交生图任务…')
+    setAudioProgress(0)
+    setAudioMessage('正在提交配音任务…')
     try {
-      const accepted = await generationApi.images(projectId, [page.number])
+      const accepted = await generationApi.audio(projectId, [page.number])
       const finished = await pollJob(generationApi.job, accepted.job_id, {
         interval: 3000,
         timeout: 5 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {
-          setJobProgress(jobProgressPercent(job))
-          if (job.message) setJobMessage(job.message)
+          setAudioProgress(jobProgressPercent(job))
+          if (job.message) setAudioMessage(job.message)
         }
       })
-      setJobProgress(null)
-      setJobMessage('')
+      setAudioProgress(null)
+      setAudioMessage('')
       const failed = jobPageCount(finished.pages_failed)
       setNotice(
         failed > 0
-          ? `第 ${page.number} 页生成完成，但有 ${failed} 页失败，请重试`
-          : `第 ${page.number} 页插图已更新`
+          ? `第 ${page.number} 页配音完成，但有 ${failed} 页失败，请重试`
+          : `第 ${page.number} 页配音已更新`
       )
       await onRefresh()
     } catch (jobError) {
       if (controller.signal.aborted) return
-      setJobProgress(null)
-      setJobMessage('')
+      setAudioProgress(null)
+      setAudioMessage('')
       setError(toGenerationError(jobError))
     } finally {
-      if (jobAbort.current === controller) {
-        jobAbort.current = null
+      if (audioAbort.current === controller) {
+        audioAbort.current = null
       }
     }
   }
 
-  const busy = saving || promptLoading || replacing || jobProgress !== null || batchBusy
+  const busy =
+    saving ||
+    visualLoading ||
+    visualOpen ||
+    replacing ||
+    jobProgress !== null ||
+    audioProgress !== null ||
+    batchBusy
 
   return (
     <article className="page-card">
@@ -396,7 +472,7 @@ function PageCard({
       <details className="muted small">
         <summary>生图提示词（只读）</summary>
         <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '6px 0 0' }}>
-          {page.image_prompt || '暂无提示词，可点「重新生成提示词」让 AI 编写'}
+          {page.image_prompt || '暂无提示词，可点「重新生成插图」并选择让 AI 重写'}
         </p>
       </details>
 
@@ -413,19 +489,38 @@ function PageCard({
           </div>
         </div>
       ) : null}
-      {audioUrl ? (
-        <audio className="page-audio" controls preload="none" src={audioUrl}>
-          当前环境不支持音频播放。
-        </audio>
+      {audioProgress !== null ? (
+        <div className="job-status" role="status">
+          <div className="job-status-row">
+            <span>{audioMessage || '正在生成配音…'}</span>
+            <strong>{audioProgress}%</strong>
+          </div>
+          <div className="progress-track" aria-hidden="true">
+            <span style={{ width: `${audioProgress}%` }} />
+          </div>
+        </div>
       ) : null}
+
+      <div className="stack" style={{ gap: 6 }}>
+        <span className="muted small">配音</span>
+        {audioUrl ? (
+          <audio className="page-audio" controls preload="none" src={audioUrl}>
+            当前环境不支持音频播放。
+          </audio>
+        ) : (
+          <p className="muted small" style={{ margin: 0 }}>
+            尚未生成配音
+          </p>
+        )}
+      </div>
 
       <footer className="page-card-footer" style={{ flexWrap: 'wrap' }}>
         <button
           type="button"
           className="button button-small"
           disabled={busy}
-          onClick={() => void regenerate()}
-          title="调用本地接口重新生成这一页插图"
+          onClick={openVisual}
+          title="选择画面描述方式，再重新生成这一页插图"
         >
           {jobProgress !== null ? `生成中 ${jobProgress}%` : '重新生成插图'}
         </button>
@@ -433,10 +528,10 @@ function PageCard({
           type="button"
           className="button button-small"
           disabled={busy}
-          onClick={() => void regeneratePrompt()}
-          title="让 AI 根据本页内容重写生图提示词，不会自动生图"
+          onClick={() => void regenerateAudio()}
+          title="调用本地接口重新生成这一页配音"
         >
-          {promptLoading ? '生成提示词中…' : '重新生成提示词'}
+          {audioProgress !== null ? `配音中 ${audioProgress}%` : '重新生成配音'}
         </button>
         <button
           type="button"
@@ -457,6 +552,84 @@ function PageCard({
           {saving ? '保存中…' : '保存本页'}
         </button>
       </footer>
+
+      <Modal
+        open={visualOpen}
+        title={`重新生成插图 · 第 ${page.number} 页`}
+        description="先确定画面描述，再重新生图。"
+        onClose={() => {
+          if (visualLoading) return
+          setVisualOpen(false)
+        }}
+        footer={
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={visualLoading}
+              onClick={() => setVisualOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={visualLoading}
+              onClick={() => void confirmVisual()}
+            >
+              {visualLoading ? '处理中…' : '确认'}
+            </button>
+          </div>
+        }
+      >
+        <div className="stack">
+          <div className="stack" role="radiogroup" aria-label="画面描述方式">
+            {VISUAL_MODE_OPTIONS.map((option) => (
+              <label
+                key={option.value}
+                className="inline-actions"
+                style={{ alignItems: 'flex-start', gap: 8 }}
+              >
+                <input
+                  type="radio"
+                  name={`visual-mode-${page.number}`}
+                  checked={visualMode === option.value}
+                  disabled={visualLoading}
+                  onChange={() => {
+                    setVisualMode(option.value)
+                    setVisualError('')
+                  }}
+                />
+                <span>
+                  <strong>{option.label}</strong>
+                  <span className="muted small" style={{ display: 'block' }}>
+                    {option.hint}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+
+          {visualMode === 'custom' ? (
+            <label className="field">
+              <span>画面描述</span>
+              <textarea
+                rows={3}
+                maxLength={2000}
+                placeholder="例如：佩奇和乔治在雨后的水坑里跳来跳去"
+                value={visualDescription}
+                disabled={visualLoading}
+                onChange={(event) => {
+                  setVisualDescription(event.target.value)
+                  if (visualError) setVisualError('')
+                }}
+              />
+            </label>
+          ) : null}
+
+          {visualError ? <ErrorBanner message={visualError} /> : null}
+        </div>
+      </Modal>
 
       <Modal
         open={replaceOpen}
@@ -572,6 +745,7 @@ function CoverCard({
   book,
   onSaved,
   onRefresh,
+  onTitleDraftChange,
   batchBusy = false,
   registered = null
 }: {
@@ -579,6 +753,7 @@ function CoverCard({
   book: Book
   onSaved: (book: Book) => void
   onRefresh: () => Promise<void>
+  onTitleDraftChange?: (titleCn: string, titleEn: string) => void
   batchBusy?: boolean
   registered?: boolean | null
 }) {
@@ -771,7 +946,11 @@ function CoverCard({
               value={draft.titleCn}
               maxLength={100}
               placeholder="例如：动物园的一天"
-              onChange={(event) => setDraft({ ...draft, titleCn: event.target.value })}
+              onChange={(event) => {
+                const titleCn = event.target.value
+                setDraft({ ...draft, titleCn })
+                onTitleDraftChange?.(titleCn, draft.titleEn)
+              }}
             />
           </label>
           <label className="field">
@@ -780,7 +959,11 @@ function CoverCard({
               value={draft.titleEn}
               maxLength={200}
               placeholder="例如：A Day at the Zoo"
-              onChange={(event) => setDraft({ ...draft, titleEn: event.target.value })}
+              onChange={(event) => {
+                const titleEn = event.target.value
+                setDraft({ ...draft, titleEn })
+                onTitleDraftChange?.(draft.titleCn, titleEn)
+              }}
             />
           </label>
         </div>
@@ -906,6 +1089,9 @@ export function Editor() {
   const [batchJob, setBatchJob] = useState<BatchJobState | null>(null)
   const [jobNotice, setJobNotice] = useState('')
   const [registered, setRegistered] = useState<boolean | null>(null)
+  const [headerTitleCn, setHeaderTitleCn] = useState('')
+  const [headerTitleEn, setHeaderTitleEn] = useState('')
+  const [templateNames, setTemplateNames] = useState<Record<string, string>>({})
   const batchAbort = useRef<AbortController | null>(null)
 
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
@@ -916,9 +1102,10 @@ export function Editor() {
     }
     if (!options.silent) setLoading(true)
     setError('')
-    const [bookResult, settingsResult] = await Promise.allSettled([
+    const [bookResult, settingsResult, templateResult] = await Promise.allSettled([
       projectsApi.get(id),
-      settingsApi.get()
+      settingsApi.get(),
+      templatesApi.list()
     ])
 
     if (settingsResult.status === 'fulfilled') {
@@ -926,6 +1113,11 @@ export function Editor() {
     } else {
       setRegistered(null)
     }
+
+    // 模板列表失败时清空映射，页头会回退显示 template_id。
+    setTemplateNames(
+      templateResult.status === 'fulfilled' ? templateNameMap(templateResult.value) : {}
+    )
 
     if (bookResult.status === 'fulfilled') {
       setBook(bookResult.value)
@@ -940,11 +1132,24 @@ export function Editor() {
     void load()
   }, [load])
 
+  // 切换绘本、刷新或封面保存成功后，以服务端 meta 为准同步页头标题。
+  useEffect(() => {
+    const titles = headerTitleFromBook(book)
+    setHeaderTitleCn(titles.titleCn)
+    setHeaderTitleEn(titles.titleEn)
+  }, [book?.meta.id, book?.meta.title_cn, book?.meta.title_en])
+
   useEffect(() => {
     return () => {
       batchAbort.current?.abort()
     }
   }, [])
+
+  /** 封面标题输入时实时同步页头，不必等保存。 */
+  function handleCoverTitleDraft(titleCn: string, titleEn: string) {
+    setHeaderTitleCn(titleCn)
+    setHeaderTitleEn(titleEn)
+  }
 
   function handleSaved(updated: BookPage) {
     setBook((current) => {
@@ -1056,8 +1261,13 @@ export function Editor() {
   return (
     <div className="page">
       <PageHeader
-        title={book.meta.title_cn || '未命名绘本'}
-        description={`${book.meta.title_en || '未填写英文标题'} · ${book.meta.page_count} 页 · 模板 ${book.meta.template_id}`}
+        title={headerTitleCn || '未命名绘本'}
+        description={editorDescription({
+          titleEn: headerTitleEn,
+          pageCount: book.meta.page_count,
+          templateId: book.meta.template_id,
+          templateName: templateDisplayName(book.meta.template_id, templateNames)
+        })}
         actions={
           <>
             <Link to="/books" className="button">
@@ -1148,6 +1358,7 @@ export function Editor() {
           book={book}
           onSaved={handleCoverSaved}
           onRefresh={() => load({ silent: true })}
+          onTitleDraftChange={handleCoverTitleDraft}
           batchBusy={batchJob !== null}
           registered={registered}
         />

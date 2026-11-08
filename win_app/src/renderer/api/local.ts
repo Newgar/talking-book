@@ -22,6 +22,7 @@ import type {
   OutlinePayload,
   PageRegeneratePayload,
   PageUpdatePayload,
+  PageVisualPayload,
   ProjectCreatePayload,
   ProjectSummary,
   TaskProgress,
@@ -220,6 +221,12 @@ export const projectsApi = {
   /** 只让 AI 重写本页的 image_prompt，不改其它字段。 */
   regeneratePrompt: (projectId: string, number: number) =>
     local.post<BookPage>(`/projects/${id(projectId)}/pages/${number}/prompt`),
+  /** 重画插图前准备画面：空 body 让 AI 重写描述与提示词，带描述则据此重写提示词。 */
+  regenerateVisual: (projectId: string, number: number, payload?: PageVisualPayload) =>
+    local.post<BookPage>(
+      `/projects/${id(projectId)}/pages/${number}/visual`,
+      payload ?? {}
+    ),
   /** 保存封面字段；标题会同步写回 meta。 */
   updateCover: (projectId: string, payload: CoverUpdatePayload) =>
     local.put<Book>(`/projects/${id(projectId)}/cover`, payload),

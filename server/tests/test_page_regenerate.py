@@ -357,6 +357,115 @@ def test_prompt_mode_injects_style_characters_and_keeps_page(client, monkeypatch
     assert current == snapshot
 
 
+def _visual_request(**overrides) -> dict:
+    payload = {
+        "mode": "visual",
+        "theme": "动物园的一天",
+        "page_number": 2,
+        "page_count": 4,
+        "characters": CHARACTERS,
+        "style": STYLE,
+        "current": {
+            "number": 2,
+            "character_ids": ["george"],
+            "word_cn": "大象",
+            "word_en": "Elephant",
+            "visual_description": "佩奇在草地上给大象浇水。",
+            "image_prompt": "Peppa waters an elephant",
+            "transcript_cn": "佩奇说：好大的大象！",
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _visual_reply(**overrides) -> str:
+    data = {
+        "visual_description": "新的画面描述",
+        "image_prompt": "a new scene",
+    }
+    data.update(overrides)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def test_visual_mode_rewrites_description_and_injects_prompt(client, monkeypatch):
+    created = register(client)
+    user_id = created["user"]["id"]
+    assert grant(user_id, 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    fake = _mock_chat(monkeypatch, _visual_reply())
+    response = client.post("/api/v1/books/page", headers=auth, json=_visual_request())
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["mode"] == "visual"
+    assert body["visual_description"] == "新的画面描述"
+    assert "page" not in body
+
+    prompt = body["image_prompt"]
+    assert "ART STYLE / 画风:" in prompt
+    assert STYLE["prompt"] in prompt
+    assert "PAGE SCENE:" in prompt
+    assert "a new scene" in prompt
+    assert "CHARACTER CONSISTENCY:" in prompt
+    assert character_digest(GEORGE) in prompt
+    assert character_digest(PEPPA) not in prompt
+    assert "FIXED CONSTRAINTS:" in prompt
+
+    # 只重写画面描述与提示词，不返回核心单词或台词。
+    assert "word_cn" not in body
+    assert "transcript_cn" not in body
+
+    # 计费仍走文本生成：预扣 + 结算。
+    assert body["charged_points"] > 0
+    assert body["balance"] == INITIAL_POINTS + 100 - body["charged_points"]
+    assert balance_of(client, created["token"]) == body["balance"]
+    kinds = [row.kind for row in ledger_rows(user_id)]
+    assert kinds == ["adjust", "reserve", "settle"]
+
+    assert fake.messages is not None
+
+
+def test_visual_mode_sends_theme_characters_style_and_current(client, monkeypatch):
+    created = register(client)
+    assert grant(created["user"]["id"], 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    fake = _mock_chat(monkeypatch, _visual_reply())
+    response = client.post("/api/v1/books/page", headers=auth, json=_visual_request())
+    assert response.status_code == 200, response.text
+
+    system_prompt = fake.messages[0]["content"]
+    assert "visual_description" in system_prompt
+    assert "image_prompt" in system_prompt
+
+    request = json.loads(fake.messages[-1]["content"])
+    assert request["theme"] == "动物园的一天"
+    assert request["page_number"] == 2
+    assert request["page_count"] == 4
+    assert request["current"]["visual_description"] == "佩奇在草地上给大象浇水。"
+    assert request["current"]["character_ids"] == ["george"]
+    assert request["characters"][0]["id"] == "peppa"
+    assert request["style"]["prompt"] == STYLE["prompt"]
+
+
+def test_visual_mode_empty_description_fails_and_refunds(client, monkeypatch):
+    created = register(client)
+    user_id = created["user"]["id"]
+    assert grant(user_id, 100) == INITIAL_POINTS + 100
+    auth = headers(created["token"])
+
+    _mock_chat(monkeypatch, _visual_reply(visual_description=""))
+    response = client.post("/api/v1/books/page", headers=auth, json=_visual_request())
+    assert response.status_code == 502, response.text
+    assert "失败" in response.json()["detail"]
+    assert "画面描述" in response.json()["detail"]
+    assert balance_of(client, created["token"]) == INITIAL_POINTS + 100
+    kinds = [row.kind for row in ledger_rows(user_id)]
+    assert kinds == ["adjust", "reserve", "refund"]
+
+
 def test_page_failure_refunds_reserved(client, monkeypatch):
     created = register(client)
     user_id = created["user"]["id"]
