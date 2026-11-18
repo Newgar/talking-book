@@ -57,6 +57,20 @@ def paragraph_texts(docx: Path) -> list[str]:
     return result
 
 
+def body_paragraphs(docx: Path) -> list:
+    with zipfile.ZipFile(docx) as zf:
+        root = etree.fromstring(zf.read("word/document.xml"))
+    return root.find("w:body", NS).findall("w:p", NS)
+
+
+def cover_paragraph(docx: Path):
+    """第一张带图的段落就是封面。"""
+    for paragraph in body_paragraphs(docx):
+        if paragraph.find(".//pic:pic", NS) is not None:
+            return paragraph
+    raise AssertionError("导出文件里没有封面段落")
+
+
 @unittest.skipUnless(TEMPLATE.is_file(), f"缺少模板：{TEMPLATE}")
 class ExportDocxTest(unittest.TestCase):
     @classmethod
@@ -129,6 +143,88 @@ class ExportDocxTest(unittest.TestCase):
         render(self.template, out, cover, pages)
         # 长单词不应被截断
         self.assertIn("Polar Bear", "".join(paragraph_texts(out)))
+
+    # ---------------------------------------------------------------- 封面自适应
+
+    def _render_cover(self, name: str, en: str, cn: str) -> Path:
+        cover_img = self.dir / f"{name}.png"
+        make_png(cover_img, "white")
+        page_img = self.dir / f"{name}_page.png"
+        make_png(page_img, "gray")
+        out = self.dir / f"{name}.docx"
+        render(
+            self.template,
+            out,
+            Slot(image=cover_img, en=en, cn=cn, label="封面"),
+            [Slot(image=page_img, en="Elephant", cn="大象", label="第1页")],
+        )
+        return out
+
+    @staticmethod
+    def _cover_runs(docx: Path) -> tuple[list[str], list[int]]:
+        """封面文本框里非空 run 的文字与字号（半点）。"""
+        texts: list[str] = []
+        sizes: list[int] = []
+        for run in cover_paragraph(docx).findall(".//wps:txbx/w:txbxContent//w:r", NS):
+            text = "".join(node.text or "" for node in run.findall("w:t", NS))
+            if not text.strip():
+                continue
+            texts.append(text)
+            sz = run.find("w:rPr/w:sz", NS)
+            if sz is not None:
+                sizes.append(int(sz.get(f"{{{NS['w']}}}val")))
+        return texts, sizes
+
+    def test_long_cover_title_is_shrunk(self) -> None:
+        out = self._render_cover(
+            "long_cover", "NiuNiu Visits the Car Museum", "妞妞逛汽车博物馆"
+        )
+        texts, sizes = self._cover_runs(out)
+        self.assertIn("NiuNiu", "".join(texts))
+        self.assertTrue(sizes)
+        # 空 run 的 2pt 不再干扰判断，长标题必须缩到 26pt（52 半点）以下
+        self.assertLess(max(sizes), 52)
+
+    def test_overlong_cover_title_is_truncated(self) -> None:
+        long_en = (
+            "NiuNiu Visits the Amazing Car Museum With All Her Best Friends "
+            "and Her Little Brother Today"
+        )
+        out = self._render_cover("huge_cover", long_en, "妞妞逛汽车博物馆")
+        texts, sizes = self._cover_runs(out)
+        joined = "".join(texts)
+        # 缩到最小字号仍放不下时截断英文并加省略号；中文原样保留
+        self.assertIn("…", joined)
+        self.assertIn("妞妞逛汽车博物馆", joined)
+        # 截断后仍以英文标题开头（截断发生在英文 run 内部）
+        latin = "".join(t for t in texts if any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in t))
+        self.assertTrue(latin.startswith("NiuNiu"))
+        self.assertLess(max(sizes), 52)
+
+    def test_cover_image_is_not_cropped(self) -> None:
+        cover, pages = self._book(2)
+        out = self.dir / "nocrop.docx"
+        render(self.template, out, cover, pages)
+
+        pic = cover_paragraph(out).find(".//pic:pic", NS)
+        blip_fill = pic.find("pic:blipFill", NS)
+        self.assertIsNotNone(blip_fill)
+        # 模板封面的 a:srcRect 不能保留，否则换图后被裁掉一圈
+        self.assertIsNone(blip_fill.find("a:srcRect", NS))
+
+        # 图片框宽高保持模板原值
+        template_ext = self.template.cover_unit[0].find(
+            ".//pic:pic/pic:spPr/a:xfrm/a:ext", NS
+        )
+        ext = pic.find("pic:spPr/a:xfrm/a:ext", NS)
+        self.assertIsNotNone(ext)
+        self.assertEqual(ext.get("cx"), template_ext.get("cx"))
+        self.assertEqual(ext.get("cy"), template_ext.get("cy"))
+
+        # 内页也不留裁剪
+        for paragraph in body_paragraphs(out):
+            for fill in paragraph.findall(".//pic:blipFill", NS):
+                self.assertIsNone(fill.find("a:srcRect", NS))
 
 
 if __name__ == "__main__":

@@ -8,9 +8,17 @@ from __future__ import annotations
 
 from lxml import etree
 
-from .docx_template import NS, is_cjk, q
+from .docx_template import NS, is_cjk, q, run_text
 
 EMU_PER_PT = 12700
+# DrawingML 文本框默认左右内边距（各 0.1 英寸）
+DEFAULT_SIDE_INSET_EMU = 91440
+# 估算宽度的安全余量：不超过可用宽度的 95%，避免"看着刚好"却溢出
+FIT_MARGIN = 0.95
+# 硬下限 4pt，实际不缩到 8pt 以下
+MIN_FONT_PT = 4.0
+RECOMMENDED_MIN_FONT_PT = 8.0
+ELLIPSIS = "…"
 
 
 def ensure_autofit(paragraph) -> int:
@@ -80,12 +88,60 @@ def box_width_pt(shape) -> float | None:
 
 
 def run_size_pt(paragraph) -> float | None:
+    """段落正文字号（pt）。
+
+    只统计有文字的 run：模板封面段落开头常有一个 2pt 的空 run（占位），
+    按它判断会把 26pt 的标题当成 2pt，从而跳过缩字。
+    取这些 run 的最大字号（中英混排时按大的算，宁大勿小）；没有可判定的则回退旧行为。
+    """
+    sizes: list[float] = []
+    for run in paragraph.findall(".//w:r", NS):
+        if not run_text(run).strip():
+            continue
+        size = _run_size_of(run)
+        if size is not None:
+            sizes.append(size)
+    if sizes:
+        return max(sizes)
+
     for sz in paragraph.findall(".//w:r/w:rPr/w:sz", NS):
         try:
             return int(sz.get(q("w", "val"))) / 2
         except (TypeError, ValueError):
             continue
     return None
+
+
+def _run_size_of(run) -> float | None:
+    sz = run.find("w:rPr/w:sz", NS)
+    if sz is None:
+        return None
+    try:
+        return int(sz.get(q("w", "val"))) / 2
+    except (TypeError, ValueError):
+        return None
+
+
+def _inset_emu(raw: str | None) -> int:
+    if raw is None:
+        return DEFAULT_SIDE_INSET_EMU
+    try:
+        return max(int(raw), 0)
+    except (TypeError, ValueError):
+        return DEFAULT_SIDE_INSET_EMU
+
+
+def available_width_pt(shape) -> float | None:
+    """文本框真正能写字的那段宽度（pt）：框宽减去 bodyPr 的左右内边距。"""
+    width = box_width_pt(shape)
+    if width is None:
+        return None
+    body_pr = shape.find("wps:bodyPr", NS)
+    left = right = DEFAULT_SIDE_INSET_EMU
+    if body_pr is not None:
+        left = _inset_emu(body_pr.get("lIns"))
+        right = _inset_emu(body_pr.get("rIns"))
+    return max(width - (left + right) / EMU_PER_PT, 0.0)
 
 
 def set_run_size(paragraph, size_pt: float) -> int:
@@ -98,8 +154,15 @@ def set_run_size(paragraph, size_pt: float) -> int:
     return half_points
 
 
-def shrink_to_fit(paragraph, text: str, width_pt: float | None, margin: float = 1.15) -> int | None:
-    """估算宽度，明显溢出时缩字号。返回新的半点值，未改动则为 None。"""
+def fit_floor_pt(size_pt: float) -> float:
+    """收缩下限：原本就很大的字号不缩到 8pt 以下；小字号保留 4pt 硬底。"""
+    return RECOMMENDED_MIN_FONT_PT if size_pt > RECOMMENDED_MIN_FONT_PT else MIN_FONT_PT
+
+
+def shrink_to_fit(
+    paragraph, text: str, width_pt: float | None, margin: float = FIT_MARGIN
+) -> int | None:
+    """估算宽度，可能溢出时缩字号。返回新的半点值，未改动则为 None。"""
     if not text or width_pt is None or width_pt <= 0:
         return None
     size_pt = run_size_pt(paragraph)
@@ -108,5 +171,32 @@ def shrink_to_fit(paragraph, text: str, width_pt: float | None, margin: float = 
     estimated = estimate_width_pt(text, size_pt)
     if estimated <= width_pt * margin:
         return None
-    ratio = width_pt / estimated
-    return set_run_size(paragraph, max(size_pt * max(ratio, 0.6), 4.0))
+    ratio = width_pt * margin / estimated
+    target = max(size_pt * ratio, fit_floor_pt(size_pt))
+    return set_run_size(paragraph, min(target, size_pt))
+
+
+def truncate_to_width(
+    text: str, size_pt: float, width_pt: float | None, suffix: str = ELLIPSIS
+) -> str:
+    """按估算宽度截断文字并补省略号；放得下则原样返回。"""
+    if not text or width_pt is None or width_pt <= 0 or size_pt <= 0:
+        return text
+    if estimate_width_pt(text, size_pt) <= width_pt:
+        return text
+
+    budget = width_pt / size_pt - char_em(suffix)
+    if budget <= 0:
+        return suffix
+
+    used = 0.0
+    kept: list[str] = []
+    for ch in text:
+        if used + char_em(ch) > budget:
+            break
+        used += char_em(ch)
+        kept.append(ch)
+    if not kept:
+        return suffix
+    return "".join(kept).rstrip() + suffix
+
