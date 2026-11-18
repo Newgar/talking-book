@@ -38,7 +38,7 @@ export function ImagePreview({ src, alt, open, onClose }: ImagePreviewProps) {
         关闭
       </button>
       <img
-        className="image-preview-image"
+        className="image-preview image-preview-image"
         src={src}
         alt={alt || '图片预览'}
         onClick={(event) => event.stopPropagation()}

@@ -97,3 +97,19 @@ export function jobPageCount(value: number | number[] | undefined | null): numbe
   const count = Number(value)
   return Number.isFinite(count) ? count : 0
 }
+
+/**
+ * 按已返回页数计算进度：`(完成 + 失败) / total * 100`。
+ * 后端没有 total（旧版本）或 total 无效时，回退到后端的粗粒度 progress。
+ */
+export function jobProgressFromPages(
+  job: Pick<GenerationJob, 'progress' | 'pages_done' | 'pages_failed' | 'total'>
+): number {
+  const total = Number(job.total)
+  if (!Number.isFinite(total) || total <= 0) {
+    return jobProgressPercent(job)
+  }
+  const completed = jobPageCount(job.pages_done) + jobPageCount(job.pages_failed)
+  const percent = (completed / total) * 100
+  return Math.max(0, Math.min(100, Math.round(percent)))
+}

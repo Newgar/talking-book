@@ -960,6 +960,25 @@ button {
   display: block;
 }
 
+.thumb-button {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.thumb-button:hover img {
+  opacity: 0.9;
+}
+
+.thumb-button:focus-visible {
+  outline: 2px solid var(--accent, #3f7d5c);
+  outline-offset: -2px;
+}
+
 .thumb-placeholder {
   display: flex;
   flex-direction: column;
@@ -1627,6 +1646,14 @@ button {
   place-items: center;
   padding: 32px;
   background: rgba(20, 24, 22, 0.78);
+}
+
+.image-preview {
+  max-width: 92vw;
+  max-height: 86vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
 }
 
 .image-preview-image {

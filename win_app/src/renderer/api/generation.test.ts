@@ -153,6 +153,30 @@ describe('generation api', () => {
     expect(url).toBe('http://127.0.0.1:8765/jobs/job-1')
     expect(init?.method).toBe('GET')
   })
+
+  it('项目运行中任务使用 GET /projects/{id}/jobs', async () => {
+    setBridge()
+    const jobs = [
+      {
+        id: 'job-image-1',
+        kind: 'image',
+        status: 'running',
+        progress: 42,
+        message: '正在生成插图',
+        pages_done: [1, 2],
+        pages_failed: [],
+        total: 12
+      }
+    ]
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ jobs }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(generationApi.projectJobs('book-1')).resolves.toEqual({ jobs })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:8765/projects/book-1/jobs')
+    expect(init?.method).toBe('GET')
+  })
 })
 
 describe('projects page regenerate api', () => {

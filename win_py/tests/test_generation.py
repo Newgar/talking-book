@@ -9,6 +9,7 @@ import time
 import pytest
 
 from app.errors import CloudError
+from app.services.jobs import JOB_VIEW_FIELDS
 
 MAX_REF = 10 * 1024 * 1024
 _REAL_MONOTONIC = time.monotonic
@@ -1113,6 +1114,84 @@ def test_asset_filename_traversal_cannot_escape(client, local_app) -> None:
     assert book["pages"][0]["image"] == ""
 
 
+# --------------------------------------------------------------------------- 任务查询
+
+
+def test_job_snapshot_contains_total(client, local_app) -> None:
+    job = local_app.state.jobs.create("image", project_id="proj-a", total=4)
+
+    assert job["total"] == 4
+    fetched = client.get(f"/jobs/{job['id']}").json()
+    assert fetched["total"] == 4
+
+
+def test_list_active_returns_only_pending_and_running_of_project(local_app) -> None:
+    jobs = local_app.state.jobs
+    pending = jobs.create("image", project_id="proj-a", total=2)
+    running = jobs.create("audio", project_id="proj-a", total=3)
+    jobs.start(running["id"])
+    done = jobs.create("image", project_id="proj-a", total=1)
+    jobs.finish(done["id"], "done", "生成完成")
+    failed = jobs.create("image", project_id="proj-a", total=1)
+    jobs.finish(failed["id"], "failed", "生成失败")
+    cancelled = jobs.create("image", project_id="proj-a", total=1)
+    jobs.finish(cancelled["id"], "cancelled", "任务已取消")
+    other_project = jobs.create("image", project_id="proj-b", total=1)
+
+    active = jobs.list_active("proj-a")
+
+    # 只保留 pending/running，且保持创建顺序。
+    assert [job["id"] for job in active] == [pending["id"], running["id"]]
+    assert [job["status"] for job in active] == ["pending", "running"]
+    assert [job["total"] for job in active] == [2, 3]
+    # 不同项目互不串。
+    assert other_project["id"] not in {job["id"] for job in active}
+    assert jobs.list_active("proj-b") == [other_project]
+    # 不存在的项目返回空列表。
+    assert jobs.list_active("missing") == []
+    # 只返回视图字段，不泄漏内部字段。
+    for job in active:
+        assert set(job) <= set(JOB_VIEW_FIELDS)
+        assert "project_id" not in job
+        assert "balance" not in job
+
+
+def test_project_jobs_endpoint_lists_active_jobs(client, local_app) -> None:
+    jobs = local_app.state.jobs
+    waiting = jobs.create("image", project_id="proj-a", total=2)
+    finished = jobs.create("audio", project_id="proj-a", total=3)
+    jobs.finish(finished["id"], "done", "生成完成")
+    other_project = jobs.create("image", project_id="proj-b", total=5)
+
+    response = client.get("/projects/proj-a/jobs")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert set(payload) == {"jobs"}
+    assert [job["id"] for job in payload["jobs"]] == [waiting["id"]]
+
+    job = payload["jobs"][0]
+    for field in (
+        "id",
+        "kind",
+        "status",
+        "progress",
+        "message",
+        "pages_done",
+        "pages_failed",
+        "total",
+    ):
+        assert field in job
+    assert job["kind"] == "image"
+    assert job["status"] == "pending"
+    assert job["total"] == 2
+    assert other_project["id"] not in {item["id"] for item in payload["jobs"]}
+
+    # 项目不存在时也返回空列表。
+    missing = client.get("/projects/not-a-project/jobs")
+    assert missing.status_code == 200, missing.text
+    assert missing.json() == {"jobs": []}
+
+
 def test_generation_requires_token(local_app) -> None:
     from fastapi.testclient import TestClient
 
@@ -1120,3 +1199,4 @@ def test_generation_requires_token(local_app) -> None:
         response = raw.post("/projects/whatever/generate/images", json={})
         assert response.status_code == 401
         assert raw.get("/jobs/whatever").status_code == 401
+        assert raw.get("/projects/whatever/jobs").status_code == 401

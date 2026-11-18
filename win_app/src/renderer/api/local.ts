@@ -300,7 +300,10 @@ export const generationApi = {
       `/projects/${id(projectId)}/generate/audio`,
       numbers && numbers.length > 0 ? { numbers } : {}
     ),
-  job: (jobId: string) => local.get<GenerationJob>(`/jobs/${id(jobId)}`)
+  job: (jobId: string) => local.get<GenerationJob>(`/jobs/${id(jobId)}`),
+  /** 该项目仍在 pending/running 的任务，用于重新进入编辑器时恢复进度。 */
+  projectJobs: (projectId: string) =>
+    local.get<{ jobs: GenerationJob[] }>(`/projects/${id(projectId)}/jobs`)
 }
 
 export const templatesApi = {

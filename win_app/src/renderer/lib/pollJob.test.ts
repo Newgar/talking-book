@@ -5,6 +5,7 @@ import {
   JobFailedError,
   JobTimeoutError,
   jobPageCount,
+  jobProgressFromPages,
   jobProgressPercent,
   pollJob
 } from './pollJob'
@@ -106,6 +107,42 @@ describe('jobProgressPercent', () => {
     expect(jobProgressPercent({ progress: 42 })).toBe(42)
     expect(jobProgressPercent({ progress: 120 })).toBe(100)
     expect(jobProgressPercent({ progress: Number.NaN })).toBe(0)
+  })
+})
+
+describe('jobProgressFromPages', () => {
+  function pageJob(overrides: Partial<GenerationJob> = {}): GenerationJob {
+    return job({ progress: 0, pages_done: 0, pages_failed: 0, total: 12, ...overrides })
+  }
+
+  it('按已返回页数占总页数计算', () => {
+    expect(jobProgressFromPages(pageJob({ pages_done: [] }))).toBe(0)
+    expect(jobProgressFromPages(pageJob({ pages_done: [1, 2, 3] }))).toBe(25)
+    expect(jobProgressFromPages(pageJob({ pages_done: Array.from({ length: 12 }, (_, i) => i + 1) }))).toBe(
+      100
+    )
+  })
+
+  it('失败页也计入进度', () => {
+    expect(jobProgressFromPages(pageJob({ pages_done: [1], pages_failed: [2] }))).toBe(17)
+  })
+
+  it('total 缺失或无效时回退后端进度', () => {
+    expect(
+      jobProgressFromPages(pageJob({ total: undefined, progress: 42, pages_done: [1] }))
+    ).toBe(42)
+    expect(jobProgressFromPages(pageJob({ total: 0, progress: 0.6, pages_done: [1] }))).toBe(60)
+    expect(jobProgressFromPages(pageJob({ total: -3, progress: 15, pages_done: [1] }))).toBe(15)
+  })
+
+  it('完成页数超过 total 时截断到 100', () => {
+    expect(jobProgressFromPages(pageJob({ total: 3, pages_done: [1, 2, 3], pages_failed: [4] }))).toBe(
+      100
+    )
+  })
+
+  it('pages_done / pages_failed 为数量时同样生效', () => {
+    expect(jobProgressFromPages(pageJob({ total: 10, pages_done: 3, pages_failed: 2 }))).toBe(50)
   })
 })
 

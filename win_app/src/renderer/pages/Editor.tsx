@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import type { Book, BookCharacter, BookPage } from '../../shared/types'
+import type { Book, BookCharacter, BookPage, GenerationJob } from '../../shared/types'
 import {
   ACCOUNT_UNBOUND_MESSAGE,
   generationApi,
@@ -11,10 +11,12 @@ import {
   toChineseError,
   toGenerationError
 } from '../api/local'
+import { ImagePreview } from '../components/ImagePreview'
 import { Badge, ErrorBanner, Loading, Modal, NoticeBanner, PageHeader } from '../components/ui'
 import { stateLabel, stateTone, summarizePages } from '../lib/project'
-import { jobPageCount, jobProgressPercent, pollJob } from '../lib/pollJob'
+import { jobPageCount, jobProgressFromPages, pollJob } from '../lib/pollJob'
 import { nextRefreshDone } from '../lib/jobRefresh'
+import { pickResumableJob } from '../lib/recoverJob'
 import {
   MAX_PAGE_CHARACTERS,
   pageDraftToPayload,
@@ -64,6 +66,32 @@ interface BatchJobState {
   kind: BatchKind
   progress: number
   message: string
+  /** 已完成 + 失败页数，用于显示 3/12 页。 */
+  done?: number
+  total?: number
+}
+
+/** 把任务快照转成批量进度条状态；页数优先于后端粗粒度 progress。 */
+function batchStateFromJob(
+  kind: BatchKind,
+  job: GenerationJob,
+  fallbackMessage: string
+): BatchJobState {
+  const total = Number(job.total)
+  return {
+    kind,
+    progress: jobProgressFromPages(job),
+    message: job.message?.trim() || fallbackMessage,
+    done: jobPageCount(job.pages_done) + jobPageCount(job.pages_failed),
+    total: Number.isFinite(total) && total > 0 ? total : undefined
+  }
+}
+
+/** 生成中按钮/状态文案，例如「生图中 3/12 页」。 */
+function batchJobLabel(job: BatchJobState): string {
+  const label = job.kind === 'images' ? '生图' : '配音'
+  const pages = job.total ? ` ${job.done ?? 0}/${job.total} 页` : ''
+  return `${label}中${pages}`
 }
 
 function PageCard({
@@ -73,6 +101,7 @@ function PageCard({
   characters,
   onSaved,
   onRefresh,
+  onPreview,
   batchBusy = false,
   registered = null
 }: {
@@ -82,6 +111,7 @@ function PageCard({
   characters: BookCharacter[]
   onSaved: (page: BookPage) => void
   onRefresh: () => Promise<void>
+  onPreview?: (url: string, label: string) => void
   batchBusy?: boolean
   registered?: boolean | null
 }) {
@@ -220,7 +250,7 @@ function PageCard({
         timeout: 5 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {
-          setJobProgress(jobProgressPercent(job))
+          setJobProgress(jobProgressFromPages(job))
           if (job.message) setJobMessage(job.message)
         }
       })
@@ -323,7 +353,7 @@ function PageCard({
         timeout: 5 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {
-          setAudioProgress(jobProgressPercent(job))
+          setAudioProgress(jobProgressFromPages(job))
           if (job.message) setAudioMessage(job.message)
         }
       })
@@ -370,12 +400,19 @@ function PageCard({
 
       <div className="page-thumb">
         {imageUrl && !imageBroken ? (
-          <img
-            src={imageUrl}
-            alt={`第 ${page.number} 页插图`}
-            loading="lazy"
-            onError={() => setImageBroken(true)}
-          />
+          <button
+            type="button"
+            className="thumb-button"
+            title="点击查看大图"
+            onClick={() => onPreview?.(imageUrl, `第 ${page.number} 页插图`)}
+          >
+            <img
+              src={imageUrl}
+              alt={`第 ${page.number} 页插图`}
+              loading="lazy"
+              onError={() => setImageBroken(true)}
+            />
+          </button>
         ) : (
           <div className="thumb-placeholder">
             <span aria-hidden="true">{page.word_cn ? '🐾' : '🖼️'}</span>
@@ -747,6 +784,7 @@ function CoverCard({
   onSaved,
   onRefresh,
   onTitleDraftChange,
+  onPreview,
   batchBusy = false,
   registered = null
 }: {
@@ -755,6 +793,7 @@ function CoverCard({
   onSaved: (book: Book) => void
   onRefresh: () => Promise<void>
   onTitleDraftChange?: (titleCn: string, titleEn: string) => void
+  onPreview?: (url: string, label: string) => void
   batchBusy?: boolean
   registered?: boolean | null
 }) {
@@ -890,7 +929,7 @@ function CoverCard({
         timeout: 5 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {
-          setJobProgress(jobProgressPercent(job))
+          setJobProgress(jobProgressFromPages(job))
           if (job.message) setJobMessage(job.message)
         }
       })
@@ -925,12 +964,19 @@ function CoverCard({
 
       <div className="page-thumb">
         {imageUrl && !imageBroken ? (
-          <img
-            src={imageUrl}
-            alt="封面插图"
-            loading="lazy"
-            onError={() => setImageBroken(true)}
-          />
+          <button
+            type="button"
+            className="thumb-button"
+            title="点击查看大图"
+            onClick={() => onPreview?.(imageUrl, '封面插图')}
+          >
+            <img
+              src={imageUrl}
+              alt="封面插图"
+              loading="lazy"
+              onError={() => setImageBroken(true)}
+            />
+          </button>
         ) : (
           <div className="thumb-placeholder">
             <span aria-hidden="true">📕</span>
@@ -1093,7 +1139,14 @@ export function Editor() {
   const [headerTitleCn, setHeaderTitleCn] = useState('')
   const [headerTitleEn, setHeaderTitleEn] = useState('')
   const [templateNames, setTemplateNames] = useState<Record<string, string>>({})
+  const [preview, setPreview] = useState<{ url: string; label: string } | null>(null)
   const batchAbort = useRef<AbortController | null>(null)
+  const restoreAbort = useRef<AbortController | null>(null)
+  const restoreProject = useRef<string | null>(null)
+  const handledJobIds = useRef<Set<string>>(new Set())
+  const restoring = useRef(false)
+  const restoreCancelled = useRef(false)
+  const disposed = useRef(false)
 
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
     if (!id) {
@@ -1133,6 +1186,105 @@ export function Editor() {
     void load()
   }, [load])
 
+  /**
+   * 重新进入编辑器时恢复仍在运行的生图/配音任务：
+   * 每次只挂一个任务，结束后再查一次，继续恢复下一个。
+   */
+  const resumeProjectJobs = useCallback(
+    async (projectId: string) => {
+      if (restoring.current) return
+      restoring.current = true
+      try {
+        for (;;) {
+          if (
+            disposed.current ||
+            restoreCancelled.current ||
+            restoreAbort.current?.signal.aborted
+          ) {
+            break
+          }
+          const { jobs } = await generationApi.projectJobs(projectId)
+          if (disposed.current) break
+          const job = pickResumableJob(jobs, handledJobIds.current)
+          if (!job) {
+            setBatchJob(null)
+            break
+          }
+          handledJobIds.current.add(job.id)
+
+          const kind: BatchKind = job.kind === 'audio' ? 'audio' : 'images'
+          const label = kind === 'images' ? '整本生图' : '整本配音'
+          const controller = new AbortController()
+          restoreAbort.current = controller
+          setBatchJob(batchStateFromJob(kind, job, `${label}进行中…`))
+
+          // 逐页完成即静默刷新，和手动整本生成保持一致。
+          let refreshedDone = jobPageCount(job.pages_done)
+          let refreshing = false
+          const refreshProgress = () => {
+            if (refreshing) return
+            refreshing = true
+            void load({ silent: true })
+              .catch(() => undefined)
+              .finally(() => {
+                refreshing = false
+              })
+          }
+
+          try {
+            const finished = await pollJob(generationApi.job, job.id, {
+              interval: 3000,
+              timeout: kind === 'images' ? 20 * 60 * 1000 : 15 * 60 * 1000,
+              signal: controller.signal,
+              onUpdate: (current) => {
+                setBatchJob(batchStateFromJob(kind, current, `${label}进行中…`))
+                if (!refreshing) {
+                  const nextDone = nextRefreshDone(refreshedDone, current)
+                  if (nextDone > refreshedDone) {
+                    refreshedDone = nextDone
+                    refreshProgress()
+                  }
+                }
+              }
+            })
+            if (controller.signal.aborted || disposed.current) break
+            // 不立刻清空 batchJob，避免查询下一个任务前按钮短暂可用造成重复轮询。
+            const done = jobPageCount(finished.pages_done)
+            const failed = jobPageCount(finished.pages_failed)
+            setJobNotice(
+              `${label}完成：成功 ${done} 页` +
+                (failed > 0 ? `，失败 ${failed} 页，可对失败页单独重试` : '')
+            )
+            await load({ silent: true })
+          } catch (jobError) {
+            if (controller.signal.aborted) break
+            setBatchJob(null)
+            setActionError(toGenerationError(jobError))
+          } finally {
+            if (restoreAbort.current === controller) {
+              restoreAbort.current = null
+            }
+          }
+        }
+      } catch {
+        // 恢复查询失败时静默忽略，用户仍可手动刷新或重新生成。
+        if (!disposed.current && !restoreCancelled.current) setBatchJob(null)
+      } finally {
+        restoring.current = false
+      }
+    },
+    [load]
+  )
+
+  // 同一项目只自动恢复一次；静默刷新不会重复挂轮询。
+  useEffect(() => {
+    const projectId = book?.meta.id
+    if (!projectId || restoreProject.current === projectId) return
+    restoreProject.current = projectId
+    restoreCancelled.current = false
+    void resumeProjectJobs(projectId)
+  }, [book?.meta.id, resumeProjectJobs])
+
   // 切换绘本、刷新或封面保存成功后，以服务端 meta 为准同步页头标题。
   useEffect(() => {
     const titles = headerTitleFromBook(book)
@@ -1141,8 +1293,11 @@ export function Editor() {
   }, [book?.meta.id, book?.meta.title_cn, book?.meta.title_en])
 
   useEffect(() => {
+    disposed.current = false
     return () => {
+      disposed.current = true
       batchAbort.current?.abort()
+      restoreAbort.current?.abort()
     }
   }, [])
 
@@ -1189,6 +1344,10 @@ export function Editor() {
       setJobNotice('')
       return
     }
+    // 用户主动提交新任务时，接管轮询，避免和恢复逻辑重复。
+    restoreCancelled.current = true
+    restoreAbort.current?.abort()
+    restoreAbort.current = null
     const controller = new AbortController()
     batchAbort.current = controller
     const label = kind === 'images' ? '整本生图' : '整本配音'
@@ -1221,11 +1380,7 @@ export function Editor() {
         timeout: kind === 'images' ? 20 * 60 * 1000 : 15 * 60 * 1000,
         signal: controller.signal,
         onUpdate: (job) => {
-          setBatchJob({
-            kind,
-            progress: jobProgressPercent(job),
-            message: job.message?.trim() || `${label}进行中…`
-          })
+          setBatchJob(batchStateFromJob(kind, job, `${label}进行中…`))
           // 上一次刷新还没回来时先不记录，等下一轮轮询再补刷，避免刷新堆叠。
           if (!refreshing) {
             const nextDone = nextRefreshDone(refreshedDone, job)
@@ -1306,7 +1461,7 @@ export function Editor() {
               onClick={() => void runBatch('images')}
               title="为整本绘本生成插图"
             >
-              {batchJob?.kind === 'images' ? `生图中 ${batchJob.progress}%` : '整本生图'}
+              {batchJob?.kind === 'images' ? batchJobLabel(batchJob) : '整本生图'}
             </button>
             <button
               type="button"
@@ -1315,7 +1470,7 @@ export function Editor() {
               onClick={() => void runBatch('audio')}
               title="为整本绘本生成配音"
             >
-              {batchJob?.kind === 'audio' ? `配音中 ${batchJob.progress}%` : '整本配音'}
+              {batchJob?.kind === 'audio' ? batchJobLabel(batchJob) : '整本配音'}
             </button>
             <button
               type="button"
@@ -1366,7 +1521,9 @@ export function Editor() {
         <div className="job-status job-status-wide" role="status">
           <div className="job-status-row">
             <span>{batchJob.message}</span>
-            <strong>{batchJob.progress}%</strong>
+            <strong>
+              {batchJobLabel(batchJob)} · {batchJob.progress}%
+            </strong>
           </div>
           <div className="progress-track" aria-hidden="true">
             <span style={{ width: `${batchJob.progress}%` }} />
@@ -1382,6 +1539,7 @@ export function Editor() {
           onSaved={handleCoverSaved}
           onRefresh={() => load({ silent: true })}
           onTitleDraftChange={handleCoverTitleDraft}
+          onPreview={(url, label) => setPreview({ url, label })}
           batchBusy={batchJob !== null}
           registered={registered}
         />
@@ -1394,11 +1552,19 @@ export function Editor() {
             characters={book.characters}
             onSaved={handleSaved}
             onRefresh={() => load({ silent: true })}
+            onPreview={(url, label) => setPreview({ url, label })}
             batchBusy={batchJob !== null}
             registered={registered}
           />
         ))}
       </div>
+
+      <ImagePreview
+        src={preview?.url ?? ''}
+        alt={preview?.label}
+        open={preview !== null}
+        onClose={() => setPreview(null)}
+      />
     </div>
   )
 }

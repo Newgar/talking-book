@@ -56,3 +56,8 @@ def get_job(job_id: str, request: Request) -> dict[str, Any]:
     if job is None:
         raise NotFoundError(f"任务不存在：{job_id}")
     return job
+
+
+@router.get("/projects/{project_id}/jobs")
+def list_project_jobs(project_id: str, request: Request) -> dict[str, Any]:
+    return {"jobs": request.app.state.jobs.list_active(project_id)}

@@ -20,7 +20,10 @@ JOB_VIEW_FIELDS = (
     "message",
     "pages_done",
     "pages_failed",
+    "total",
 )
+
+ACTIVE_JOB_STATUSES = {"pending", "running"}
 
 
 class JobManager:
@@ -63,6 +66,18 @@ class JobManager:
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         return self.snapshot(job_id)
+
+    def list_active(self, project_id: str) -> list[dict[str, Any]]:
+        """返回该项目仍在 pending/running 的任务快照，按创建顺序。"""
+        target = str(project_id)
+        with self._lock:
+            job_ids = [
+                job_id
+                for job_id, job in self._jobs.items()
+                if job.get("project_id") == target
+                and job.get("status") in ACTIVE_JOB_STATUSES
+            ]
+        return [snapshot for job_id in job_ids if (snapshot := self.snapshot(job_id))]
 
     def update(self, job_id: str, **fields: Any) -> None:
         with self._lock:

@@ -370,6 +370,8 @@ export interface GenerationJob {
   /** win_py 返回页码数组；兼容返回数量的实现。 */
   pages_done: number | number[]
   pages_failed: number | number[]
+  /** 本次任务需要处理的页数；旧版后端可能缺失。 */
+  total?: number
 }
 
 export interface OutlinePayload {
