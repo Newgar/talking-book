@@ -29,8 +29,9 @@ def test_outline_mock(client):
     assert body["balance"] == 1080
     assert body["title_cn"]
     assert body["title_en"]
-    assert len(body["title_cn"]) <= 16
-    assert len(body["title_en"]) <= 60
+    assert 4 <= len(body["title_cn"]) <= 10
+    assert 2 <= len(body["title_en"].split()) <= 6
+    assert len(body["title_en"]) <= 28
 
     cover = body["cover"]
     assert set(cover) == {

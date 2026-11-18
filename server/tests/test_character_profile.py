@@ -415,15 +415,15 @@ def test_generate_outline_returns_titles_cover_and_pages() -> None:
 def test_generate_outline_truncates_titles() -> None:
     long_cn = "一二三四五六七八九十一二三四五六七八"
     long_en = "A Very Long English Title That Goes On And On For Way Too Many Words"
-    assert len(long_cn) > 16
-    assert len(long_en) > 60
+    assert len(long_cn) > 10
+    assert len(long_en) > 28
 
     result = _outline_result(
         {"title_cn": long_cn, "title_en": long_en, "pages": [V3_PAGE]}
     )
 
-    assert result["title_cn"] == long_cn[:16]
-    assert result["title_en"] == long_en[:60]
+    assert result["title_cn"] == long_cn[:10]
+    assert result["title_en"] == long_en[:28]
 
 
 def test_generate_outline_falls_back_for_missing_titles_and_cover() -> None:

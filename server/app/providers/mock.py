@@ -154,7 +154,7 @@ class MockChatProvider(ChatProvider):
         }
         return json.dumps(
             {
-                "title_cn": theme[:16] or "我的绘本",
+                "title_cn": theme[:10] or "我的绘本",
                 "title_en": "A Cheerful Day",
                 "cover": cover,
                 "pages": pages,

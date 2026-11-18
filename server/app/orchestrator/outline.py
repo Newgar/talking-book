@@ -3,57 +3,73 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from ..providers.base import ChatProvider, ProviderError
 from .prompt import compose_image_prompt
 
-SYSTEM_PROMPT = """你是儿童英语点读书的分页策划助手。根据用户给出的主题、页数、角色列表和插画风格，输出严格合法的 JSON，不要输出 markdown 代码块、注释或额外文字。
+logger = logging.getLogger("diandushu.outline")
+
+TITLE_CN_MIN = 4
+TITLE_CN_MAX = 10
+TITLE_EN_MIN_WORDS = 2
+TITLE_EN_MAX_WORDS = 6
+TITLE_EN_MAX_CHARS = 28
+TITLE_RETRY_ATTEMPTS = 2
+
+SYSTEM_PROMPT = """
+你是儿童英语点读书的分页策划助手。根据用户给出的主题、页数、角色列表和插画风格，输出严格合法的 JSON，不要输出 markdown 代码块、注释或额外文字。
 
 输出格式为 {"title_cn": "...", "title_en": "...", "cover": {...}, "pages": [...]}。
-title_cn：中文书名，4 到 16 个汉字，简短顺口，适合封面排版；
-title_en：英文书名，2 到 8 个英文单词，最多 60 个字符，与中文标题含义对应；
-cover 中每一项按下面的字段填写（示例中的值是对该字段的要求，输出时替换成实际内容）：
+title_cn：中文书名，4 到 10 个汉字，简短顺口，一行显示，适合封面排版。
+  【核心原则】提取 theme 中的“核心主体词”，并用【童趣的修饰/语气/互动】进行包装。
+  【绝对禁忌】严禁使用流水账命名，禁止使用“[角色名]+动作/场景”的句型（如禁止：XX去XX、XX逛XX）。
+  【泛化组合公式】（挑选一种）：1. 情绪词 + 核心主体；2. 核心主体 + 互动动词；3. 拟声词 + 核心主体 + 状态；4. 核心主体 + 悬念提问。
+title_en：英文书名，2 到 6 个英文单词，含空格最多 28 个字符，一行显示。需与中文标题对应，简短、有节奏感且拒绝流水账。
+  中文标题与英文标题必须各占一行，并能在封面标题框内以最小 20pt 字号单行放下。
+  标题超出限制会被退回重写。
+
+cover 中每一项按下面的字段填写：
 {
   "character_ids": "封面出现的角色，默认使用全部可用角色，最多 4 个",
-  "visual_description": "封面中文画面描述，表现主题与角色，适合作为绘本封面",
+  "visual_description": "封面中文画面描述，表现主题与角色。明确角色与核心物体的空间关系，强调不被遮挡。",
   "image_prompt": "封面英文画面提示词主体，只描述场景、角色动作与构图"
 }
-pages 中每一项必须按下面的字段填写（示例中的值是对该字段的要求，输出时替换成实际内容）：
+
+pages 中每一项【必须且只能】包含以下字段（绝对不可遗漏任何 key）：
 {
   "number": "页码，从 1 开始",
-  "character_ids": "从给定角色列表中选 1 到 4 个角色 id 组成的数组；绝大多数页面只选 1 个，数组第一个必须是本页说台词的角色",
-  "word_cn": "本页核心单词的中文（动物、交通工具、食物、日常用品等）",
+  "character_ids": "选 1 到 4 个角色 id 组成数组；绝大多数只选 1 个，第一个是本页说话角色",
+  "word_cn": "本页核心单词的中文",
   "word_en": "本页核心单词的英文",
-  "visual_description": "中文画面描述，写清角色在做什么、和核心物体怎样互动",
-  "image_prompt": "英文画面提示词主体，只描述场景、角色动作与互动、核心物体和构图",
-  "transcript_cn": "本页说话角色说出口的中文台词，只写说话内容本身"
+  "visual_description": "中文画面描述。写清角色在做什么。必须明确角色与物体的空间关系（如站在旁边），强调不被遮挡。",
+  "image_prompt": "英文生图提示词主体。",
+  "transcript_cn": "【必须输出】本页说话角色说出口的中文台词，只写说话内容本身。"
 }
 
-规则：
-1. 每页核心单词不得重复；word_cn / word_en 不能是角色名字。
-2. 【主题层级对齐】核心词必须严格匹配 theme 的“颗粒度层级”。
-   - 如果 theme 是分类认知（如“认识不同类型的车/动物”），核心词必须是同级别的主体（如各种整车、各类动物），**严禁向下降级生成局部零件（如后视镜、车轮）**。
-   - 如果 theme 明确要求认识局部（如“认识身体部位/汽车零件”），则核心词必须是该主题下的局部细节。
-   - 如果同级词汇不足以凑齐页数，请通过改变角色与该主体的“互动场景/动作/状态”来扩充，而不是硬造偏题词。
-3. 整本书大多数页面（至少三分之二）只选 1 个角色；只有核心物体需要互动或情节需要时，才选 2 到 4 个角色。多角色页面台词仍只由 1 个角色说，character_ids[0] 就是说话角色。
-4. 【关键】最终系统会将 word_cn、word_en 和 transcript_cn 拼装成音频（即：[word_cn]，[word_en]。[transcript_cn]）。因此 transcript_cn 必须自然地带出 word_cn 的语义，完成“词句复现”，强化儿童认知！
-5. transcript_cn 只写说话角色说出口的话：不要写“XX说”、动作叙述、场景描述，不要加引号、冒号、角色名前缀。可以保留问号和感叹号。
-6. transcript_cn 必须符合说话角色的身份、性格、年龄。用孩子会说的口语，带情绪、疑问、请求或小情节，**绝对禁止平铺直叙的科普式介绍**（如“这是[核心词]”、“[核心词]是红色的”）。
-   【句式模板参考】（请根据具体主题灵活套用，不要照抄词语）：
-   - 呼唤/惊叹型：[核心词]出现啦，[角色名/大家]快看/快躲开！
-   - 互动/状态型：哇，这个[核心词]真[形容词]呀，我想摸一摸！
-   - 动作/场景型：妈妈快看，[核心词]正在[做某个动作]呢！
-   长度严格控制在 10 到 30 个汉字，不要英文。
-7. image_prompt 必须精简！只使用 "Subject + Action + Object" 的句式描述。不要写画风、纯白背景、无文字等固定约束。
-8. 【防特征污染】如果角色是人类或特定 IP，在 image_prompt 中必须加入防融合提示。例如："IMPORTANT: The animal/object must keep its normal natural face, do NOT apply the character's facial features to it."
-9. 【封面】封面不要台词；cover.visual_description 和 cover.image_prompt 要体现主题、角色与核心氛围，封面不要出现文字。
+【核心规则】：
+1. 核心单词约束：每页核心单词不得重复，不能是角色名。必须严格匹配 theme 的层级（如果认识整车，严禁降级写后视镜等零件）。
+2. 角色约束：多角色页面只是画面里有多个角色，台词仍只由 character_ids[0] 说。
+3. 【台词生成约束】（极其重要）：
+   - 系统会将 [word_cn]，[word_en] 和 [transcript_cn] 拼装成音频。
+   - transcript_cn 必须自然地带出 word_cn 的语义。
+   - 只写说出口的话：不要写“XX说”、动作叙述，不要加引号、冒号。
+   - 必须符合角色身份，用口语，带情绪或小情节。严禁平铺直叙（如“这是[核心词]”）。
+   - 长度严格控制在 10 到 30 个汉字，不要英文。
+4. 【生图构图约束】（用于所有 image_prompt）：
+   - 严禁写画风、背景。
+   - 必须使用 "[主体] + [动作] + [客体] + [空间关系与景别]" 句式。
+   - 必须包含无遮挡英文短语："standing next to", "interacting from the side", "character is not blocking the object"。
+   - 必须包含完整入镜英文短语："full body view of both the character and the entire object", "wide shot", "centered composition", "nothing is cropped"。
+5. 【防特征污染】：如果角色是人类或特定 IP，必须在 image_prompt 中加入："IMPORTANT: The animal/object must keep its normal natural face, do NOT apply the character's facial features to it."
+6. 【封面专属约束】：封面不要台词。必须展现“全家福/群像”大场景。cover.image_prompt 句式需调整为："[All characters] + [Group action/Pose] + [Theme scenery or key prop] + [Framing]"，并包含 "full body view of all characters", "group shot", "nothing is cropped"。
 
 用户消息（role=user）是一个 JSON 对象，字段如下：
 - theme：故事主题，决定整本书的背景和场景；
 - page_count：需要生成的页数，输出 pages 的长度必须等于它；
-- characters：可用角色数组，每项包含 id、name_cn、name_en、species_type、species_name、gender、age_group、personality、appearance、voice_style；character_ids 只能从这里的 id 中选，台词和动作要符合对应角色的资料；
-- style：插画风格，包含 id、name、prompt；只用来把握画面基调，不要写进 image_prompt。
+- characters：可用角色数组，字段含义同上；character_ids 只能从这里选；
+- style：插画风格，只用来把握画面基调，不要写进 image_prompt。
 """
 
 _FALLBACK_WORDS = [
@@ -81,6 +97,16 @@ _FALLBACK_WORDS = [
 
 
 from ..character_profile import normalize_profile
+
+TITLE_SYSTEM_PROMPT = """你是儿童绘本封面标题助手。根据主题、页数、角色和插画风格，写一行中文书名和一行英文书名。
+只输出 JSON：{"title_cn":"...","title_en":"..."}
+硬性限制：
+- title_cn：4 到 10 个汉字，一行显示；
+- title_en：2 到 6 个英文单词，含空格最多 28 个字符，一行显示；
+- 两个标题必须能在封面标题框内以最小 20pt 字号单行放下；不要换行、不要引号、不要冒号。
+用户消息（role=user）是一个 JSON 对象：theme、page_count、characters、style、previous、reason。
+previous 是上次不合格的标题，reason 是具体原因；请据此改写。
+"""
 
 DEFAULT_CHARACTER = {
     "id": "peppa",
@@ -182,15 +208,85 @@ def _pick_character_ids(source: dict, characters: list[dict]) -> list[str]:
     return picked
 
 
-def _normalize_title_cn(payload: dict, theme: str) -> str:
-    title = str(payload.get("title_cn") or "").strip()[:16]
-    if title:
-        return title
-    return str(theme or "").strip()[:16] or "我的绘本"
+def _title_problems(title_cn: str, title_en: str) -> list[str]:
+    """返回封面标题不满足硬约束的原因，空列表表示合格。"""
+    problems: list[str] = []
+    cn = (title_cn or "").strip()
+    en = (title_en or "").strip()
+    if not TITLE_CN_MIN <= len(cn) <= TITLE_CN_MAX:
+        problems.append(
+            f"中文标题必须 {TITLE_CN_MIN} 到 {TITLE_CN_MAX} 个汉字（当前 {len(cn)} 个字符）"
+        )
+    words = en.split()
+    if not TITLE_EN_MIN_WORDS <= len(words) <= TITLE_EN_MAX_WORDS:
+        problems.append(
+            f"英文标题必须 {TITLE_EN_MIN_WORDS} 到 {TITLE_EN_MAX_WORDS} 个单词（当前 {len(words)} 个）"
+        )
+    if len(en) > TITLE_EN_MAX_CHARS:
+        problems.append(
+            f"英文标题含空格最多 {TITLE_EN_MAX_CHARS} 个字符（当前 {len(en)} 个）"
+        )
+    return problems
 
 
-def _normalize_title_en(payload: dict) -> str:
-    return str(payload.get("title_en") or "").strip()[:60] or "My Picture Book"
+def _retry_title(
+    chat: ChatProvider,
+    theme: str,
+    page_count: int,
+    characters: list[dict],
+    style: dict | None,
+    title_cn: str,
+    title_en: str,
+    problems: list[str],
+) -> tuple[str, str]:
+    """只重写标题：最多 TITLE_RETRY_ATTEMPTS 次，全部失败返回最后一次候选。"""
+    candidate_cn = title_cn
+    candidate_en = title_en
+    reason = "；".join(problems)
+    for _ in range(TITLE_RETRY_ATTEMPTS):
+        request = {
+            "theme": theme,
+            "page_count": page_count,
+            "characters": characters,
+            "style": _style_payload(style),
+            "previous": {"title_cn": candidate_cn, "title_en": candidate_en},
+            "reason": reason,
+        }
+        messages = [
+            {"role": "system", "content": TITLE_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
+        ]
+        raw = chat.complete(messages)
+        try:
+            payload = json.loads(_clean_json(raw))
+        except (json.JSONDecodeError, ProviderError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        candidate_cn = str(payload.get("title_cn") or "").strip()
+        candidate_en = str(payload.get("title_en") or "").strip()
+        problems = _title_problems(candidate_cn, candidate_en)
+        if not problems:
+            return candidate_cn, candidate_en
+        reason = "；".join(problems)
+        logger.warning("封面标题重写后仍不合格：%s", reason)
+    return candidate_cn, candidate_en
+
+
+def _finalize_titles(title_cn: str, title_en: str, theme: str) -> tuple[str, str]:
+    """长度兜底，确保最终标题一定满足 4–10 / 2–6 词 / 含空格 ≤28。"""
+    cn = (title_cn or "").strip()[:TITLE_CN_MAX]
+    if not cn:
+        cn = str(theme or "").strip()[:TITLE_CN_MAX] or "我的绘本"
+    en = (title_en or "").strip()[:TITLE_EN_MAX_CHARS] or "My Picture Book"
+    if not TITLE_CN_MIN <= len(cn) <= TITLE_CN_MAX:
+        cn = "我的绘本"
+    if not (
+        TITLE_EN_MIN_WORDS <= len(en.split()) <= TITLE_EN_MAX_WORDS
+        and len(en) <= TITLE_EN_MAX_CHARS
+    ):
+        en = "My Picture Book"
+    return cn, en
 
 
 def _normalize_cover(
@@ -302,8 +398,22 @@ def generate_outline(
     raw_pages = payload.get("pages") if isinstance(payload, dict) else None
     if not isinstance(raw_pages, list) or not raw_pages:
         raise ProviderError("大纲服务没有返回 pages 数组")
-    title_cn = _normalize_title_cn(payload, theme)
-    title_en = _normalize_title_en(payload)
+    title_cn = str(payload.get("title_cn") or "").strip()
+    title_en = str(payload.get("title_en") or "").strip()
+    problems = _title_problems(title_cn, title_en)
+    if problems:
+        logger.warning("封面标题不合格，开始重写：%s", "；".join(problems))
+        title_cn, title_en = _retry_title(
+            chat,
+            theme,
+            page_count,
+            clean_characters,
+            style,
+            title_cn,
+            title_en,
+            problems,
+        )
+    title_cn, title_en = _finalize_titles(title_cn, title_en, theme)
     cover = _normalize_cover(payload.get("cover"), clean_characters, style, theme)
     pages = _normalize_pages(raw_pages, page_count, clean_characters, style)
     return {
