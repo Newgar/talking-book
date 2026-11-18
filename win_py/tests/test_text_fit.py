@@ -1,4 +1,4 @@
-"""文字自适应验收：空 run 不干扰字号、可用宽度扣内边距、封面按 3 行缩字。"""
+"""文字自适应验收：空 run 不干扰字号、可用宽度扣内边距、封面标题单行且不低于 20pt。"""
 
 from __future__ import annotations
 
@@ -15,12 +15,9 @@ for extra in (WIN_PY, WIN_PY / "scripts"):
 from core.docx_template import NS, load_template, run_text  # noqa: E402
 from core.style import FontStyle, TemplateStyle, apply_style  # noqa: E402
 from core.text_fit import (  # noqa: E402
-    COVER_MAX_LINES,
-    FIT_MARGIN,
     available_width_pt,
     box_width_pt,
-    enable_wrap,
-    estimate_width_pt,
+    enable_single_line,
     run_size_pt,
     shrink_to_fit,
 )
@@ -36,6 +33,8 @@ OVERLONG_TITLE = (
 COVER_STYLE = TemplateStyle(
     cover_en=FontStyle(size_pt=26), cover_cn=FontStyle(size_pt=26)
 )
+# 封面标题最小 20pt → 40 半点
+COVER_MIN_HALF_POINTS = 40
 
 
 def _is_latin(text: str) -> bool:
@@ -75,58 +74,56 @@ class TextFitTest(unittest.TestCase):
         self.assertEqual(run_size_pt(paragraph), 26.0)
         self.assertEqual(int(round(run_size_pt(paragraph) * 2)), 52)
 
-    def test_enable_wrap_sets_square_and_no_autofit(self) -> None:
-        """封面文字框改为自动换行，并固定框高（不 spAutoFit / normAutofit）。"""
+    def test_enable_single_line_disables_wrap(self) -> None:
+        """封面标题框不换行、不自动长高，框高保持模板原值。"""
         shape = self.shape_of(self.cover_paragraph("latin"))
         body_pr = shape.find("wps:bodyPr", NS)
         self.assertIsNotNone(body_pr)
-        self.assertEqual(body_pr.get("wrap"), "none")
+        # 模板原样是 spAutoFit（Word 会随文字自动长高），必须被换掉
         self.assertIsNotNone(body_pr.find("a:spAutoFit", NS))
+        ext = shape.find("wps:spPr/a:xfrm/a:ext", NS)
+        before = (ext.get("cx"), ext.get("cy"))
 
-        enable_wrap(shape)
+        enable_single_line(shape)
 
-        self.assertEqual(body_pr.get("wrap"), "square")
+        self.assertEqual(body_pr.get("wrap"), "none")
         self.assertIsNotNone(body_pr.find("a:noAutofit", NS))
         self.assertIsNone(body_pr.find("a:spAutoFit", NS))
         self.assertIsNone(body_pr.find("a:normAutofit", NS))
+        self.assertEqual((ext.get("cx"), ext.get("cy")), before)
 
-    def test_shrink_long_cover_title(self) -> None:
-        """默认单行缩字（内页行为）保持不变。"""
+    def test_long_cover_title_shrinks_but_not_below_20pt(self) -> None:
+        """长标题按单行缩字，但不会缩到 20pt 以下。"""
         paragraph = self.cover_paragraph("latin")
         width = available_width_pt(self.shape_of(paragraph))
         self.assertIsNotNone(width)
-        half_points = shrink_to_fit(paragraph, LONG_TITLE, width)
+        half_points = shrink_to_fit(
+            paragraph, LONG_TITLE, width, max_lines=1, min_size_pt=20
+        )
         self.assertIsNotNone(half_points)
+        self.assertGreaterEqual(half_points, COVER_MIN_HALF_POINTS)
         self.assertLess(half_points, 52)
 
-    def test_shrink_uses_three_line_budget(self) -> None:
-        """3 行预算下：缩字后仍要放得进 3 行，且字号比单行预算更大。"""
-        self.assertEqual(COVER_MAX_LINES, 3)
+    def test_overlong_cover_title_stops_at_20pt(self) -> None:
+        """超长标题也只缩到 20pt，不再靠换行兜底。"""
         paragraph = self.cover_paragraph("latin")
         width = available_width_pt(self.shape_of(paragraph))
         self.assertIsNotNone(width)
-
-        one_line = shrink_to_fit(paragraph, OVERLONG_TITLE, width)
-        self.assertIsNotNone(one_line)
-
-        paragraph = self.cover_paragraph("latin")
-        three_lines = shrink_to_fit(paragraph, OVERLONG_TITLE, width, max_lines=3)
-        self.assertIsNotNone(three_lines)
-        self.assertGreater(three_lines, one_line)
-        self.assertLessEqual(
-            estimate_width_pt(OVERLONG_TITLE, three_lines / 2),
-            width * FIT_MARGIN * 3,
+        half_points = shrink_to_fit(
+            paragraph, OVERLONG_TITLE, width, max_lines=1, min_size_pt=20
         )
+        self.assertIsNotNone(half_points)
+        self.assertEqual(half_points, COVER_MIN_HALF_POINTS)
 
-    def test_three_line_budget_keeps_long_title_size(self) -> None:
-        """长标题在 3 行预算内放得下时不缩字。"""
+    def test_default_floor_is_eight_pt(self) -> None:
+        """不传 min_size_pt 时下限仍是 fit_floor_pt（8pt）。"""
         paragraph = self.cover_paragraph("latin")
         width = available_width_pt(self.shape_of(paragraph))
         self.assertIsNotNone(width)
-        self.assertLessEqual(
-            estimate_width_pt(LONG_TITLE, 26.0), width * FIT_MARGIN * 3
-        )
-        self.assertIsNone(shrink_to_fit(paragraph, LONG_TITLE, width, max_lines=3))
+        half_points = shrink_to_fit(paragraph, OVERLONG_TITLE, width, max_lines=1)
+        self.assertIsNotNone(half_points)
+        self.assertGreaterEqual(half_points, 16)
+        self.assertLess(half_points, COVER_MIN_HALF_POINTS)
 
     def test_available_width_excludes_insets(self) -> None:
         paragraph = self.cover_paragraph("latin")
@@ -142,7 +139,9 @@ class TextFitTest(unittest.TestCase):
     def test_short_text_keeps_original_size(self) -> None:
         paragraph = self.cover_paragraph("latin")
         width = available_width_pt(self.shape_of(paragraph))
-        self.assertIsNone(shrink_to_fit(paragraph, "Zoo", width))
+        self.assertIsNone(
+            shrink_to_fit(paragraph, "Zoo", width, max_lines=1, min_size_pt=20)
+        )
 
 
 if __name__ == "__main__":

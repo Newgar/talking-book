@@ -192,37 +192,30 @@ class ExportDocxTest(unittest.TestCase):
                 result.append(body_pr)
         return result
 
-    def test_long_cover_title_is_shrunk(self) -> None:
+    def test_long_cover_title_stays_single_line_at_20pt(self) -> None:
         out = self._render_cover(
             "long_cover", "NiuNiu Visits the Car Museum", "妞妞逛汽车博物馆"
         )
-        texts, _sizes = self._cover_runs(out)
+        texts, sizes = self._cover_runs(out)
         joined = "".join(texts)
-        # 标题文字必须完整保留，不再截断加省略号
+        # 标题文字必须完整保留，不截断、不加省略号
         latin = "".join(t for t in texts if is_latin(t)).strip()
         self.assertEqual(latin, "NiuNiu Visits the Car Museum")
         self.assertNotIn("…", joined)
-        # 封面文字框改为按宽度自动换行
+        self.assertIn("妞妞逛汽车博物馆", joined)
+
+        # 封面文字框不换行、不自适应长高
         body_prs = self._cover_body_prs(out)
         self.assertTrue(body_prs)
         for body_pr in body_prs:
-            self.assertEqual(body_pr.get("wrap"), "square")
+            self.assertEqual(body_pr.get("wrap"), "none")
+            self.assertIsNotNone(body_pr.find(f"{{{NS['a']}}}noAutofit"))
+            self.assertIsNone(body_pr.find(f"{{{NS['a']}}}normAutofit"))
+            self.assertIsNone(body_pr.find(f"{{{NS['a']}}}spAutoFit"))
 
-    def test_overlong_cover_title_wraps_without_truncation(self) -> None:
-        long_en = (
-            "NiuNiu Visits the Amazing Car Museum With All Her Best Friends "
-            "and Her Little Brother Today"
-        )
-        out = self._render_cover("huge_cover", long_en, "妞妞逛汽车博物馆")
-        texts, sizes = self._cover_runs(out)
-        joined = "".join(texts)
-        # 超长标题也完整保留：换行 + 按最多 3 行缩字，不截断
-        self.assertEqual("".join(t for t in texts if is_latin(t)).strip(), long_en)
-        self.assertNotIn("…", joined)
-        self.assertIn("妞妞逛汽车博物馆", joined)
+        # 单行缩字的下限是 20pt（40 半点）
         self.assertTrue(sizes)
-        # 3 行预算仍可能触发缩字（模板封面标题默认 26pt）
-        self.assertLess(max(sizes), 52)
+        self.assertGreaterEqual(min(sizes), 40)
 
     def test_cover_image_is_not_cropped(self) -> None:
         cover, pages = self._book(2)

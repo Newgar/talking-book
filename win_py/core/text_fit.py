@@ -1,8 +1,8 @@
 """文字宽度估算与自适应。
 
-优先依赖 Word 的 `normAutofit`（文本框溢出时自动缩字），
-再用一个保守的字符宽度估算做兜底，避免长单词（Polar Bear / Flamingo）溢出。
-封面文字框允许换行，按"最多 3 行"估算；内页仍按单行估算。
+封面标题一律单行：文本框不换行、框高固定，按宽度估算缩字，最小 20pt。
+内页同样单行缩字，最小 8pt。
+优先依赖一个保守的字符宽度估算做兜底，避免长单词（Polar Bear / Flamingo）溢出。
 """
 
 from __future__ import annotations
@@ -19,18 +19,16 @@ FIT_MARGIN = 0.95
 # 硬下限 4pt，实际不缩到 8pt 以下
 MIN_FONT_PT = 4.0
 RECOMMENDED_MIN_FONT_PT = 8.0
-# 封面标题最多占几行（文字框高度够放 2–3 行）
-COVER_MAX_LINES = 3
 # 文本框自适应节点：只能保留一个，且顺序会互相覆盖
 AUTOFIT_TAGS = ("spAutoFit", "normAutofit", "noAutofit")
 
 
-def enable_wrap(shape) -> None:
-    """让文本框按宽度自动换行，并关闭形状自适应，避免文本框向下长高。"""
+def enable_single_line(shape) -> None:
+    """让文本框只排一行：不换行、不随文字缩放，框高保持模板原值。"""
     body_pr = shape.find("wps:bodyPr", NS)
     if body_pr is None:
         body_pr = etree.SubElement(shape, q("wps", "bodyPr"))
-    body_pr.set("wrap", "square")
+    body_pr.set("wrap", "none")
     for child in list(body_pr):
         if not isinstance(child.tag, str):
             continue
@@ -40,7 +38,11 @@ def enable_wrap(shape) -> None:
 
 
 def ensure_autofit(paragraph) -> int:
-    """给段落内每个文本框加 normAutofit，返回处理的文本框数量。"""
+    """给段落内还没设自适应的文本框加 normAutofit，返回处理的文本框数量。
+
+    封面标题框已经由 `enable_single_line` 设成 `noAutofit`，这里保持不动，
+    否则 Word 的自动缩字会盖掉我们算好的字号。
+    """
     count = 0
     for txbx in paragraph.findall(".//wps:txbx", NS):
         shape = txbx.getparent()
@@ -183,10 +185,11 @@ def shrink_to_fit(
     width_pt: float | None,
     margin: float = FIT_MARGIN,
     max_lines: int = 1,
+    min_size_pt: float | None = None,
 ) -> int | None:
     """估算宽度，可能溢出时缩字号。返回新的半点值，未改动则为 None。
 
-    max_lines > 1 时按"最多 max_lines 行"给预算，允许文字换行显示。
+    默认按单行给预算；`min_size_pt` 指定收缩下限（不传则用 `fit_floor_pt`）。
     """
     if not text or width_pt is None or width_pt <= 0:
         return None
@@ -198,7 +201,8 @@ def shrink_to_fit(
     if estimated <= budget:
         return None
     ratio = budget / estimated
-    target = max(size_pt * ratio, fit_floor_pt(size_pt))
+    floor = fit_floor_pt(size_pt) if min_size_pt is None else min_size_pt
+    target = max(size_pt * ratio, floor)
     return set_run_size(paragraph, min(target, size_pt))
 
 

@@ -27,9 +27,8 @@ from .docx_template import (
     run_text,
 )
 from .text_fit import (
-    COVER_MAX_LINES,
     available_width_pt,
-    enable_wrap,
+    enable_single_line,
     ensure_autofit,
     shrink_to_fit,
 )
@@ -151,8 +150,8 @@ def render(
     cover_unit = clone_unit(template.cover_unit)
     if style is not None:
         apply_style(cover_unit[0], style, "cover")
-    # 封面文字框允许换行，按最多 3 行缩字，标题文字不截断
-    _fill_sheet(cover_unit[0], [cover], registry, report, autofit, allow_wrap=True)
+    # 封面标题单行渲染：不换行、框高固定，最小 20pt
+    _fill_sheet(cover_unit[0], [cover], registry, report, autofit, cover_title=True)
     for el in cover_unit:
         body.append(el)
     report.sheets += 1
@@ -204,7 +203,7 @@ def _fill_sheet(
     registry: ImageRegistry,
     report: RenderReport,
     autofit: bool,
-    allow_wrap: bool = False,
+    cover_title: bool = False,
 ) -> None:
     blips = paragraph.findall(".//a:blip", NS)
     if len(blips) != len(slots):
@@ -234,7 +233,7 @@ def _fill_sheet(
     for index, slot in enumerate(slots):
         if index >= len(boxes):
             break
-        _apply_text(boxes[index], slot, report, autofit, allow_wrap)
+        _apply_text(boxes[index], slot, report, autofit, cover_title)
 
     if autofit:
         ensure_autofit(paragraph)
@@ -258,15 +257,15 @@ def _apply_text(
     slot: Slot,
     report: RenderReport,
     autofit: bool,
-    allow_wrap: bool = False,
+    cover_title: bool = False,
 ) -> None:
     en = "" if slot.blank else (slot.en or "").strip()
     cn = "" if slot.blank else (slot.cn or "").strip()
     shape = box.getparent().getparent()
-    if allow_wrap:
-        enable_wrap(shape)
+    if cover_title:
+        # 封面标题固定单行：不换行、不自动长高，缩字下限 20pt
+        enable_single_line(shape)
     width = available_width_pt(shape)
-    max_lines = COVER_MAX_LINES if allow_wrap else 1
     found_en = found_cn = False
 
     for paragraph in box.findall("w:p", NS):
@@ -281,10 +280,15 @@ def _apply_text(
 
         _rewrite_paragraph(paragraph, en if has_en else None, cn if has_cn else None)
         if autofit:
+            min_size = 20 if cover_title else None
             if has_en and en:
-                shrink_to_fit(paragraph, en, width, max_lines=max_lines)
+                shrink_to_fit(
+                    paragraph, en, width, max_lines=1, min_size_pt=min_size
+                )
             if has_cn and cn:
-                shrink_to_fit(paragraph, cn, width, max_lines=max_lines)
+                shrink_to_fit(
+                    paragraph, cn, width, max_lines=1, min_size_pt=min_size
+                )
 
     label = slot.label or en or cn or "空白页"
     if en and not found_en:
