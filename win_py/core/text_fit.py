@@ -2,6 +2,7 @@
 
 优先依赖 Word 的 `normAutofit`（文本框溢出时自动缩字），
 再用一个保守的字符宽度估算做兜底，避免长单词（Polar Bear / Flamingo）溢出。
+封面文字框允许换行，按"最多 3 行"估算；内页仍按单行估算。
 """
 
 from __future__ import annotations
@@ -18,7 +19,24 @@ FIT_MARGIN = 0.95
 # 硬下限 4pt，实际不缩到 8pt 以下
 MIN_FONT_PT = 4.0
 RECOMMENDED_MIN_FONT_PT = 8.0
-ELLIPSIS = "…"
+# 封面标题最多占几行（文字框高度够放 2–3 行）
+COVER_MAX_LINES = 3
+# 文本框自适应节点：只能保留一个，且顺序会互相覆盖
+AUTOFIT_TAGS = ("spAutoFit", "normAutofit", "noAutofit")
+
+
+def enable_wrap(shape) -> None:
+    """让文本框按宽度自动换行，并关闭形状自适应，避免文本框向下长高。"""
+    body_pr = shape.find("wps:bodyPr", NS)
+    if body_pr is None:
+        body_pr = etree.SubElement(shape, q("wps", "bodyPr"))
+    body_pr.set("wrap", "square")
+    for child in list(body_pr):
+        if not isinstance(child.tag, str):
+            continue
+        if etree.QName(child).localname in AUTOFIT_TAGS:
+            body_pr.remove(child)
+    etree.SubElement(body_pr, q("a", "noAutofit"))
 
 
 def ensure_autofit(paragraph) -> int:
@@ -160,43 +178,27 @@ def fit_floor_pt(size_pt: float) -> float:
 
 
 def shrink_to_fit(
-    paragraph, text: str, width_pt: float | None, margin: float = FIT_MARGIN
+    paragraph,
+    text: str,
+    width_pt: float | None,
+    margin: float = FIT_MARGIN,
+    max_lines: int = 1,
 ) -> int | None:
-    """估算宽度，可能溢出时缩字号。返回新的半点值，未改动则为 None。"""
+    """估算宽度，可能溢出时缩字号。返回新的半点值，未改动则为 None。
+
+    max_lines > 1 时按"最多 max_lines 行"给预算，允许文字换行显示。
+    """
     if not text or width_pt is None or width_pt <= 0:
         return None
     size_pt = run_size_pt(paragraph)
     if not size_pt:
         return None
     estimated = estimate_width_pt(text, size_pt)
-    if estimated <= width_pt * margin:
+    budget = width_pt * margin * max(max_lines, 1)
+    if estimated <= budget:
         return None
-    ratio = width_pt * margin / estimated
+    ratio = budget / estimated
     target = max(size_pt * ratio, fit_floor_pt(size_pt))
     return set_run_size(paragraph, min(target, size_pt))
 
-
-def truncate_to_width(
-    text: str, size_pt: float, width_pt: float | None, suffix: str = ELLIPSIS
-) -> str:
-    """按估算宽度截断文字并补省略号；放得下则原样返回。"""
-    if not text or width_pt is None or width_pt <= 0 or size_pt <= 0:
-        return text
-    if estimate_width_pt(text, size_pt) <= width_pt:
-        return text
-
-    budget = width_pt / size_pt - char_em(suffix)
-    if budget <= 0:
-        return suffix
-
-    used = 0.0
-    kept: list[str] = []
-    for ch in text:
-        if used + char_em(ch) > budget:
-            break
-        used += char_em(ch)
-        kept.append(ch)
-    if not kept:
-        return suffix
-    return "".join(kept).rstrip() + suffix
 

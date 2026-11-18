@@ -1,4 +1,4 @@
-"""文字自适应验收：空 run 不干扰字号、可用宽度扣内边距、长标题缩字与截断。"""
+"""文字自适应验收：空 run 不干扰字号、可用宽度扣内边距、封面按 3 行缩字。"""
 
 from __future__ import annotations
 
@@ -15,18 +15,24 @@ for extra in (WIN_PY, WIN_PY / "scripts"):
 from core.docx_template import NS, load_template, run_text  # noqa: E402
 from core.style import FontStyle, TemplateStyle, apply_style  # noqa: E402
 from core.text_fit import (  # noqa: E402
+    COVER_MAX_LINES,
+    FIT_MARGIN,
     available_width_pt,
     box_width_pt,
+    enable_wrap,
     estimate_width_pt,
     run_size_pt,
     shrink_to_fit,
-    truncate_to_width,
 )
 
 TEMPLATE = (
     Path(__file__).resolve().parents[2] / "templates" / "peppa-zoo" / "template_clean.docx"
 )
 LONG_TITLE = "NiuNiu Visits the Car Museum"
+OVERLONG_TITLE = (
+    "NiuNiu Visits the Amazing Car Museum With All Her Best Friends "
+    "and Her Little Brother Today"
+)
 COVER_STYLE = TemplateStyle(
     cover_en=FontStyle(size_pt=26), cover_cn=FontStyle(size_pt=26)
 )
@@ -69,13 +75,58 @@ class TextFitTest(unittest.TestCase):
         self.assertEqual(run_size_pt(paragraph), 26.0)
         self.assertEqual(int(round(run_size_pt(paragraph) * 2)), 52)
 
+    def test_enable_wrap_sets_square_and_no_autofit(self) -> None:
+        """封面文字框改为自动换行，并固定框高（不 spAutoFit / normAutofit）。"""
+        shape = self.shape_of(self.cover_paragraph("latin"))
+        body_pr = shape.find("wps:bodyPr", NS)
+        self.assertIsNotNone(body_pr)
+        self.assertEqual(body_pr.get("wrap"), "none")
+        self.assertIsNotNone(body_pr.find("a:spAutoFit", NS))
+
+        enable_wrap(shape)
+
+        self.assertEqual(body_pr.get("wrap"), "square")
+        self.assertIsNotNone(body_pr.find("a:noAutofit", NS))
+        self.assertIsNone(body_pr.find("a:spAutoFit", NS))
+        self.assertIsNone(body_pr.find("a:normAutofit", NS))
+
     def test_shrink_long_cover_title(self) -> None:
+        """默认单行缩字（内页行为）保持不变。"""
         paragraph = self.cover_paragraph("latin")
         width = available_width_pt(self.shape_of(paragraph))
         self.assertIsNotNone(width)
         half_points = shrink_to_fit(paragraph, LONG_TITLE, width)
         self.assertIsNotNone(half_points)
         self.assertLess(half_points, 52)
+
+    def test_shrink_uses_three_line_budget(self) -> None:
+        """3 行预算下：缩字后仍要放得进 3 行，且字号比单行预算更大。"""
+        self.assertEqual(COVER_MAX_LINES, 3)
+        paragraph = self.cover_paragraph("latin")
+        width = available_width_pt(self.shape_of(paragraph))
+        self.assertIsNotNone(width)
+
+        one_line = shrink_to_fit(paragraph, OVERLONG_TITLE, width)
+        self.assertIsNotNone(one_line)
+
+        paragraph = self.cover_paragraph("latin")
+        three_lines = shrink_to_fit(paragraph, OVERLONG_TITLE, width, max_lines=3)
+        self.assertIsNotNone(three_lines)
+        self.assertGreater(three_lines, one_line)
+        self.assertLessEqual(
+            estimate_width_pt(OVERLONG_TITLE, three_lines / 2),
+            width * FIT_MARGIN * 3,
+        )
+
+    def test_three_line_budget_keeps_long_title_size(self) -> None:
+        """长标题在 3 行预算内放得下时不缩字。"""
+        paragraph = self.cover_paragraph("latin")
+        width = available_width_pt(self.shape_of(paragraph))
+        self.assertIsNotNone(width)
+        self.assertLessEqual(
+            estimate_width_pt(LONG_TITLE, 26.0), width * FIT_MARGIN * 3
+        )
+        self.assertIsNone(shrink_to_fit(paragraph, LONG_TITLE, width, max_lines=3))
 
     def test_available_width_excludes_insets(self) -> None:
         paragraph = self.cover_paragraph("latin")
@@ -92,20 +143,6 @@ class TextFitTest(unittest.TestCase):
         paragraph = self.cover_paragraph("latin")
         width = available_width_pt(self.shape_of(paragraph))
         self.assertIsNone(shrink_to_fit(paragraph, "Zoo", width))
-
-    def test_truncate_to_width(self) -> None:
-        truncated = truncate_to_width(LONG_TITLE, 8.0, 60.0)
-        self.assertTrue(truncated.endswith("…"))
-        self.assertLessEqual(estimate_width_pt(truncated, 8.0), 60.0)
-        # 放得下时原样返回，不加省略号
-        self.assertEqual(truncate_to_width("Zoo", 26.0, 200.0), "Zoo")
-
-    def test_truncate_reports_overflow_only(self) -> None:
-        """截断结果重新估算后必须真的放得下（含省略号宽度）。"""
-        width = 120.0
-        truncated = truncate_to_width("NiuNiu Visits the Car Museum", 26.0, width)
-        self.assertLess(estimate_width_pt(truncated, 26.0), width)
-        self.assertTrue(truncated.startswith("NiuNiu"))
 
 
 if __name__ == "__main__":

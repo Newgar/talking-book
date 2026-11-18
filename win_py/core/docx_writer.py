@@ -27,14 +27,11 @@ from .docx_template import (
     run_text,
 )
 from .text_fit import (
-    ELLIPSIS,
-    FIT_MARGIN,
+    COVER_MAX_LINES,
     available_width_pt,
+    enable_wrap,
     ensure_autofit,
-    estimate_width_pt,
-    run_size_pt,
     shrink_to_fit,
-    truncate_to_width,
 )
 from .style import TemplateStyle, apply_style
 
@@ -154,8 +151,8 @@ def render(
     cover_unit = clone_unit(template.cover_unit)
     if style is not None:
         apply_style(cover_unit[0], style, "cover")
-    # 封面文字框 wrap="none" 不会换行，缩到最小字号还超宽时允许截断
-    _fill_sheet(cover_unit[0], [cover], registry, report, autofit, allow_truncate=True)
+    # 封面文字框允许换行，按最多 3 行缩字，标题文字不截断
+    _fill_sheet(cover_unit[0], [cover], registry, report, autofit, allow_wrap=True)
     for el in cover_unit:
         body.append(el)
     report.sheets += 1
@@ -207,7 +204,7 @@ def _fill_sheet(
     registry: ImageRegistry,
     report: RenderReport,
     autofit: bool,
-    allow_truncate: bool = False,
+    allow_wrap: bool = False,
 ) -> None:
     blips = paragraph.findall(".//a:blip", NS)
     if len(blips) != len(slots):
@@ -237,7 +234,7 @@ def _fill_sheet(
     for index, slot in enumerate(slots):
         if index >= len(boxes):
             break
-        _apply_text(boxes[index], slot, report, autofit, allow_truncate)
+        _apply_text(boxes[index], slot, report, autofit, allow_wrap)
 
     if autofit:
         ensure_autofit(paragraph)
@@ -261,12 +258,15 @@ def _apply_text(
     slot: Slot,
     report: RenderReport,
     autofit: bool,
-    allow_truncate: bool = False,
+    allow_wrap: bool = False,
 ) -> None:
     en = "" if slot.blank else (slot.en or "").strip()
     cn = "" if slot.blank else (slot.cn or "").strip()
     shape = box.getparent().getparent()
+    if allow_wrap:
+        enable_wrap(shape)
     width = available_width_pt(shape)
+    max_lines = COVER_MAX_LINES if allow_wrap else 1
     found_en = found_cn = False
 
     for paragraph in box.findall("w:p", NS):
@@ -282,35 +282,15 @@ def _apply_text(
         _rewrite_paragraph(paragraph, en if has_en else None, cn if has_cn else None)
         if autofit:
             if has_en and en:
-                shrink_to_fit(paragraph, en, width)
+                shrink_to_fit(paragraph, en, width, max_lines=max_lines)
             if has_cn and cn:
-                shrink_to_fit(paragraph, cn, width)
-        if autofit and allow_truncate and has_en and en:
-            _truncate_latin(paragraph, en, width)
+                shrink_to_fit(paragraph, cn, width, max_lines=max_lines)
 
     label = slot.label or en or cn or "空白页"
     if en and not found_en:
         report.warnings.append(f"{label}: 没有可用的英文文字框")
     if cn and not found_cn:
         report.warnings.append(f"{label}: 没有可用的中文文字框")
-
-
-def _truncate_latin(paragraph, text: str, width: float | None) -> None:
-    """封面专用：缩到最小字号仍超宽时截断英文并加省略号。
-
-    中英同段时只重写英文 run，中文 run 原样保留。
-    """
-    if width is None or width <= 0:
-        return
-    size_pt = run_size_pt(paragraph)
-    if not size_pt:
-        return
-    if estimate_width_pt(text, size_pt) <= width * FIT_MARGIN:
-        return
-    shorter = truncate_to_width(text, size_pt, width * FIT_MARGIN)
-    if not shorter.endswith(ELLIPSIS):
-        return
-    _rewrite_paragraph(paragraph, shorter, None)
 
 
 def _run_class(text: str) -> str:

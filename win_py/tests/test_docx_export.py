@@ -71,6 +71,10 @@ def cover_paragraph(docx: Path):
     raise AssertionError("导出文件里没有封面段落")
 
 
+def is_latin(text: str) -> bool:
+    return any(("A" <= ch <= "Z") or ("a" <= ch <= "z") for ch in text)
+
+
 @unittest.skipUnless(TEMPLATE.is_file(), f"缺少模板：{TEMPLATE}")
 class ExportDocxTest(unittest.TestCase):
     @classmethod
@@ -175,17 +179,36 @@ class ExportDocxTest(unittest.TestCase):
                 sizes.append(int(sz.get(f"{{{NS['w']}}}val")))
         return texts, sizes
 
+    @staticmethod
+    def _cover_body_prs(docx: Path) -> list:
+        """封面里带文字的文本框的 bodyPr（换行/自适应设置在这里）。"""
+        result = []
+        for box in cover_paragraph(docx).findall(".//wps:txbx/w:txbxContent", NS):
+            text = "".join(node.text or "" for node in box.findall(".//w:t", NS))
+            if not text.strip():
+                continue
+            body_pr = box.getparent().getparent().find("wps:bodyPr", NS)
+            if body_pr is not None:
+                result.append(body_pr)
+        return result
+
     def test_long_cover_title_is_shrunk(self) -> None:
         out = self._render_cover(
             "long_cover", "NiuNiu Visits the Car Museum", "妞妞逛汽车博物馆"
         )
-        texts, sizes = self._cover_runs(out)
-        self.assertIn("NiuNiu", "".join(texts))
-        self.assertTrue(sizes)
-        # 空 run 的 2pt 不再干扰判断，长标题必须缩到 26pt（52 半点）以下
-        self.assertLess(max(sizes), 52)
+        texts, _sizes = self._cover_runs(out)
+        joined = "".join(texts)
+        # 标题文字必须完整保留，不再截断加省略号
+        latin = "".join(t for t in texts if is_latin(t)).strip()
+        self.assertEqual(latin, "NiuNiu Visits the Car Museum")
+        self.assertNotIn("…", joined)
+        # 封面文字框改为按宽度自动换行
+        body_prs = self._cover_body_prs(out)
+        self.assertTrue(body_prs)
+        for body_pr in body_prs:
+            self.assertEqual(body_pr.get("wrap"), "square")
 
-    def test_overlong_cover_title_is_truncated(self) -> None:
+    def test_overlong_cover_title_wraps_without_truncation(self) -> None:
         long_en = (
             "NiuNiu Visits the Amazing Car Museum With All Her Best Friends "
             "and Her Little Brother Today"
@@ -193,12 +216,12 @@ class ExportDocxTest(unittest.TestCase):
         out = self._render_cover("huge_cover", long_en, "妞妞逛汽车博物馆")
         texts, sizes = self._cover_runs(out)
         joined = "".join(texts)
-        # 缩到最小字号仍放不下时截断英文并加省略号；中文原样保留
-        self.assertIn("…", joined)
+        # 超长标题也完整保留：换行 + 按最多 3 行缩字，不截断
+        self.assertEqual("".join(t for t in texts if is_latin(t)).strip(), long_en)
+        self.assertNotIn("…", joined)
         self.assertIn("妞妞逛汽车博物馆", joined)
-        # 截断后仍以英文标题开头（截断发生在英文 run 内部）
-        latin = "".join(t for t in texts if any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in t))
-        self.assertTrue(latin.startswith("NiuNiu"))
+        self.assertTrue(sizes)
+        # 3 行预算仍可能触发缩字（模板封面标题默认 26pt）
         self.assertLess(max(sizes), 52)
 
     def test_cover_image_is_not_cropped(self) -> None:
