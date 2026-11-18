@@ -1820,3 +1820,62 @@ button {
     flex-direction: column;
   }
 }
+
+.recorder-modal {
+  width: min(620px, 100%);
+}
+
+.recorder-script {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fbf8f2;
+  color: #3c3a35;
+  line-height: 1.9;
+  white-space: pre-wrap;
+}
+
+.recorder-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 64px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: var(--surface-2);
+}
+
+.recorder-bar {
+  width: 6px;
+  min-height: 4px;
+  border-radius: 3px;
+  background: var(--line);
+  transition: height 120ms ease, background 200ms ease;
+}
+
+.recorder-bar.active {
+  background: var(--accent);
+}
+
+.recorder-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.recorder-status-live {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.recorder-message {
+  color: var(--red);
+  font-size: 13px;
+}
+
+.recorder-preview {
+  width: 100%;
+}

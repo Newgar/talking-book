@@ -27,6 +27,7 @@ export function Modal({
   onClose,
   footer,
   className,
+  closeOnMask = true,
   children
 }: {
   open: boolean
@@ -35,6 +36,7 @@ export function Modal({
   onClose: () => void
   footer?: ReactNode
   className?: string
+  closeOnMask?: boolean
   children: ReactNode
 }) {
   useEffect(() => {
@@ -53,7 +55,7 @@ export function Modal({
       className="modal-overlay"
       role="presentation"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (closeOnMask && event.target === event.currentTarget) onClose()
       }}
     >
       <div

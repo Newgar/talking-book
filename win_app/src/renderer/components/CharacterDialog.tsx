@@ -29,6 +29,7 @@ import {
 import type { CharacterProfileInput } from '../lib/characterProfile'
 import { VOICE_ACCEPT, canSaveVoice, validateVoiceFile } from '../lib/characterVoice'
 import { ImagePreview } from './ImagePreview'
+import { VoiceRecorderDialog } from './VoiceRecorderDialog'
 import { ErrorBanner, Loading } from './ui'
 
 const FALLBACK_STYLES: ArtStyle[] = [
@@ -120,6 +121,10 @@ export function CharacterDialog({
   const [voiceSeed, setVoiceSeed] = useState<number | null>(null)
   const [voiceGenerating, setVoiceGenerating] = useState(false)
 
+  /** 第 3 步：现场录音。 */
+  const [hasMic, setHasMic] = useState(false)
+  const [recorderOpen, setRecorderOpen] = useState(false)
+
   useEffect(() => {
     if (!open) return
     setStep(1)
@@ -152,7 +157,41 @@ export function CharacterDialog({
     setPreviewText('')
     setVoiceSeed(character?.voice_seed ?? null)
     setVoiceGenerating(false)
+    setRecorderOpen(false)
   }, [open, character])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+
+    async function detectMic() {
+      const mediaDevices = navigator.mediaDevices
+      if (!mediaDevices || typeof mediaDevices.enumerateDevices !== 'function') {
+        if (!cancelled) setHasMic(false)
+        return
+      }
+      try {
+        const devices = await mediaDevices.enumerateDevices()
+        if (!cancelled) {
+          setHasMic(devices.some((device) => device.kind === 'audioinput'))
+        }
+      } catch {
+        if (!cancelled) setHasMic(false)
+      }
+    }
+
+    void detectMic()
+    const mediaDevices = navigator.mediaDevices
+    if (mediaDevices?.addEventListener) {
+      mediaDevices.addEventListener('devicechange', detectMic)
+    }
+    return () => {
+      cancelled = true
+      if (mediaDevices?.removeEventListener) {
+        mediaDevices.removeEventListener('devicechange', detectMic)
+      }
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -328,6 +367,11 @@ export function CharacterDialog({
       setRefAudioName('')
       setError('参考音频读取失败，请换一个文件')
     }
+  }
+
+  async function handleRecorded(file: File) {
+    await handleVoiceChange(file)
+    setRecorderOpen(false)
   }
 
   function clearVoiceAudio() {
@@ -875,6 +919,15 @@ export function CharacterDialog({
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    disabled={busy || !hasMic}
+                    title={hasMic ? undefined : '未检测到麦克风'}
+                    onClick={() => setRecorderOpen(true)}
+                  >
+                    现场录音
+                  </button>
                   {refAudioName ? (
                     <button
                       type="button"
@@ -886,7 +939,9 @@ export function CharacterDialog({
                     </button>
                   ) : null}
                   <span className="muted small">
-                    {refAudioName || '支持 wav / mp3，不超过 10MB'}
+                    {!hasMic
+                      ? '未检测到麦克风，无法录音'
+                      : refAudioName || '支持 wav / mp3，不超过 10MB'}
                   </span>
                 </div>
               </div>
@@ -991,6 +1046,13 @@ export function CharacterDialog({
           </div>
         </div>
       </div>
+
+      <VoiceRecorderDialog
+        open={recorderOpen}
+        onClose={() => setRecorderOpen(false)}
+        onConfirm={(file) => void handleRecorded(file)}
+        busy={busy}
+      />
 
       <ImagePreview
         src={previewImage}

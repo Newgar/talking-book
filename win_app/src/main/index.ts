@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, session, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { registerAssetProtocol, registerAssetScheme, installLocalCorsShim, registerIpcHandlers } from './ipc'
@@ -92,6 +92,11 @@ async function bootstrap(): Promise<void> {
 
   registerAssetProtocol(join(dataDir, 'books'), join(dataDir, 'characters'))
   installLocalCorsShim()
+  // 现场录音需要麦克风权限；仅放行 media，其它权限保持拒绝。
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'media')
+  })
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
   registerIpcHandlers({
     sidecar,
     version: app.getVersion(),
