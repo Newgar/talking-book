@@ -34,6 +34,11 @@ import {
 } from '../lib/coverDraft'
 import { duplicateWordMessage, findDuplicateWords } from '../lib/replaceWord'
 import {
+  COVER_TITLE_CN_MAX,
+  COVER_TITLE_EN_MAX,
+  clampCoverTitle
+} from '../lib/titleLimits'
+import {
   editorDescription,
   headerTitleFromBook,
   templateDisplayName,
@@ -991,27 +996,33 @@ function CoverCard({
             <span>中文标题</span>
             <input
               value={draft.titleCn}
-              maxLength={100}
+              maxLength={COVER_TITLE_CN_MAX}
               placeholder="例如：动物园的一天"
               onChange={(event) => {
-                const titleCn = event.target.value
+                const titleCn = clampCoverTitle(event.target.value, COVER_TITLE_CN_MAX)
                 setDraft({ ...draft, titleCn })
                 onTitleDraftChange?.(titleCn, draft.titleEn)
               }}
             />
+            <small className="muted small">
+              中文标题 {draft.titleCn.length}/{COVER_TITLE_CN_MAX}
+            </small>
           </label>
           <label className="field">
             <span>英文标题</span>
             <input
               value={draft.titleEn}
-              maxLength={200}
+              maxLength={COVER_TITLE_EN_MAX}
               placeholder="例如：A Day at the Zoo"
               onChange={(event) => {
-                const titleEn = event.target.value
+                const titleEn = clampCoverTitle(event.target.value, COVER_TITLE_EN_MAX)
                 setDraft({ ...draft, titleEn })
                 onTitleDraftChange?.(draft.titleCn, titleEn)
               }}
             />
+            <small className="muted small">
+              英文标题 {draft.titleEn.length}/{COVER_TITLE_EN_MAX}（空格计入）
+            </small>
           </label>
         </div>
 
