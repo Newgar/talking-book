@@ -20,10 +20,11 @@ def export_project(
     book = store.get_project(project_id)
     template_id = payload.template_id if payload else None
     directory = store.project_dir(project_id)
+    filename = render.safe_export_filename(book, project_id)
     return render.export_book(
         book,
         directory,
         request.app.state.template_root,
         template_id=template_id,
-        output=directory / "export" / f"{project_id}.docx",
+        output=directory / "export" / filename,
     )

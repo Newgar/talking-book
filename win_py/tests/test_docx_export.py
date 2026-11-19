@@ -180,6 +180,19 @@ class ExportDocxTest(unittest.TestCase):
         return texts, sizes
 
     @staticmethod
+    def _cover_title_paragraphs(docx: Path) -> list[str]:
+        """封面标题文本框（带文字的框）里每个段落的文字。"""
+        result: list[str] = []
+        for box in cover_paragraph(docx).findall(".//wps:txbx/w:txbxContent", NS):
+            texts = [
+                "".join(node.text or "" for node in paragraph.findall(".//w:t", NS))
+                for paragraph in box.findall("w:p", NS)
+            ]
+            if any(text.strip() for text in texts):
+                result.extend(texts)
+        return result
+
+    @staticmethod
     def _cover_body_prs(docx: Path) -> list:
         """封面里带文字的文本框的 bodyPr（换行/自适应设置在这里）。"""
         result = []
@@ -216,6 +229,16 @@ class ExportDocxTest(unittest.TestCase):
         # 单行缩字的下限是 20pt（40 半点）
         self.assertTrue(sizes)
         self.assertGreaterEqual(min(sizes), 40)
+
+    def test_cover_title_box_has_no_blank_paragraphs(self) -> None:
+        out = self._render_cover("cover_no_blank", "Zoo Adventure", "动物园")
+        paragraphs = self._cover_title_paragraphs(out)
+        self.assertTrue(paragraphs, "封面标题文本框里没有段落")
+        # 模板里的空段落必须删掉，只留下实际标题文字
+        for text in paragraphs:
+            self.assertTrue(text.strip(), f"封面标题文本框里有空段落：{paragraphs!r}")
+        self.assertIn("动物园", "".join(paragraphs))
+        self.assertEqual(validate(out), [])
 
     def test_cover_image_is_not_cropped(self) -> None:
         cover, pages = self._book(2)

@@ -43,6 +43,10 @@ def test_export_via_api(client, local_app) -> None:
     result = response.json()
     output = Path(result["path"])
     assert output.is_file()
+    # 导出文件名用书籍中文名，而不是项目 id
+    assert output.name == "导出测试.docx"
+    assert output.parent.name == "export"
+    assert output.parent.parent.name == project["meta"]["id"]
     assert result["pages"] == 4
     assert validate_docx(output) == []
 
@@ -52,6 +56,66 @@ def test_export_via_api(client, local_app) -> None:
     assert len(media) >= 1
     assert "Elephant" in document_xml
     assert "大象" in document_xml
+
+
+def test_export_filename_replaces_illegal_characters(client, local_app) -> None:
+    project = make_project(client, 3)
+    project_id = project["meta"]["id"]
+    response = client.put(
+        f"/projects/{project_id}",
+        json={"title_cn": '动物/世界: 第1册?'},
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.post(f"/projects/{project_id}/export", json={})
+    assert response.status_code == 200, response.text
+    name = Path(response.json()["path"]).name
+    assert name == "动物_世界_ 第1册_.docx"
+
+
+def test_export_filename_falls_back_to_project_id(client, local_app) -> None:
+    project = make_project(client, 3)
+    project_id = project["meta"]["id"]
+    response = client.put(f"/projects/{project_id}", json={"title_cn": "  "})
+    assert response.status_code == 200, response.text
+
+    response = client.post(f"/projects/{project_id}/export", json={})
+    assert response.status_code == 200, response.text
+    assert Path(response.json()["path"]).name == f"{project_id}.docx"
+
+
+def test_safe_export_filename_rules() -> None:
+    from app.services.render import safe_export_filename
+
+    assert (
+        safe_export_filename(
+            {"meta": {"id": "abc-123", "title_cn": '  动物:世界?  '}}, "abc-123"
+        )
+        == "动物_世界_.docx"
+    )
+    # 结尾的点和空格要去掉
+    assert (
+        safe_export_filename(
+            {"meta": {"id": "abc-123", "title_cn": "My Book...  "}}, "abc-123"
+        )
+        == "My Book.docx"
+    )
+    # 空标题回退项目 id
+    assert (
+        safe_export_filename({"meta": {"id": "abc-123", "title_cn": ""}}, "abc-123")
+        == "abc-123.docx"
+    )
+    # 只有非法字符也算空
+    assert (
+        safe_export_filename({"meta": {"id": "abc-123", "title_cn": ' : / '}}, "abc-123")
+        == "abc-123.docx"
+    )
+    # 超长标题截断到 120 字符（不含 .docx）
+    name = safe_export_filename(
+        {"meta": {"id": "abc-123", "title_cn": "标" * 200}}, "abc-123"
+    )
+    assert len(name) == 120 + len(".docx")
+    assert name == "标" * 120 + ".docx"
 
 
 def test_offline_export(client, local_app) -> None:

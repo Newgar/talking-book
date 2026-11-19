@@ -29,6 +29,32 @@ from .store import resolve_in_root  # noqa: E402
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 COVER_STEMS = ("cover", "封面", "000")
 TEMPLATE_DISPLAY_NAMES = {"peppa-zoo": "中英单词绘本"}
+# Windows 文件名非法字符 + 控制字符
+ILLEGAL_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+MAX_FILENAME_STEM = 120
+
+
+def _clean_filename_stem(value: str) -> str:
+    """替换非法字符，去掉首尾空格和结尾的点，并限制长度。"""
+    name = ILLEGAL_FILENAME_CHARS.sub("_", value)
+    name = name.strip().rstrip(".").strip()
+    name = name[:MAX_FILENAME_STEM].rstrip(" .")
+    return name
+
+
+def safe_export_filename(book: dict[str, Any], fallback_id: str) -> str:
+    """导出文件名：优先用书籍中文名，清洗后为空时回退项目 id。"""
+    meta = book.get("meta") if isinstance(book, dict) else None
+    if not isinstance(meta, dict):
+        meta = {}
+    fallback = _clean_filename_stem(str(meta.get("id") or fallback_id))
+    title = meta.get("title_cn")
+    stem = _clean_filename_stem(title) if isinstance(title, str) else ""
+    # 只剩非法字符替换出的下划线时也算空，回退项目 id
+    if not stem.strip("_ "):
+        stem = ""
+    return f"{stem or fallback}.docx"
+
 
 
 def sha256_file(path: Path) -> str:
@@ -192,7 +218,7 @@ def export_book(
     )
 
     if output is None:
-        output = project_dir / "export" / f"{meta['id']}.docx"
+        output = project_dir / "export" / safe_export_filename(book, str(meta["id"]))
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     temp = output.parent / f".{output.stem}.{uuid.uuid4().hex}.tmp.docx"

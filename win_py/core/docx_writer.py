@@ -296,6 +296,29 @@ def _apply_text(
     if cn and not found_cn:
         report.warnings.append(f"{label}: 没有可用的中文文字框")
 
+    if cover_title:
+        _drop_empty_paragraphs(box)
+
+
+def _drop_empty_paragraphs(box) -> None:
+    """删掉文本框里没有文字的 w:p，至少保留一个。
+
+    模板封面标题框末尾常带一个空段落，导出后会在标题下方多占一行高度。
+    只清理封面标题框，内页文本框保持模板原样。
+    """
+    paragraphs = box.findall("w:p", NS)
+    if len(paragraphs) <= 1:
+        return
+    empties = []
+    for paragraph in paragraphs:
+        if has_text(paragraph):
+            continue
+        if paragraph.findall(".//w:drawing", NS) or paragraph.findall(".//w:pict", NS):
+            continue
+        empties.append(paragraph)
+    for paragraph in empties[: len(paragraphs) - 1]:
+        box.remove(paragraph)
+
 
 def _run_class(text: str) -> str:
     if is_cjk(text):
