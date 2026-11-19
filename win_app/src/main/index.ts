@@ -35,6 +35,21 @@ function resolveExecutable(): string | undefined {
   return candidates.find((candidate) => existsSync(candidate))
 }
 
+function resolveStandaloneExecutable(): string | undefined {
+  const candidates = [
+    join(process.resourcesPath, 'standalone', 'standalone.exe'),
+    join(process.resourcesPath, 'standalone.exe'),
+    join(app.getAppPath(), '..', 'standalone.exe'),
+    join(app.getAppPath(), '..', 'standalone', 'standalone.exe')
+  ]
+  return candidates.find((candidate) => existsSync(candidate))
+}
+
+function isLocalBackend(): boolean {
+  const value = (process.env.DANDUSHU_BACKEND || '').trim().toLowerCase()
+  return value === 'local' || value === 'standalone' || value === 'single'
+}
+
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
@@ -82,7 +97,11 @@ async function bootstrap(): Promise<void> {
     mode: isDev ? 'dev' : 'prod',
     dataDir,
     devUrl: process.env.WINPY_URL,
-    executable: isDev ? undefined : resolveExecutable(),
+    executable: isDev
+      ? undefined
+      : isLocalBackend()
+        ? resolveStandaloneExecutable()
+        : resolveExecutable(),
     env: {
       ...process.env,
       WINPY_TEMPLATES: resolveTemplateRoot()

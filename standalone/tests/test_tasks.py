@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import time
 
 import pytest
@@ -69,12 +71,17 @@ class FakeSettings:
         }
 
 
-def _manager(image: FakeImageProvider | None = None, tts: FakeTtsProvider | None = None):
+def _manager(
+    image: FakeImageProvider | None = None,
+    tts: FakeTtsProvider | None = None,
+    data_dir=None,
+):
     image = image or FakeImageProvider()
     tts = tts or FakeTtsProvider()
     return (
         LocalTasks(
             FakeSettings(),
+            data_dir=data_dir,
             image_provider_factory=lambda: image,
             tts_provider_factory=lambda: tts,
         ),
@@ -212,6 +219,36 @@ def test_tts_texts_format_and_failure():
     task2 = _wait(manager2, created2["task_id"])
     assert task2["status"] == "done"
     assert [asset["name"] for asset in task2["assets"]] == ["001.wav"]
+
+
+def test_tts_task_prefers_registered_voice(tmp_path):
+    voice_id = "cosyvoice-v2-known"
+    digest = hashlib.sha256(b"ref-audio").hexdigest()
+    (tmp_path / "voices.json").write_text(
+        json.dumps({digest: {"voice_id": voice_id}}), encoding="utf-8"
+    )
+    manager, _image, tts = _manager(data_dir=tmp_path)
+
+    created = manager.create_task(
+        "tts", {"items": [{"number": 1, "text": "你好呀", "voice": voice_id}]}
+    )
+    task = _wait(manager, created["task_id"])
+
+    assert task["status"] == "done"
+    assert tts.calls == [("你好呀", voice_id)]
+
+
+def test_tts_task_falls_back_for_unregistered_voice(tmp_path):
+    manager, _image, tts = _manager(data_dir=tmp_path)
+
+    created = manager.create_task(
+        "tts", {"items": [{"number": 1, "text": "你好呀", "voice": "peppa"}]}
+    )
+    task = _wait(manager, created["task_id"])
+
+    assert task["status"] == "done"
+    # 角色 id 不是复刻音色，回退配置默认音色
+    assert tts.calls == [("你好呀", "Cherry")]
 
 
 def test_unknown_task_and_asset():

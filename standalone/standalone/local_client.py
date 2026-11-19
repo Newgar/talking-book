@@ -7,9 +7,12 @@ win_py 只区分「客户端」和「业务结果」，因此这里保持同样�
 from __future__ import annotations
 
 import base64
+import random
+from pathlib import Path
 from typing import Any
 
 from . import paths  # noqa: F401  # 必须在导入 app.* 之前执行
+from . import voices
 from .bookgen.base import ProviderError
 from .bookgen.outline import generate_outline
 from .bookgen.page import (
@@ -71,8 +74,7 @@ LOCAL_STYLES: list[dict[str, str]] = [
     },
 ]
 
-PREVIEW_TEMPLATE = "你好，我是{name}，很高兴见到你！"
-REROLL_TEXT = "很高兴认识你，我们一起读故事吧！"
+MAX_SEED = 65535
 
 
 def _wrap(action: str, exc: BaseException) -> CloudError:
@@ -91,9 +93,18 @@ class LocalClient:
         *,
         tasks: LocalTasks | None = None,
         chat_factory: Any = None,
+        data_dir: str | Path | None = None,
     ) -> None:
         self.settings = model_settings
-        self.tasks = tasks if tasks is not None else LocalTasks(model_settings)
+        resolved = data_dir if data_dir is not None else getattr(tasks, "data_dir", None)
+        self.data_dir = (
+            Path(resolved) if resolved is not None else paths.default_data_dir()
+        )
+        self.tasks = (
+            tasks
+            if tasks is not None
+            else LocalTasks(model_settings, data_dir=self.data_dir)
+        )
         self._chat_factory = chat_factory or (lambda: LocalChatProvider(model_settings))
 
     # ------------------------------------------------------------------ 文本
@@ -218,45 +229,60 @@ class LocalClient:
         except Exception:  # noqa: BLE001 - 由 provider 抛出更具体的中文错误
             return ""
 
-    def _preview(self, text: str, seed: int | None = None) -> tuple[str, bytes, int]:
-        voice = self._default_voice()
+    def _preview(
+        self, text: str, voice: str | None = None, seed: int | None = None
+    ) -> bytes:
         try:
             result = self._tts().synthesize(text, voice or None, seed=seed)
         except ProviderError as exc:
             raise _wrap("试音合成失败", exc) from exc
         if not result.audio:
             raise CloudError("试音合成没有返回音频", 502)
-        return voice or "default", result.audio, int(seed or 0)
+        return result.audio
 
     def preview_voice(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """用配置的默认音色合成试音。
-
-        待办（下一阶段）：接入参考音频 enrollment，按角色复刻音色。
-        """
+        """试音：有参考音频先复刻音色，再合成标准试音文本。"""
         body = payload if isinstance(payload, dict) else {}
-        character = body.get("character") if isinstance(body.get("character"), dict) else {}
-        name = str(character.get("name_cn") or "我").strip() or "我"
-        text = PREVIEW_TEMPLATE.format(name=name)
-        voice_key, audio, seed = self._preview(text)
+        raw = body.get("ref_audio_b64")
+        if raw:
+            try:
+                sample = voices.decode_sample(str(raw))
+                voice = voices.ensure_voice(self.settings, self.data_dir, sample)
+            except ProviderError as exc:
+                raise _wrap("音色复刻失败", exc) from exc
+            seed = random.randint(0, MAX_SEED)
+            audio = self._preview(voices.PREVIEW_TEXT, voice, seed)
+            return {
+                "voice_key": voice,
+                "voice_prompt": "",
+                "preview_text": voices.PREVIEW_TEXT,
+                "preview_audio_b64": base64.b64encode(audio).decode("ascii"),
+                "seed": seed,
+            }
+
+        voice = self._default_voice()
+        audio = self._preview(voices.PREVIEW_TEXT, voice, 0)
         return {
-            "voice_key": voice_key,
+            "voice_key": voice or "default",
             "voice_prompt": "",
-            "preview_text": text,
+            "preview_text": voices.PREVIEW_TEXT,
             "preview_audio_b64": base64.b64encode(audio).decode("ascii"),
-            "seed": seed,
+            "seed": 0,
         }
 
     def reroll_voice(self, voice_key: str, seed: int | None = None) -> dict[str, Any]:
-        """同默认音色重抽试音（先用固定文本，下一阶段接 enrollment）。"""
+        """同音色重抽试音；未复刻的音色回退到配置默认音色。"""
         chosen = int(seed) if seed is not None else 0
-        chosen = max(0, min(65535, chosen))
-        key, audio, returned_seed = self._preview(REROLL_TEXT, seed=chosen)
+        chosen = max(0, min(MAX_SEED, chosen))
+        key = str(voice_key or "").strip()
+        voice = key if voices.is_known(self.data_dir, key) else self._default_voice()
+        audio = self._preview(voices.PREVIEW_TEXT, voice, chosen)
         return {
-            "voice_key": str(voice_key or key),
+            "voice_key": key or voice or "default",
             "voice_prompt": "",
-            "preview_text": REROLL_TEXT,
+            "preview_text": voices.PREVIEW_TEXT,
             "preview_audio_b64": base64.b64encode(audio).decode("ascii"),
-            "seed": returned_seed,
+            "seed": chosen,
         }
 
     def sync_voices(self, voice_keys: list[str]) -> dict[str, int]:

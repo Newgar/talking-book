@@ -155,7 +155,7 @@ export class SidecarManager {
 
   private async startProduction(): Promise<SidecarInfo> {
     if (!this.options.executable) {
-      throw new SidecarError('未找到本地服务程序（win_py.exe），请重新安装应用')
+      throw new SidecarError('未找到本地服务程序，请重新安装应用')
     }
     const port = await (this.options.portProvider ?? findFreePort)()
     const baseUrl = `http://127.0.0.1:${port}`

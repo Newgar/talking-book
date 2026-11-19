@@ -4,7 +4,7 @@
 
 * 不连接 server，没有账号、注册、积分；
 * 文本 / 图片 / 语音直接调用用户在本机配置的模型；
-* 音色复刻 / 试音本阶段先用默认音色，下一阶段再接 enrollment。
+* 音色：参考音频走百炼 enrollment 复刻，结果记在本地 ``voices.json``。
 """
 
 from __future__ import annotations
@@ -243,10 +243,10 @@ def create_app(
         data_path, defaults={"cloud_base_url": "http://127.0.0.1:0"}
     )
     application.state.model_settings = model_store
-    application.state.tasks = LocalTasks(model_store)
+    application.state.tasks = LocalTasks(model_store, data_dir=data_path)
     application.state.jobs = JobManager()
     application.state.cloud_client_factory = lambda: LocalClient(
-        model_store, tasks=application.state.tasks
+        model_store, tasks=application.state.tasks, data_dir=data_path
     )
 
     @application.exception_handler(AppError)

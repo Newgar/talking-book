@@ -36,19 +36,19 @@ ensure_win_py_path()
 
 
 def default_data_dir() -> Path:
-    """单用户数据目录：默认 standalone/data，可用 STANDALONE_DATA_DIR 覆盖。"""
-    raw = os.environ.get("STANDALONE_DATA_DIR", "").strip()
+    """单用户数据目录：默认 standalone/data，可用 STANDALONE_DATA_DIR / WINPY_DATA_DIR 覆盖。"""
+    raw = (os.environ.get("STANDALONE_DATA_DIR") or os.environ.get("WINPY_DATA_DIR") or "").strip()
     return Path(raw).resolve() if raw else (PROJECT_ROOT / "data").resolve()
 
 
 def default_template_root() -> Path:
-    """模板沿用 program/templates，可用 STANDALONE_TEMPLATES 覆盖。"""
-    raw = os.environ.get("STANDALONE_TEMPLATES", "").strip()
+    """模板沿用 program/templates，可用 STANDALONE_TEMPLATES / WINPY_TEMPLATES 覆盖。"""
+    raw = (os.environ.get("STANDALONE_TEMPLATES") or os.environ.get("WINPY_TEMPLATES") or "").strip()
     return Path(raw).resolve() if raw else (PROGRAM_ROOT / "templates").resolve()
 
 
 def default_port() -> int:
-    raw = os.environ.get("STANDALONE_PORT", "").strip()
+    raw = (os.environ.get("STANDALONE_PORT") or os.environ.get("WINPY_PORT") or "").strip()
     if not raw:
         return DEFAULT_PORT
     try:

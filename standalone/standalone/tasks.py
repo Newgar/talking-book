@@ -16,9 +16,11 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from . import paths  # noqa: F401  # 必须在导入 app.* 之前执行
+from . import voices
 from .bookgen.base import ProviderError, TtsResult
 from .image import LocalImageProvider
 from .ref_image import compose_character_refs, reference_map_prompt
@@ -105,12 +107,22 @@ def _with_reference_map(prompt: str, labels: list[str], *, composite: bool) -> s
     return f"{reference_map_prompt(labels, composite=composite)}\n\n{prompt}"
 
 
-def _tts_jobs(payload: dict[str, Any], default_voice: str) -> list[tuple[int, str, str]]:
+def _tts_jobs(
+    payload: dict[str, Any], default_voice: str, data_dir: Any = None
+) -> list[tuple[int, str, str]]:
     """把 tts 载荷归一化为 [(页码, 文本, 音色)]。
 
-    本阶段还没接入音色复刻（enrollment），win_py 传来的角色 voice 只是角色 id，
-    不能直接当上游音色用，因此统一使用「模型配置」里的默认音色。
+    win_py 传来的 ``voice`` 是角色保存的 ``voice_id``；只有本地复刻过
+    （``voices.json`` 里有记录）才直接使用，否则回退到「模型配置」默认音色，
+    避免把角色 id（如 ``peppa``）当成上游音色。
     """
+
+    def pick(raw: Any) -> str:
+        candidate = str(raw or "").strip()
+        if candidate and voices.is_known(data_dir, candidate):
+            return candidate
+        return default_voice
+
     items = payload.get("items")
     jobs: list[tuple[int, str, str]] = []
     if isinstance(items, list) and items:
@@ -119,15 +131,17 @@ def _tts_jobs(payload: dict[str, Any], default_voice: str) -> list[tuple[int, st
                 raise ProviderError(f"第 {index + 1} 项语音参数格式错误")
             text = str(item.get("text") or "").strip()
             number = _number(item.get("number"), index + 1, f"第 {index + 1} 项的页码")
-            jobs.append((number, text, default_voice))
+            jobs.append((number, text, pick(item.get("voice"))))
         return jobs
 
     texts = payload.get("texts")
     if not isinstance(texts, list) or not texts:
         texts = [payload.get("text") or ""]
+    voice = pick(payload.get("voice"))
     for index, raw in enumerate(texts):
-        jobs.append((index + 1, str(raw or "").strip(), default_voice))
+        jobs.append((index + 1, str(raw or "").strip(), voice))
     return jobs
+
 
 
 class LocalTasks:
@@ -136,11 +150,13 @@ class LocalTasks:
     def __init__(
         self,
         model_settings: Any,
+        data_dir: Path | None = None,
         *,
         image_provider_factory: Any = None,
         tts_provider_factory: Any = None,
     ) -> None:
         self.settings = model_settings
+        self.data_dir = Path(data_dir) if data_dir is not None else None
         self._image_factory = image_provider_factory or (
             lambda: LocalImageProvider(model_settings)
         )
@@ -349,7 +365,7 @@ class LocalTasks:
         return str(config.get("voice") or "").strip()
 
     def _run_tts(self, task_id: str, payload: dict[str, Any]) -> None:
-        jobs = _tts_jobs(payload, self._default_voice())
+        jobs = _tts_jobs(payload, self._default_voice(), self.data_dir)
         if not jobs:
             raise ProviderError("缺少需要合成的文本")
         if not any(text for _number_value, text, _voice in jobs):

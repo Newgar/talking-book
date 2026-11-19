@@ -239,6 +239,7 @@ def test_preview_voice_uses_default_voice(monkeypatch):
     import base64
 
     from standalone.local_client import LocalClient as ClientClass
+    from standalone.voices import PREVIEW_TEXT
 
     fake_tts = FakeTts()
     monkeypatch.setattr(ClientClass, "_tts", lambda self: fake_tts)
@@ -249,7 +250,7 @@ def test_preview_voice_uses_default_voice(monkeypatch):
     assert result["voice_key"] == "Cherry"
     assert result["voice_prompt"] == ""
     assert result["seed"] == 0
-    assert result["preview_text"] == "你好，我是佩奇，很高兴见到你！"
+    assert result["preview_text"] == PREVIEW_TEXT
     assert base64.b64decode(result["preview_audio_b64"]) == b"RIFF-preview"
     assert fake_tts.calls[0][1] == "Cherry"
 
@@ -258,6 +259,7 @@ def test_reroll_voice_uses_seed(monkeypatch):
     import base64
 
     from standalone.local_client import LocalClient as ClientClass
+    from standalone.voices import PREVIEW_TEXT
 
     fake_tts = FakeTts()
     monkeypatch.setattr(ClientClass, "_tts", lambda self: fake_tts)
@@ -267,6 +269,8 @@ def test_reroll_voice_uses_seed(monkeypatch):
 
     assert result["voice_key"] == "bv_1"
     assert result["seed"] == 7
-    assert result["preview_text"] != "你好，我是佩奇，很高兴见到你！"
+    assert result["preview_text"] == PREVIEW_TEXT
     assert base64.b64decode(result["preview_audio_b64"]) == b"RIFF-preview"
     assert fake_tts.calls[0][2] == 7
+    # 未复刻的音色回退到配置默认音色
+    assert fake_tts.calls[0][1] == "Cherry"

@@ -83,13 +83,35 @@ cd E:\Media\点读书\program\standalone
 - 任务结束（含失败）后资源在内存保留 30 分钟；
 - 本阶段**不计费、不扣余额**。
 
-## 音色（下一阶段）
+## 音色复刻（百炼 enrollment）
 
-本阶段 `preview_voice` / `reroll_voice` 使用「模型配置」里的默认音色合成试音，
-并用固定文本返回 `preview_audio_b64`；`sync_voices` 恒为 `{"synced":0}`。
+- `preview_voice` 收到 `ref_audio_b64` 时：
+  1. `decode_sample` 校验音频；
+  2. `ensure_voice` 按 `sha256` 内容寻址创建百炼自定义音色；
+  3. 用返回的真实 `voice_id` 合成标准试音文本；
+  4. `voice_key` 直接返回该 `voice_id`，角色保存后页面配音会复用它。
+- 创建结果写入 `<data_dir>/voices.json`；同一段参考音频只创建一次。
+- `reroll_voice` 命中已复刻音色时用它重抽，否则回退「模型配置」里的默认音色。
+- 页面配音只有在该音色确实存在于 `voices.json` 时才使用，未复刻的旧角色回退默认音色，不会把角色 id 当上游音色。
 
-**待办**：接入参考音频 enrollment（音色复刻 / 试音），代码中已在
-`local_client.py` 与 `tasks.py` 标注 `enrollment` 位置。
+## win_app 双模式
+
+- 云端：`/system/info` 返回 `mode=cloud`，显示账户与积分。
+- 单用户：本服务返回 `mode=local`，win_app 隐藏账户/积分/云端设置，显示「模型配置」。
+- 开发模式可让 win_app 直接连本服务：
+
+```powershell
+$env:WINPY_URL = "http://127.0.0.1:8766"
+```
+
+- 生产模式选择单用户后端：
+
+```powershell
+$env:DANDUSHU_BACKEND = "local"
+```
+
+  win_app 会优先查找 `resources/standalone/standalone.exe` 等路径；端口/数据目录/模板通过
+  `WINPY_PORT`、`WINPY_DATA_DIR`、`WINPY_TEMPLATES` 传入，本服务已兼容这些变量。
 
 ## 测试
 

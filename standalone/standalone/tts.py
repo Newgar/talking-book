@@ -105,15 +105,26 @@ def _config(model_settings: Any) -> dict[str, Any]:
 
 
 def ws_url(config: dict[str, Any]) -> str:
-    """把配置里的 base/ws URL 归一化成 WebSocket 地址。"""
-    raw = str(config.get("base_url") or "").strip() or DEFAULT_WS_URL
+    """把配置里的 base/ws URL 归一化成 WebSocket 地址。
+
+    兼容用户填写 ``https://dashscope.aliyuncs.com`` / 完整 ``/api-ws`` 地址 /
+    ``ws://`` 本地网关：只保留 host，路径统一补 ``/api-ws/v1/inference``。
+    """
+    raw = str(config.get("base_url") or "").strip()
+    if not raw:
+        return DEFAULT_WS_URL
+    if raw.startswith(("ws://", "wss://")):
+        return raw.rstrip("/")
     if raw.startswith("https://"):
-        raw = "wss://" + raw[len("https://") :]
+        scheme, rest = "wss", raw[len("https://") :]
     elif raw.startswith("http://"):
-        raw = "ws://" + raw[len("http://") :]
-    elif not raw.startswith(("ws://", "wss://")):
-        raw = "wss://" + raw
-    return raw.rstrip("/")
+        scheme, rest = "ws", raw[len("http://") :]
+    else:
+        scheme, rest = "wss", raw
+    host = rest.split("/", 1)[0].strip()
+    if not host:
+        return DEFAULT_WS_URL
+    return f"{scheme}://{host}/api-ws/v1/inference"
 
 
 class LocalTtsProvider:
