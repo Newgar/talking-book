@@ -947,7 +947,11 @@ button {
 }
 
 .page-thumb {
-  height: 190px;
+  /* 编辑器内所有插图统一 1:1，限制最大边长，避免卡片被拉得过高。 */
+  width: min(100%, 280px);
+  aspect-ratio: 1 / 1;
+  height: auto;
+  margin-inline: auto;
   border-radius: 10px;
   background: var(--surface-2);
   overflow: hidden;
@@ -956,7 +960,7 @@ button {
 .page-thumb img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
