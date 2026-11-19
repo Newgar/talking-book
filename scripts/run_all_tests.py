@@ -25,6 +25,7 @@ PYTHON_SUITES = [
     ("scripts", [PYTHON, "-m", "pytest", "scripts/tests", "-q"]),
     ("server", [PYTHON, "-m", "pytest", "server/tests", "-q"]),
     ("win_py", [PYTHON, "-m", "pytest", "win_py/tests", "-q"]),
+    ("standalone", [PYTHON, "-m", "pytest", "standalone/tests", "-q"]),
 ]
 
 NODE_SUITES = [

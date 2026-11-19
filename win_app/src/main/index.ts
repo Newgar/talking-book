@@ -96,7 +96,9 @@ async function bootstrap(): Promise<void> {
   sidecar = new SidecarManager({
     mode: isDev ? 'dev' : 'prod',
     dataDir,
-    devUrl: process.env.WINPY_URL,
+    devUrl:
+      process.env.WINPY_URL ||
+      (isLocalBackend() ? 'http://127.0.0.1:8766' : undefined),
     executable: isDev
       ? undefined
       : isLocalBackend()
