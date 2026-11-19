@@ -45,7 +45,8 @@ const api: ApiBridge = {
   },
   onProgress: (callback: (progress: TaskProgress) => void) => {
     ipcRenderer.on('task:progress', (_event, payload: TaskProgress) => callback(payload))
-  }
+  },
+  showItemInFolder: (path: string) => ipcRenderer.invoke('shell:show-item', path)
 }
 
 contextBridge.exposeInMainWorld('api', api)

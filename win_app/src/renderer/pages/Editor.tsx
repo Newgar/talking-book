@@ -1147,6 +1147,7 @@ export function Editor() {
   const [actionError, setActionError] = useState('')
   const [exporting, setExporting] = useState(false)
   const [exportMessage, setExportMessage] = useState('')
+  const [exportedPath, setExportedPath] = useState('')
   const [batchJob, setBatchJob] = useState<BatchJobState | null>(null)
   const [jobNotice, setJobNotice] = useState('')
   const [registered, setRegistered] = useState<boolean | null>(null)
@@ -1342,13 +1343,33 @@ export function Editor() {
     setExporting(true)
     setActionError('')
     setExportMessage('')
+    setExportedPath('')
     try {
       const result = await projectsApi.exportDocx(book.meta.id)
-      setExportMessage(`已导出：${result.path}（共 ${result.pages} 页）`)
+      setExportMessage('导出成功')
+      setExportedPath(result.path)
     } catch (exportError) {
       setActionError(toChineseError(exportError))
     } finally {
       setExporting(false)
+    }
+  }
+
+  /** 在系统文件管理器中选中刚导出的文件；浏览器环境不提供该入口。 */
+  async function revealExport() {
+    if (!exportedPath) return
+    const bridge = typeof window !== 'undefined' ? window.api : undefined
+    if (!bridge?.showItemInFolder) {
+      setActionError('当前环境不支持打开文件夹')
+      return
+    }
+    try {
+      const result = await bridge.showItemInFolder(exportedPath)
+      if (result && !result.ok) {
+        setActionError(result.error || '打开文件夹失败')
+      }
+    } catch {
+      setActionError('打开文件夹失败')
     }
   }
 
@@ -1368,6 +1389,7 @@ export function Editor() {
     const label = kind === 'images' ? '整本生图' : '整本配音'
     setActionError('')
     setExportMessage('')
+    setExportedPath('')
     setJobNotice('')
     setBatchJob({ kind, progress: 0, message: `正在提交${label}任务…` })
 
@@ -1530,7 +1552,22 @@ export function Editor() {
 
       {error ? <ErrorBanner message={error} onRetry={() => void load()} /> : null}
       {actionError ? <ErrorBanner message={actionError} /> : null}
-      {exportMessage ? <NoticeBanner message={exportMessage} /> : null}
+      {exportMessage ? (
+        <NoticeBanner
+          message={exportMessage}
+          action={
+            exportedPath && typeof window !== 'undefined' && window.api?.showItemInFolder ? (
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => void revealExport()}
+              >
+                立即查看
+              </button>
+            ) : undefined
+          }
+        />
+      ) : null}
       {jobNotice ? <NoticeBanner message={jobNotice} /> : null}
       {batchJob ? (
         <div className="job-status job-status-wide" role="status">

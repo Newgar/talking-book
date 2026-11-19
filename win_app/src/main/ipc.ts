@@ -1,4 +1,4 @@
-import { ipcMain, net, protocol, session, type Session } from 'electron'
+import { ipcMain, net, protocol, session, shell, type Session } from 'electron'
 import { resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { SidecarMeta } from '../shared/types'
@@ -112,6 +112,18 @@ export function registerIpcHandlers(context: IpcContext): void {
   ipcMain.handle('local:request', (_event, payload: LocalRequestPayload | undefined) =>
     requestLocal(context, payload)
   )
+  // 只允许在系统文件管理器中定位文件，不接受任意 shell 命令。
+  ipcMain.handle('shell:show-item', (_event, path: unknown) => {
+    if (typeof path !== 'string' || !path.trim()) {
+      return { ok: false, error: '文件路径不合法' }
+    }
+    try {
+      shell.showItemInFolder(path)
+      return { ok: true }
+    } catch {
+      return { ok: false, error: '打开文件夹失败' }
+    }
+  })
 }
 
 /**

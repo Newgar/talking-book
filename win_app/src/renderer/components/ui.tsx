@@ -99,10 +99,17 @@ export function ErrorBanner({
   )
 }
 
-export function NoticeBanner({ message }: { message: string }) {
+export function NoticeBanner({
+  message,
+  action
+}: {
+  message: string
+  action?: ReactNode
+}) {
   return (
     <div className="banner banner-notice" role="status">
-      {message}
+      <span>{message}</span>
+      {action ? <div className="banner-action">{action}</div> : null}
     </div>
   )
 }

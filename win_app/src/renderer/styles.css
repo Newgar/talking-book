@@ -290,6 +290,13 @@ button {
   color: #6d4b0c;
 }
 
+.banner-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .global-banner {
   max-width: 1380px;
   margin: 0 auto 20px;

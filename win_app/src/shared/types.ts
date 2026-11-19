@@ -30,6 +30,8 @@ export interface ApiBridge {
   local: LocalBridge
   meta: SidecarMeta
   onProgress?: (callback: (progress: TaskProgress) => void) => void
+  /** 在系统文件管理器中定位导出文件；浏览器预览环境不提供。 */
+  showItemInFolder?: (path: string) => Promise<{ ok: boolean; error?: string }>
 }
 
 export type TaskState = 'pending' | 'running' | 'done' | 'failed'
