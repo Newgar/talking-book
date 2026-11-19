@@ -158,6 +158,22 @@ def test_create_character_rejects_bad_voice_key(client, local_app) -> None:
     assert "音色编号" in response.json()["detail"]
 
 
+def test_create_character_accepts_bailian_voice_id(client, local_app) -> None:
+    use_fake(local_app)
+    response = client.post(
+        "/characters",
+        json={
+            "id": "bailian-voice",
+            **PROFILE,
+            "origin_type": "original",
+            "art_style": "3d",
+            "voice_id": "cosyvoice-v2-test",
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["voice_id"] == "cosyvoice-v2-test"
+
+
 def test_voice_for_prefers_voice_id(local_app) -> None:
     library = local_app.state.characters
     library.create(

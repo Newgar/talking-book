@@ -129,7 +129,7 @@ def test_ensure_voice_creates_and_saves(tmp_path, monkeypatch):
     assert payload["model"] == "voice-enrollment"
     assert payload["input"]["action"] == "create_voice"
     assert payload["input"]["target_model"] == "qwen-audio-3.1-tts-flash"
-    assert payload["input"]["prefix"] == "d" + hashlib.sha256(SAMPLE).hexdigest()[:12]
+    assert payload["input"]["prefix"] == "d" + hashlib.sha256(SAMPLE).hexdigest()[:9]
     assert payload["input"]["audio"].startswith("data:audio/wav;base64,")
     assert payload["input"]["language_hints"] == ["zh"]
     assert timeout == 5
@@ -276,7 +276,7 @@ def test_design_voice_payload_and_save(tmp_path, monkeypatch):
     assert payload["input"]["preview_text"] == voices.PREVIEW_TEXT
     assert payload["input"]["language_hints"] == ["zh"]
     assert payload["input"]["prefix"].startswith("d")
-    assert len(payload["input"]["prefix"]) == 13
+    assert len(payload["input"]["prefix"]) == 10
     assert "audio" not in payload["input"], "音色设计不应携带参考音频"
     assert timeout == 5
 

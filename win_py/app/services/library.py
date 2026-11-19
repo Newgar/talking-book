@@ -305,7 +305,9 @@ class CharacterLibrary:
             self.resolve_voice_draft(voice_preview) if voice_preview else None
         )
         voice_key = _text(voice_id, 100)
-        if voice_key and not re.fullmatch(r"bv_\d+", voice_key):
+        if voice_key and not re.fullmatch(
+            r"(?:bv_\d+|(?:cosyvoice|qwen|bailian)[-_A-Za-z0-9.]*)", voice_key
+        ):
             raise ValidationError("音色编号格式不正确")
 
         directory.mkdir(parents=True)

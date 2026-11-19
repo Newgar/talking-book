@@ -299,7 +299,7 @@ def design_voice(
         "input": {
             "action": "create_voice",
             "target_model": model,
-            "prefix": "d" + token[:12],
+            "prefix": "d" + token[:9],
             "voice_prompt": prompt,
             "preview_text": text,
             "language_hints": ["zh"],
@@ -357,7 +357,7 @@ def ensure_voice(model_settings: Any, data_dir: Path, sample: bytes) -> str:
 
         headers, model, timeout, url = _enrollment_settings(model_settings)
 
-        payload = _create_payload(sample, "d" + digest[:12], model)
+        payload = _create_payload(sample, "d" + digest[:9], model)
         try:
             status, body = _post(url, headers, payload, timeout)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
