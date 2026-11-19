@@ -816,6 +816,19 @@ def test_local_token_required(local_app) -> None:
         assert raw.get("/health").status_code == 200
 
 
+def test_system_info_reports_cloud(client) -> None:
+    response = client.get("/system/info")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mode"] == "cloud"
+    assert body["capabilities"] == {
+        "account": True,
+        "billing": True,
+        "model_config": False,
+        "cloud_settings": True,
+    }
+
+
 def _prepare_visual_page(client, project_id: str) -> None:
     """第 2 页写入完整的旧画面/配音/台词，供重画测试断言保留效果。"""
     response = client.put(

@@ -236,6 +236,19 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "win_py", "version": "1.0.0"}
 
+    @application.get("/system/info", tags=["system"])
+    def system_info() -> dict[str, Any]:
+        return {
+            "mode": "cloud",
+            "version": "1.0.0",
+            "capabilities": {
+                "account": True,
+                "billing": True,
+                "model_config": False,
+                "cloud_settings": True,
+            },
+        }
+
     return application
 
 
