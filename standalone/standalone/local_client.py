@@ -1,0 +1,267 @@
+"""把 win_py 期望的 ``CloudClient`` 接口映射到本地模型与本地任务。
+
+win_py 只区分「客户端」和「业务结果」，因此这里保持同样的方法名，
+但内部直接调用本地文本 / 图片 / 语音 provider，不访问 server。
+"""
+
+from __future__ import annotations
+
+import base64
+from typing import Any
+
+from . import paths  # noqa: F401  # 必须在导入 app.* 之前执行
+from .bookgen.base import ProviderError
+from .bookgen.outline import generate_outline
+from .bookgen.page import (
+    generate_image_prompt,
+    generate_page,
+    generate_visual_description,
+)
+from .chat import LocalChatProvider
+from .tasks import LocalTasks
+
+from app.errors import CloudError, ValidationError
+
+#: 与 server ``db.seed_defaults`` 完全一致的内置画风。
+LOCAL_STYLES: list[dict[str, str]] = [
+    {
+        "id": "3d",
+        "name": "3D",
+        "prompt": "3D cartoon character, soft shading, clean render",
+    },
+    {
+        "id": "modern",
+        "name": "现代",
+        "prompt": "modern flat illustration, clean shapes, subtle gradients",
+    },
+    {
+        "id": "flat",
+        "name": "平面",
+        "prompt": "flat 2D vector illustration, bold outlines, solid colors",
+    },
+    {
+        "id": "watercolor",
+        "name": "水彩",
+        "prompt": "soft watercolor illustration, translucent washes, visible paper texture, gentle edges",
+    },
+    {
+        "id": "storybook",
+        "name": "手绘绘本",
+        "prompt": "hand-drawn children's storybook illustration, warm palette, soft pencil and gouache texture",
+    },
+    {
+        "id": "ink",
+        "name": "国风",
+        "prompt": "Chinese ink-wash illustration, elegant brush strokes, rice paper texture, muted traditional palette",
+    },
+    {
+        "id": "comic",
+        "name": "卡通描边",
+        "prompt": "comic-style illustration, bold clean outlines, vibrant flat colors, dynamic shapes",
+    },
+    {
+        "id": "clay",
+        "name": "黏土",
+        "prompt": "claymation style, soft clay texture, rounded handmade shapes, studio lighting",
+    },
+    {
+        "id": "oil",
+        "name": "油画",
+        "prompt": "oil painting illustration, rich textured brush strokes, warm layered colors",
+    },
+]
+
+PREVIEW_TEMPLATE = "你好，我是{name}，很高兴见到你！"
+REROLL_TEXT = "很高兴认识你，我们一起读故事吧！"
+
+
+def _wrap(action: str, exc: BaseException) -> CloudError:
+    message = str(exc).strip() or "上游模型调用失败"
+    if message.startswith(action):
+        return CloudError(message, 502)
+    return CloudError(f"{action}：{message}", 502)
+
+
+class LocalClient:
+    """本地实现；每次请求由 ``cloud_client_factory`` 新建一个实例。"""
+
+    def __init__(
+        self,
+        model_settings: Any,
+        *,
+        tasks: LocalTasks | None = None,
+        chat_factory: Any = None,
+    ) -> None:
+        self.settings = model_settings
+        self.tasks = tasks if tasks is not None else LocalTasks(model_settings)
+        self._chat_factory = chat_factory or (lambda: LocalChatProvider(model_settings))
+
+    # ------------------------------------------------------------------ 文本
+
+    def _chat(self) -> Any:
+        return self._chat_factory()
+
+    def outline(self, payload: dict[str, Any]) -> dict[str, Any]:
+        data = payload if isinstance(payload, dict) else {}
+        theme = str(data.get("theme") or "").strip()
+        try:
+            page_count = int(data.get("page_count") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("页数必须是 3–30 的整数") from exc
+        characters = data.get("characters")
+        characters = [item for item in characters if isinstance(item, dict)] if isinstance(characters, list) else []
+        style = data.get("style") if isinstance(data.get("style"), dict) else None
+
+        try:
+            return generate_outline(
+                theme=theme,
+                page_count=page_count,
+                characters=characters,
+                style=style,
+                chat=self._chat(),
+            )
+        except ProviderError as exc:
+            raise _wrap("大纲生成失败", exc) from exc
+        except ValueError as exc:
+            raise ValidationError(f"大纲生成失败：{exc}") from exc
+
+    def page(self, payload: dict[str, Any]) -> dict[str, Any]:
+        data = payload if isinstance(payload, dict) else {}
+        mode = str(data.get("mode") or "content").strip().lower()
+        characters = data.get("characters")
+        characters = [item for item in characters if isinstance(item, dict)] if isinstance(characters, list) else []
+        style = data.get("style") if isinstance(data.get("style"), dict) else None
+        chat = self._chat()
+
+        try:
+            if mode == "prompt":
+                return {
+                    "mode": "prompt",
+                    "image_prompt": generate_image_prompt(
+                        page=data.get("current") if isinstance(data.get("current"), dict) else {},
+                        characters=characters,
+                        style=style,
+                        chat=chat,
+                    ),
+                }
+            if mode == "visual":
+                result = generate_visual_description(
+                    theme=str(data.get("theme") or ""),
+                    page_number=int(data.get("page_number") or 1),
+                    page_count=int(data.get("page_count") or 1),
+                    characters=characters,
+                    style=style,
+                    current=data.get("current") if isinstance(data.get("current"), dict) else None,
+                    chat=chat,
+                )
+                return {
+                    "mode": "visual",
+                    "visual_description": result["visual_description"],
+                    "image_prompt": result["image_prompt"],
+                }
+            if mode != "content":
+                raise ValidationError(f"不支持的页面模式：{mode}")
+            return {
+                "mode": "content",
+                "page": generate_page(
+                    theme=str(data.get("theme") or ""),
+                    page_number=int(data.get("page_number") or 1),
+                    page_count=int(data.get("page_count") or 1),
+                    characters=characters,
+                    style=style,
+                    current=data.get("current") if isinstance(data.get("current"), dict) else None,
+                    replacement=data.get("replacement") if isinstance(data.get("replacement"), dict) else None,
+                    chat=chat,
+                    existing_words=data.get("existing_words")
+                    if isinstance(data.get("existing_words"), list)
+                    else None,
+                ),
+            }
+        except ProviderError as exc:
+            raise _wrap("页面生成失败", exc) from exc
+        except ValueError as exc:
+            raise ValidationError(f"页面生成失败：{exc}") from exc
+
+    # ------------------------------------------------------------------ 任务
+
+    def create_task(self, task_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self.tasks.create_task(task_type, payload)
+        except ProviderError as exc:
+            raise CloudError(str(exc), 502) from exc
+
+    def get_task(self, task_id: str) -> dict[str, Any]:
+        return self.tasks.get_task(task_id)
+
+    def get_asset(self, task_id: str, name: str) -> tuple[bytes, str]:
+        return self.tasks.get_asset(task_id, name)
+
+    def cancel_task(self, task_id: str) -> dict[str, Any]:
+        # 本地任务不单独维护取消状态，创建即执行；保留接口兼容 win_py。
+        return {"ok": True, "task_id": task_id}
+
+    # ------------------------------------------------------------------ 画风
+
+    def styles(self) -> list[dict[str, str]]:
+        return [dict(item) for item in LOCAL_STYLES]
+
+    # ------------------------------------------------------------------ 音色
+
+    def _tts(self) -> Any:
+        from .tts import LocalTtsProvider
+
+        return LocalTtsProvider(self.settings)
+
+    def _default_voice(self) -> str:
+        try:
+            return str(self.settings.tts_config().get("voice") or "").strip()
+        except Exception:  # noqa: BLE001 - 由 provider 抛出更具体的中文错误
+            return ""
+
+    def _preview(self, text: str, seed: int | None = None) -> tuple[str, bytes, int]:
+        voice = self._default_voice()
+        try:
+            result = self._tts().synthesize(text, voice or None, seed=seed)
+        except ProviderError as exc:
+            raise _wrap("试音合成失败", exc) from exc
+        if not result.audio:
+            raise CloudError("试音合成没有返回音频", 502)
+        return voice or "default", result.audio, int(seed or 0)
+
+    def preview_voice(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """用配置的默认音色合成试音。
+
+        待办（下一阶段）：接入参考音频 enrollment，按角色复刻音色。
+        """
+        body = payload if isinstance(payload, dict) else {}
+        character = body.get("character") if isinstance(body.get("character"), dict) else {}
+        name = str(character.get("name_cn") or "我").strip() or "我"
+        text = PREVIEW_TEMPLATE.format(name=name)
+        voice_key, audio, seed = self._preview(text)
+        return {
+            "voice_key": voice_key,
+            "voice_prompt": "",
+            "preview_text": text,
+            "preview_audio_b64": base64.b64encode(audio).decode("ascii"),
+            "seed": seed,
+        }
+
+    def reroll_voice(self, voice_key: str, seed: int | None = None) -> dict[str, Any]:
+        """同默认音色重抽试音（先用固定文本，下一阶段接 enrollment）。"""
+        chosen = int(seed) if seed is not None else 0
+        chosen = max(0, min(65535, chosen))
+        key, audio, returned_seed = self._preview(REROLL_TEXT, seed=chosen)
+        return {
+            "voice_key": str(voice_key or key),
+            "voice_prompt": "",
+            "preview_text": REROLL_TEXT,
+            "preview_audio_b64": base64.b64encode(audio).decode("ascii"),
+            "seed": returned_seed,
+        }
+
+    def sync_voices(self, voice_keys: list[str]) -> dict[str, int]:
+        # 本阶段没有云端音色绑定；返回 0 表示无需同步。
+        return {"synced": 0}
+
+    def close(self) -> None:
+        """任务由共享的 LocalTasks 持有，客户端关闭不清理后台任务。"""
