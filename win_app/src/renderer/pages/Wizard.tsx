@@ -15,6 +15,7 @@ import {
 } from '../api/local'
 import { CharacterDialog } from '../components/CharacterDialog'
 import { ErrorBanner, Loading, Modal, PageHeader } from '../components/ui'
+import { useAppMode } from '../context/AppModeContext'
 import {
   MAX_SELECTED_CHARACTERS,
   addCharacters,
@@ -73,6 +74,7 @@ export function Wizard() {
   const [warning, setWarning] = useState('')
   const [createdBook, setCreatedBook] = useState<Book | null>(null)
   const [registered, setRegistered] = useState<boolean | null>(null)
+  const { mode } = useAppMode()
 
   useEffect(() => {
     let cancelled = false
@@ -284,7 +286,7 @@ export function Wizard() {
       setError(selectionError)
       return
     }
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setError(ACCOUNT_UNBOUND_MESSAGE)
       return
     }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import type {
   AccountInfo,
   AccountUsageItem,
@@ -6,6 +7,7 @@ import type {
   WalletLedgerItem
 } from '../../shared/types'
 import { accountApi, settingsApi, toChineseError } from '../api/local'
+import { useAppMode } from '../context/AppModeContext'
 import { filterByDateRange, paginateItems } from '../lib/accountFilters'
 import { USAGE_TYPE_OPTIONS, usageTypeLabel, usageTypeOf } from '../lib/usage'
 import {
@@ -52,6 +54,7 @@ function ledgerTypeLabel(value?: string): string {
 }
 
 export function Account() {
+  const { mode } = useAppMode()
   const [account, setAccount] = useState<AccountInfo | null>(null)
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [loading, setLoading] = useState(true)
@@ -74,6 +77,12 @@ export function Account() {
   const [ledgerPage, setLedgerPage] = useState(1)
 
   const load = useCallback(async () => {
+    if (mode === 'local') {
+      setAccount(null)
+      setSettings(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError('')
     const [accountResult, settingsResult] = await Promise.allSettled([
@@ -90,13 +99,14 @@ export function Account() {
       setError(toChineseError(accountResult.reason))
     }
     setLoading(false)
-  }, [])
+  }, [mode])
 
   useEffect(() => {
     void load()
   }, [load])
 
   useEffect(() => {
+    if (mode === 'local') return
     let cancelled = false
 
     async function loadFirstPage() {
@@ -125,7 +135,7 @@ export function Account() {
     return () => {
       cancelled = true
     }
-  }, [tab, reloadToken])
+  }, [tab, reloadToken, mode])
 
   useEffect(() => {
     setUsagePage(1)
@@ -133,6 +143,7 @@ export function Account() {
   }, [dateFrom, dateTo, usageType])
 
   async function refreshAccount() {
+    if (mode === 'local') return
     setRefreshing(true)
     setError('')
     setNotice('')
@@ -152,7 +163,7 @@ export function Account() {
     }
   }
 
-  const unregistered = settings?.registered === false
+  const unregistered = mode === 'cloud' && settings?.registered === false
   const balance = account?.points_balance ?? settings?.points_balance ?? null
   const usage = account?.usage ?? {}
   const recentUsage = account?.recent_usage ?? []
@@ -183,6 +194,31 @@ export function Account() {
     setDateFrom('')
     setDateTo('')
     setUsageType('')
+  }
+
+  if (mode === 'local') {
+    return (
+      <div className="page">
+        <PageHeader
+          title="账户"
+          description="单用户本地模式不使用账户与积分，也不需要绑定云端账户。"
+        />
+        <NoticeBanner message="单用户模式不使用账户与积分" />
+        <div className="panel">
+          <p className="muted">
+            当前应用运行在单用户本地模式，模型由本机配置并直接调用，不经过云端计费。
+          </p>
+          <div className="form-actions">
+            <Link to="/models" className="button button-small button-primary">
+              打开模型配置
+            </Link>
+            <Link to="/settings" className="button button-small">
+              前往设置
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (

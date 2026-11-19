@@ -19,12 +19,17 @@ import type {
   GeneratePagesPayload,
   GenerationAccepted,
   GenerationJob,
+  ModelSettings,
+  ModelSettingsKind,
+  ModelSettingsTestResult,
+  ModelSettingsUpdate,
   OutlinePayload,
   PageRegeneratePayload,
   PageUpdatePayload,
   PageVisualPayload,
   ProjectCreatePayload,
   ProjectSummary,
+  SystemInfo,
   TaskProgress,
   TemplateInfo,
   VoicePreviewPayload,
@@ -314,6 +319,66 @@ export const settingsApi = {
   get: () => local.get<AppSettings>('/settings'),
   update: (patch: Partial<Pick<AppSettings, 'cloud_base_url' | 'concurrency' | 'default_template'>>) =>
     local.put<AppSettings>('/settings', patch)
+}
+
+/**
+ * 运行模式探测。云端 win_py 与单用户 standalone 都提供该接口；
+ * 旧版 win_py 没有时由 AppModeContext 兜底为 cloud。
+ */
+export const systemApi = {
+  info: () => local.get<SystemInfo>('/system/info')
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+/** 兼容 `{ok,message}`、`{success,error}` 以及空响应等测试连接返回。 */
+export function normalizeModelTestResult(raw: unknown): ModelSettingsTestResult {
+  if (typeof raw === 'string' && raw.trim()) {
+    return { ok: true, message: raw.trim() }
+  }
+  if (raw && typeof raw === 'object') {
+    const data = raw as Record<string, unknown>
+    const nested =
+      data.data && typeof data.data === 'object'
+        ? (data.data as Record<string, unknown>)
+        : null
+    const message = firstText(
+      data.message,
+      data.detail,
+      data.error,
+      nested?.message,
+      nested?.detail,
+      nested?.error
+    )
+    const nestedOk = nested && typeof nested.ok === 'boolean' ? nested.ok : undefined
+    const okValue =
+      typeof data.ok === 'boolean'
+        ? data.ok
+        : typeof data.success === 'boolean'
+          ? data.success
+          : nestedOk
+    if (okValue !== undefined) {
+      return { ok: okValue, message: message || (okValue ? '连接成功' : '连接失败') }
+    }
+    if (data.error) return { ok: false, message: message || '连接失败' }
+    if (message) return { ok: true, message }
+  }
+  return { ok: true, message: '连接成功' }
+}
+
+/** 单用户本地模式的模型配置；云端模式由服务端管理员配置，不提供写接口。 */
+export const modelSettingsApi = {
+  get: () => local.get<ModelSettings>('/model-settings'),
+  update: (payload: ModelSettingsUpdate) => local.put<ModelSettings>('/model-settings', payload),
+  test: async (kind: ModelSettingsKind): Promise<ModelSettingsTestResult> => {
+    const raw = await local.post<unknown>('/model-settings/test', { kind })
+    return normalizeModelTestResult(raw)
+  }
 }
 
 function toNumber(value: unknown, fallback = 0): number {

@@ -1,15 +1,33 @@
 import { Link, NavLink, Outlet } from 'react-router-dom'
+import { AppModeProvider, useAppMode } from './context/AppModeContext'
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { to: '/books', label: '绘本列表', icon: '📚' },
-  { to: '/characters', label: '绘本角色', icon: '🎭' },
-  { to: '/account', label: '账户', icon: '💳' },
-  { to: '/settings', label: '设置', icon: '⚙️' }
+  { to: '/characters', label: '绘本角色', icon: '🎭' }
 ]
 
+const SETTINGS_NAV_ITEM = { to: '/settings', label: '设置', icon: '⚙️' }
+const ACCOUNT_NAV_ITEM = { to: '/account', label: '账户', icon: '💳' }
+const MODEL_NAV_ITEM = { to: '/models', label: '模型配置', icon: '🧩' }
+
 export function App() {
+  return (
+    <AppModeProvider>
+      <AppShell />
+    </AppModeProvider>
+  )
+}
+
+function AppShell() {
+  const { mode } = useAppMode()
   const meta = typeof window === 'undefined' ? undefined : window.api?.meta
   const hasShell = typeof window !== 'undefined' && Boolean(window.api)
+
+  const navItems = [
+    ...BASE_NAV_ITEMS,
+    mode === 'local' ? MODEL_NAV_ITEM : ACCOUNT_NAV_ITEM,
+    SETTINGS_NAV_ITEM
+  ]
 
   return (
     <div className="app-shell">
@@ -27,7 +45,7 @@ export function App() {
         </Link>
 
         <nav className="nav" aria-label="主导航">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -49,7 +67,8 @@ export function App() {
               : '浏览器预览模式'}
           </div>
           <small>
-            v{meta?.version ?? '—'} · {meta?.mode === 'prod' ? '生产模式' : '开发模式'}
+            {mode === 'local' ? '单用户本地模式' : '云端多用户模式'} · v
+            {meta?.version ?? '—'} · {meta?.mode === 'prod' ? '生产模式' : '开发模式'}
           </small>
         </div>
       </aside>

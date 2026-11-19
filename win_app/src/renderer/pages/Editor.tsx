@@ -13,6 +13,7 @@ import {
 } from '../api/local'
 import { ImagePreview } from '../components/ImagePreview'
 import { Badge, ErrorBanner, Loading, Modal, NoticeBanner, PageHeader } from '../components/ui'
+import { useAppMode } from '../context/AppModeContext'
 import { stateLabel, stateTone, summarizePages } from '../lib/project'
 import { jobPageCount, jobProgressFromPages, pollJob } from '../lib/pollJob'
 import { nextRefreshDone } from '../lib/jobRefresh'
@@ -120,6 +121,7 @@ function PageCard({
   batchBusy?: boolean
   registered?: boolean | null
 }) {
+  const { mode } = useAppMode()
   const [draft, setDraft] = useState<PageDraft>(() => toPageDraft(page))
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -208,7 +210,7 @@ function PageCard({
     setSaved(false)
     setNotice('')
     setError('')
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setError(ACCOUNT_UNBOUND_MESSAGE)
       return
     }
@@ -289,7 +291,7 @@ function PageCard({
     setSaved(false)
     setNotice('')
     setError('')
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setError(ACCOUNT_UNBOUND_MESSAGE)
       return
     }
@@ -338,7 +340,7 @@ function PageCard({
 
   async function regenerateAudio() {
     if (audioProgress !== null) return
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setSaved(false)
       setNotice('')
       setError(ACCOUNT_UNBOUND_MESSAGE)
@@ -802,6 +804,7 @@ function CoverCard({
   batchBusy?: boolean
   registered?: boolean | null
 }) {
+  const { mode } = useAppMode()
   const [draft, setDraft] = useState<CoverDraft>(() => toCoverDraft(book))
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -887,7 +890,7 @@ function CoverCard({
     if (promptLoading) return
     setSaved(false)
     setNotice('')
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setError(ACCOUNT_UNBOUND_MESSAGE)
       return
     }
@@ -914,7 +917,7 @@ function CoverCard({
 
   async function regenerateImage() {
     if (jobProgress !== null) return
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setSaved(false)
       setNotice('')
       setError(ACCOUNT_UNBOUND_MESSAGE)
@@ -1147,6 +1150,7 @@ export function Editor() {
   const [batchJob, setBatchJob] = useState<BatchJobState | null>(null)
   const [jobNotice, setJobNotice] = useState('')
   const [registered, setRegistered] = useState<boolean | null>(null)
+  const { mode } = useAppMode()
   const [headerTitleCn, setHeaderTitleCn] = useState('')
   const [headerTitleEn, setHeaderTitleEn] = useState('')
   const [templateNames, setTemplateNames] = useState<Record<string, string>>({})
@@ -1350,7 +1354,7 @@ export function Editor() {
 
   async function runBatch(kind: BatchKind) {
     if (!book || batchJob) return
-    if (registered === false) {
+    if (mode === 'cloud' && registered === false) {
       setActionError(ACCOUNT_UNBOUND_MESSAGE)
       setJobNotice('')
       return
@@ -1495,7 +1499,7 @@ export function Editor() {
         }
       />
 
-      {registered === false ? (
+      {mode === 'cloud' && registered === false ? (
         <div className="banner banner-notice" role="status">
           <span>{ACCOUNT_UNBOUND_MESSAGE}</span>
           <Link to="/account" className="button button-small">

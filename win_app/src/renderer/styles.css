@@ -1879,3 +1879,49 @@ button {
 .recorder-preview {
   width: 100%;
 }
+
+.model-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 980px;
+}
+
+.model-settings .panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.model-group-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.model-group-header h2 {
+  margin: 0;
+}
+
+.model-group-header .muted {
+  margin: 4px 0 0;
+}
+
+.model-settings .field-row {
+  gap: 12px;
+}
+
+.test-result {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.test-ok {
+  color: var(--green);
+}
+
+.test-error {
+  color: var(--red);
+}
+

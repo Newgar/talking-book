@@ -17,8 +17,10 @@ import {
   NoticeBanner,
   PageHeader
 } from '../components/ui'
+import { useAppMode } from '../context/AppModeContext'
 
 export function Settings() {
+  const { mode } = useAppMode()
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [templates, setTemplates] = useState<TemplateInfo[]>([])
   const [loading, setLoading] = useState(true)
@@ -79,7 +81,7 @@ export function Settings() {
     event.preventDefault()
     setError('')
     setNotice('')
-    if (!cloudUrl.trim()) {
+    if (mode === 'cloud' && !cloudUrl.trim()) {
       setError('请填写云端地址')
       return
     }
@@ -89,11 +91,15 @@ export function Settings() {
     }
     setSaving(true)
     try {
-      const updated = await settingsApi.update({
-        cloud_base_url: cloudUrl.trim(),
-        default_template: defaultTemplate,
-        concurrency
-      })
+      const updated = await settingsApi.update(
+        mode === 'local'
+          ? { default_template: defaultTemplate, concurrency }
+          : {
+              cloud_base_url: cloudUrl.trim(),
+              default_template: defaultTemplate,
+              concurrency
+            }
+      )
       setSettings(updated)
       setCloudUrl(updated.cloud_base_url)
       setDefaultTemplate(updated.default_template)
@@ -138,7 +144,11 @@ export function Settings() {
     <div className="page">
       <PageHeader
         title="设置"
-        description="云端地址用于本机账户开户与生成任务；本地地址由桌面外壳自动分配，通常无需修改。"
+        description={
+          mode === 'local'
+            ? '单用户本地模式：本地服务地址、并发数与默认模板；模型与密钥请在「模型配置」中维护。'
+            : '云端地址用于本机账户开户与生成任务；本地地址由桌面外壳自动分配，通常无需修改。'
+        }
         actions={
           <button type="button" className="button" onClick={() => void load()} disabled={loading}>
             重新读取
@@ -157,25 +167,29 @@ export function Settings() {
           <form className="panel" onSubmit={save}>
             <h2>连接配置</h2>
 
-            <label className="field">
-              <span>云端地址</span>
-              <input
-                value={cloudUrl}
-                placeholder="http://127.0.0.1:8000/api/v1"
-                onChange={(event) => setCloudUrl(event.target.value)}
-              />
-            </label>
-            <div className="inline-actions">
-              <button
-                type="button"
-                className="button button-small"
-                disabled={checking}
-                onClick={() => void testCloud()}
-              >
-                {checking ? '检测中…' : '测试云端连接'}
-              </button>
-              {cloudCheck ? <span className="muted small">{cloudCheck}</span> : null}
-            </div>
+            {mode === 'cloud' ? (
+              <>
+                <label className="field">
+                  <span>云端地址</span>
+                  <input
+                    value={cloudUrl}
+                    placeholder="http://127.0.0.1:8000/api/v1"
+                    onChange={(event) => setCloudUrl(event.target.value)}
+                  />
+                </label>
+                <div className="inline-actions">
+                  <button
+                    type="button"
+                    className="button button-small"
+                    disabled={checking}
+                    onClick={() => void testCloud()}
+                  >
+                    {checking ? '检测中…' : '测试云端连接'}
+                  </button>
+                  {cloudCheck ? <span className="muted small">{cloudCheck}</span> : null}
+                </div>
+              </>
+            ) : null}
 
             <label className="field">
               <span>本地服务地址（只读）</span>
@@ -249,50 +263,65 @@ export function Settings() {
             </div>
           </form>
 
-          <section className="panel">
-            <h2>本机账户</h2>
-            <p className="muted">
-              本机自动开户，无需邮箱或密码。云端不可达时仍可编辑、导出本地项目。
-            </p>
-            <div className="meta-row">
-              <Badge tone={settings?.registered ? 'ok' : 'warn'}>
-                {settings?.registered ? '已注册' : '未注册'}
-              </Badge>
-            </div>
-
-            <div className="field">
-              <span>积分余额</span>
-              <strong className="account-balance">
-                {typeof settings?.points_balance === 'number'
-                  ? settings.points_balance
-                  : '—'}
-              </strong>
-            </div>
-
-            {accountError ? (
-              <ErrorBanner message={accountError} onRetry={() => void refreshAccount()} />
-            ) : null}
-            {accountMessage ? <NoticeBanner message={accountMessage} /> : null}
-            {settings && !settings.registered && !accountError && !accountMessage ? (
-              <p className="muted small">
-                本机尚未绑定账户，请点击「刷新账户」重试；本地项目不受影响。
+          {mode === 'cloud' ? (
+            <section className="panel">
+              <h2>本机账户</h2>
+              <p className="muted">
+                本机自动开户，无需邮箱或密码。云端不可达时仍可编辑、导出本地项目。
               </p>
-            ) : null}
+              <div className="meta-row">
+                <Badge tone={settings?.registered ? 'ok' : 'warn'}>
+                  {settings?.registered ? '已注册' : '未注册'}
+                </Badge>
+              </div>
 
-            <div className="form-actions">
-              <Link to="/account" className="button button-small">
-                查看账户明细
-              </Link>
-              <button
-                type="button"
-                className="button button-small button-primary"
-                disabled={refreshing}
-                onClick={() => void refreshAccount()}
-              >
-                {refreshing ? '刷新中…' : '刷新账户'}
-              </button>
-            </div>
-          </section>
+              <div className="field">
+                <span>积分余额</span>
+                <strong className="account-balance">
+                  {typeof settings?.points_balance === 'number'
+                    ? settings.points_balance
+                    : '—'}
+                </strong>
+              </div>
+
+              {accountError ? (
+                <ErrorBanner message={accountError} onRetry={() => void refreshAccount()} />
+              ) : null}
+              {accountMessage ? <NoticeBanner message={accountMessage} /> : null}
+              {settings && !settings.registered && !accountError && !accountMessage ? (
+                <p className="muted small">
+                  本机尚未绑定账户，请点击「刷新账户」重试；本地项目不受影响。
+                </p>
+              ) : null}
+
+              <div className="form-actions">
+                <Link to="/account" className="button button-small">
+                  查看账户明细
+                </Link>
+                <button
+                  type="button"
+                  className="button button-small button-primary"
+                  disabled={refreshing}
+                  onClick={() => void refreshAccount()}
+                >
+                  {refreshing ? '刷新中…' : '刷新账户'}
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section className="panel">
+              <h2>模型配置</h2>
+              <p className="muted">
+                单用户本地模式不使用账户与积分；文本、图片与语音模型都在本机配置。
+                密钥只保存在本地服务，不会下发给界面，也不会上传云端。
+              </p>
+              <div className="form-actions">
+                <Link to="/models" className="button button-small button-primary">
+                  去配置模型
+                </Link>
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>

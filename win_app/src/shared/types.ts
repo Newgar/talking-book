@@ -238,6 +238,69 @@ export interface AppSettings {
   points_balance?: number | null
 }
 
+/** `GET /system/info`：桌面端据此区分云端多用户与单用户本地模式。 */
+export interface SystemInfo {
+  mode: 'cloud' | 'local'
+  version?: string
+  capabilities: {
+    account: boolean
+    billing: boolean
+    model_config: boolean
+    cloud_settings: boolean
+  }
+}
+
+/** 单用户本地模式的模型配置（`GET/PUT /model-settings`）。 */
+export interface ModelSettings {
+  chat: { base_url: string; model: string; timeout: number; has_key: boolean; api_key?: string }
+  image: {
+    base_url: string
+    model: string
+    size: string
+    timeout: number
+    has_key: boolean
+    api_key?: string
+  }
+  tts: {
+    provider: string
+    base_url: string
+    model: string
+    voice: string
+    has_key: boolean
+    api_key?: string
+  }
+  concurrency: number
+}
+
+/** `PUT /model-settings`：只提交需要修改的字段，空 api_key 表示不修改。 */
+export interface ModelSettingsUpdate {
+  chat?: { base_url?: string; model?: string; timeout?: number; api_key?: string }
+  image?: {
+    base_url?: string
+    model?: string
+    size?: string
+    timeout?: number
+    api_key?: string
+  }
+  tts?: {
+    provider?: string
+    base_url?: string
+    model?: string
+    voice?: string
+    api_key?: string
+  }
+  concurrency?: number
+}
+
+/** `POST /model-settings/test` 的返回。 */
+export interface ModelSettingsTestResult {
+  ok: boolean
+  message: string
+}
+
+/** `POST /model-settings/test` 支持的模型类型。 */
+export type ModelSettingsKind = 'chat' | 'image' | 'tts'
+
 /** 云端用量统计，对应 win_py `GET /account` 的 `usage` 字段。 */
 export interface AccountUsageSummary {
   today_points?: number
