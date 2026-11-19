@@ -100,7 +100,16 @@ cd E:\Media\点读书\program\standalone
 
 - 云端：`/system/info` 返回 `mode=cloud`，显示账户与积分。
 - 单用户：本服务返回 `mode=local`，win_app 隐藏账户/积分/云端设置，显示「模型配置」。
-- 开发模式可让 win_app 直接连本服务：
+- 开发模式一键启动（standalone + win_app）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start-single-user.ps1
+```
+
+  - `-BackendOnly`：只启动 standalone；
+  - `-VerifyOnly`：启动、检查 `/health` 后立即停止；
+  - `-Port 8766` / `-DataDir ...` 可覆盖默认值。
+- 也可手动启动并用 win_app 连接：
 
 ```powershell
 $env:WINPY_URL = "http://127.0.0.1:8766"
