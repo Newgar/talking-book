@@ -14,6 +14,7 @@ from typing import Any
 from . import paths  # noqa: F401  # 必须在导入 app.* 之前执行
 from . import voices
 from .bookgen.base import ProviderError
+from .bookgen.character_profile import describe_for_voice
 from .bookgen.outline import generate_outline
 from .bookgen.page import (
     generate_image_prompt,
@@ -75,6 +76,15 @@ LOCAL_STYLES: list[dict[str, str]] = [
 ]
 
 MAX_SEED = 65535
+
+VOICE_SYSTEM_PROMPT = (
+    "你是儿童绘本的角色音色设计师。根据角色资料输出一段中文音色描述，"
+    "覆盖性别、年龄、音调、语速、情感、特点、用途，不超过 120 字；"
+    "只输出描述本身，不要解释，不要模仿具体人物。"
+    "若资料里有「音色补充」，必须优先遵循。"
+)
+VOICE_FALLBACK_PROMPT = "温柔自然的儿童绘本角色声音，吐字清晰，语速适中，语气亲切。"
+MAX_VOICE_PROMPT_CHARS = 120
 
 
 def _wrap(action: str, exc: BaseException) -> CloudError:
@@ -229,6 +239,20 @@ class LocalClient:
         except Exception:  # noqa: BLE001 - 由 provider 抛出更具体的中文错误
             return ""
 
+    def _voice_prompt(self, character: dict[str, Any]) -> str:
+        """让文本模型把角色资料总结成音色描述；失败时用固定兜底。"""
+        try:
+            text = self._chat().complete(
+                [
+                    {"role": "system", "content": VOICE_SYSTEM_PROMPT},
+                    {"role": "user", "content": describe_for_voice(character)},
+                ]
+            )
+        except Exception:  # noqa: BLE001 - 模型不可用不能阻断建音色
+            return VOICE_FALLBACK_PROMPT
+        cleaned = " ".join(str(text or "").split())
+        return cleaned[:MAX_VOICE_PROMPT_CHARS] or VOICE_FALLBACK_PROMPT
+
     def _preview(
         self, text: str, voice: str | None = None, seed: int | None = None
     ) -> bytes:
@@ -241,7 +265,7 @@ class LocalClient:
         return result.audio
 
     def preview_voice(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """试音：有参考音频先复刻音色，再合成标准试音文本。"""
+        """试音：有参考音频先复刻音色；没有则按角色资料设计音色。"""
         body = payload if isinstance(payload, dict) else {}
         raw = body.get("ref_audio_b64")
         if raw:
@@ -260,11 +284,17 @@ class LocalClient:
                 "seed": seed,
             }
 
-        voice = self._default_voice()
-        audio = self._preview(voices.PREVIEW_TEXT, voice, 0)
+        character = body.get("character") if isinstance(body.get("character"), dict) else {}
+        prompt = self._voice_prompt(character)
+        try:
+            voice, audio = voices.design_voice(
+                self.settings, self.data_dir, prompt, voices.PREVIEW_TEXT
+            )
+        except ProviderError as exc:
+            raise _wrap("音色设计失败", exc) from exc
         return {
-            "voice_key": voice or "default",
-            "voice_prompt": "",
+            "voice_key": voice,
+            "voice_prompt": prompt,
             "preview_text": voices.PREVIEW_TEXT,
             "preview_audio_b64": base64.b64encode(audio).decode("ascii"),
             "seed": 0,

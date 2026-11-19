@@ -19,8 +19,9 @@ cd E:\Media\点读书\program\standalone
 
 `python -m standalone --help` 可查看全部参数。
 
-`data_dir` 默认 `<本目录>/data`，模板默认 `program/templates`，可用
-`STANDALONE_DATA_DIR` / `STANDALONE_TEMPLATES` 覆盖。
+`data_dir` 默认复用 `program/win_py/data`（与云端模式同一套项目库），模板默认
+`program/templates`，可用 `STANDALONE_DATA_DIR` / `STANDALONE_TEMPLATES` 或
+`WINPY_DATA_DIR` / `WINPY_TEMPLATES` 覆盖。
 
 ## 复用 win_py
 
@@ -90,8 +91,9 @@ cd E:\Media\点读书\program\standalone
   2. `ensure_voice` 按 `sha256` 内容寻址创建百炼自定义音色；
   3. 用返回的真实 `voice_id` 合成标准试音文本；
   4. `voice_key` 直接返回该 `voice_id`，角色保存后页面配音会复用它。
+- 没有参考音频时，先用文本模型按角色资料生成音色描述，再调用百炼 voice design 创建音色并返回试音。
 - 创建结果写入 `<data_dir>/voices.json`；同一段参考音频只创建一次。
-- `reroll_voice` 命中已复刻音色时用它重抽，否则回退「模型配置」里的默认音色。
+- `reroll_voice` 命中已复刻/设计音色时用它重抽，否则回退「模型配置」里的默认音色。
 - 页面配音只有在该音色确实存在于 `voices.json` 时才使用，未复刻的旧角色回退默认音色，不会把角色 id 当上游音色。
 
 ## win_app 双模式

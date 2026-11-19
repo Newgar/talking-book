@@ -244,6 +244,119 @@ def test_customization_url(base, expected):
     assert voices.customization_url(base) == expected
 
 
+# ---------------------------------------------------------------- design_voice
+
+
+def test_design_voice_payload_and_save(tmp_path, monkeypatch):
+    preview_audio = b"RIFF-design-preview"
+    upstream = FakeUpstream(
+        create_body={
+            "output": {
+                "voice_id": "design-voice-1",
+                "preview_audio": {"data": _b64(preview_audio)},
+            }
+        }
+    )
+    _install(monkeypatch, upstream)
+
+    voice_id, audio = voices.design_voice(
+        _settings(), tmp_path, "温柔的女声，语速稍慢", voices.PREVIEW_TEXT
+    )
+
+    assert voice_id == "design-voice-1"
+    assert audio == preview_audio
+    assert len(upstream.posts) == 1
+    url, headers, payload, timeout = upstream.posts[0]
+    assert url == "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/customization"
+    assert headers["Authorization"] == "Bearer sk-test"
+    assert payload["model"] == "voice-enrollment"
+    assert payload["input"]["action"] == "create_voice"
+    assert payload["input"]["target_model"] == "qwen-audio-3.1-tts-flash"
+    assert payload["input"]["voice_prompt"] == "温柔的女声，语速稍慢"
+    assert payload["input"]["preview_text"] == voices.PREVIEW_TEXT
+    assert payload["input"]["language_hints"] == ["zh"]
+    assert payload["input"]["prefix"].startswith("d")
+    assert len(payload["input"]["prefix"]) == 13
+    assert "audio" not in payload["input"], "音色设计不应携带参考音频"
+    assert timeout == 5
+
+    stored = json.loads((tmp_path / "voices.json").read_text(encoding="utf-8"))
+    entry = next(iter(stored.values()))
+    assert entry["voice_id"] == "design-voice-1"
+    assert entry["model"] == "qwen-audio-3.1-tts-flash"
+    assert entry["voice_prompt"] == "温柔的女声，语速稍慢"
+    assert entry["created_at"]
+    assert voices.is_known(tmp_path, "design-voice-1")
+
+
+@pytest.mark.parametrize(
+    ("body", "keyword"),
+    [
+        ({"output": {"preview_audio": {"data": _b64(b"x")}}}, "音色编号"),
+        ({"output": {"voice_id": "design-voice-1"}}, "试音音频"),
+        ({"output": {}}, "音色编号"),
+    ],
+)
+def test_design_voice_missing_fields_raise(tmp_path, monkeypatch, body, keyword):
+    upstream = FakeUpstream(create_body=body)
+    _install(monkeypatch, upstream)
+
+    with pytest.raises(ProviderError) as info:
+        voices.design_voice(_settings(), tmp_path, "温柔女声", voices.PREVIEW_TEXT)
+    assert "音色设计失败" in str(info.value)
+    assert keyword in str(info.value)
+    assert not (tmp_path / "voices.json").exists()
+
+
+def test_design_voice_4xx_raises_chinese_error(tmp_path, monkeypatch):
+    upstream = FakeUpstream(
+        create_status=400,
+        create_body={"code": "InvalidParameter", "message": "voice prompt too long"},
+    )
+    _install(monkeypatch, upstream)
+
+    with pytest.raises(ProviderError) as info:
+        voices.design_voice(_settings(), tmp_path, "温柔女声", voices.PREVIEW_TEXT)
+    message = str(info.value)
+    assert "音色设计失败" in message
+    assert "voice prompt too long" in message
+
+
+def test_design_voice_timeout_raises_chinese_error(tmp_path, monkeypatch):
+    import httpx
+
+    def boom(url, headers, payload, timeout):
+        raise httpx.ConnectTimeout("timeout")
+
+    monkeypatch.setattr(voices, "_post", boom)
+
+    with pytest.raises(ProviderError) as info:
+        voices.design_voice(_settings(), tmp_path, "温柔女声", voices.PREVIEW_TEXT)
+    message = str(info.value)
+    assert "音色设计失败" in message
+    assert "超时" in message
+    assert not (tmp_path / "voices.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("prompt", "text", "keyword"),
+    [
+        ("", voices.PREVIEW_TEXT, "音色描述"),
+        ("温柔女声", "", "试音文本"),
+    ],
+)
+def test_design_voice_requires_prompt_and_text(
+    tmp_path, monkeypatch, prompt, text, keyword
+):
+    upstream = FakeUpstream()
+    _install(monkeypatch, upstream)
+
+    with pytest.raises(ProviderError) as info:
+        voices.design_voice(_settings(), tmp_path, prompt, text)
+    assert keyword in str(info.value)
+    assert upstream.posts == []
+
+
 # -------------------------------------------------------------------- _tts_jobs
 
 
@@ -317,15 +430,20 @@ def test_preview_voice_enrolls_reference_audio(tmp_path, monkeypatch):
     assert fake_tts.calls[0][1] == VOICE_ID
 
 
-def test_preview_voice_without_reference_uses_default_voice(tmp_path, monkeypatch):
+def test_preview_voice_without_reference_uses_design(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        voices, "design_voice", lambda settings, data_dir, prompt, text: ("design-voice", b"RIFF-design")
+    )
     fake_tts = FakeTts()
     client = _client(tmp_path, monkeypatch, fake_tts)
 
     result = client.preview_voice({"character": {"name_cn": "佩奇"}})
 
-    assert result["voice_key"] == "Cherry"
+    assert result["voice_key"] == "design-voice"
     assert result["preview_text"] == voices.PREVIEW_TEXT
-    assert fake_tts.calls[0][1] == "Cherry"
+    assert result["voice_prompt"]
+    assert base64.b64decode(result["preview_audio_b64"]) == b"RIFF-design"
+    assert fake_tts.calls == []
 
 
 def test_reroll_voice_uses_known_voice(tmp_path, monkeypatch):

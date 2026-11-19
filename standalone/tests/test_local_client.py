@@ -57,12 +57,18 @@ PAGE_JSON = {
 
 
 class FakeChat:
+    """默认返回大纲/页面 JSON；音色设计请求返回一段描述。"""
+
+    VOICE_DESCRIPTION = "温柔的女声，语速稍慢，语气亲切，适合讲睡前故事。"
+
     def __init__(self) -> None:
         self.calls: list[list[dict]] = []
 
     def complete(self, messages: list[dict]) -> str:
         self.calls.append(messages)
         system = str(messages[0].get("content") or "")
+        if "音色设计师" in system:
+            return self.VOICE_DESCRIPTION
         if "分页策划助手" in system:
             return json.dumps(OUTLINE_JSON, ensure_ascii=False)
         if "生图提示词助手" in system:
@@ -235,24 +241,96 @@ def test_chat_url_normalization():
         chat_url("")
 
 
-def test_preview_voice_uses_default_voice(monkeypatch):
+def test_preview_voice_uses_reference_enrollment(monkeypatch, tmp_path):
     import base64
 
+    from standalone import voices
     from standalone.local_client import LocalClient as ClientClass
-    from standalone.voices import PREVIEW_TEXT
 
     fake_tts = FakeTts()
     monkeypatch.setattr(ClientClass, "_tts", lambda self: fake_tts)
-    client = _client(FakeChat())
+    monkeypatch.setattr(voices, "ensure_voice", lambda settings, data_dir, sample: "ref-voice")
+    client = LocalClient(FakeSettings(), data_dir=tmp_path, chat_factory=lambda: FakeChat())
+
+    result = client.preview_voice(
+        {"character": {"name_cn": "佩奇"}, "ref_audio_b64": base64.b64encode(b"RIFF-ref").decode()}
+    )
+
+    assert result["voice_key"] == "ref-voice"
+    assert result["voice_prompt"] == ""
+    assert result["preview_text"] == voices.PREVIEW_TEXT
+    assert fake_tts.calls[0][1] == "ref-voice"
+
+
+def test_preview_voice_without_reference_designs_voice(monkeypatch, tmp_path):
+    import base64
+
+    from standalone import voices
+    from standalone.local_client import LocalClient as ClientClass
+
+    design_calls: list[tuple] = []
+
+    def fake_design(settings, data_dir, voice_prompt, preview_text):
+        design_calls.append((data_dir, voice_prompt, preview_text))
+        return "design-voice", b"RIFF-design"
+
+    def _no_tts(_self):
+        raise AssertionError("音色设计直接返回试音，不应调用 TTS")
+
+    monkeypatch.setattr(voices, "design_voice", fake_design)
+    monkeypatch.setattr(ClientClass, "_tts", _no_tts)
+    chat = FakeChat()
+    client = ClientClass(FakeSettings(), data_dir=tmp_path, chat_factory=lambda: chat)
+
+    result = client.preview_voice(
+        {
+            "character": {
+                "name_cn": "佩奇",
+                "species_type": "animal",
+                "gender": "female",
+                "age_group": "child",
+                "personality": "活泼",
+                "voice_style": "声音甜一点",
+            }
+        }
+    )
+
+    assert result["voice_key"] == "design-voice"
+    assert result["voice_prompt"] == FakeChat.VOICE_DESCRIPTION
+    assert result["preview_text"] == voices.PREVIEW_TEXT
+    assert result["seed"] == 0
+    assert base64.b64decode(result["preview_audio_b64"]) == b"RIFF-design"
+    assert design_calls[0][0] == tmp_path
+    assert design_calls[0][1] == FakeChat.VOICE_DESCRIPTION
+    assert design_calls[0][2] == voices.PREVIEW_TEXT
+    # 角色资料必须交给文本模型
+    system = str(chat.calls[-1][0].get("content") or "")
+    assert "音色设计师" in system
+    assert "音色补充" in str(chat.calls[-1][1].get("content") or "")
+
+
+def test_preview_voice_design_falls_back_when_chat_fails(monkeypatch, tmp_path):
+    from standalone import voices
+
+    class BrokenChat:
+        def complete(self, messages):
+            raise RuntimeError("模型不可用")
+
+    captured: list[str] = []
+
+    def fake_design(settings, data_dir, voice_prompt, preview_text):
+        captured.append(voice_prompt)
+        return "design-voice", b"RIFF-design"
+
+    monkeypatch.setattr(voices, "design_voice", fake_design)
+    client = LocalClient(
+        FakeSettings(), data_dir=tmp_path, chat_factory=lambda: BrokenChat()
+    )
 
     result = client.preview_voice({"character": {"name_cn": "佩奇"}})
 
-    assert result["voice_key"] == "Cherry"
-    assert result["voice_prompt"] == ""
-    assert result["seed"] == 0
-    assert result["preview_text"] == PREVIEW_TEXT
-    assert base64.b64decode(result["preview_audio_b64"]) == b"RIFF-preview"
-    assert fake_tts.calls[0][1] == "Cherry"
+    assert result["voice_key"] == "design-voice"
+    assert captured == ["温柔自然的儿童绘本角色声音，吐字清晰，语速适中，语气亲切。"]
 
 
 def test_reroll_voice_uses_seed(monkeypatch):

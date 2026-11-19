@@ -36,9 +36,12 @@ ensure_win_py_path()
 
 
 def default_data_dir() -> Path:
-    """单用户数据目录：默认 standalone/data，可用 STANDALONE_DATA_DIR / WINPY_DATA_DIR 覆盖。"""
+    """单用户数据目录：默认复用 program/win_py/data，可用 STANDALONE_DATA_DIR / WINPY_DATA_DIR 覆盖。"""
     raw = (os.environ.get("STANDALONE_DATA_DIR") or os.environ.get("WINPY_DATA_DIR") or "").strip()
-    return Path(raw).resolve() if raw else (PROJECT_ROOT / "data").resolve()
+    if raw:
+        return Path(raw).resolve()
+    # 开发环境与 win_py 共用同一套 books/characters，win_app 切换模式不会丢项目。
+    return (WIN_PY_ROOT / "data").resolve()
 
 
 def default_template_root() -> Path:

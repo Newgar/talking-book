@@ -16,6 +16,7 @@ import json
 import logging
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -255,6 +256,93 @@ def _poll_until_ready(
 # --------------------------------------------------------------------------- 入口
 
 
+def _enrollment_settings(model_settings: Any) -> tuple[dict[str, str], str, float, str]:
+    """读取并校验音色接口配置，返回 ``(headers, model, timeout, url)``。"""
+    config = _config(model_settings)
+    provider = str(config.get("provider") or "bailian").strip().lower() or "bailian"
+    if provider != "bailian":
+        raise ProviderError("目前仅支持百炼（bailian）音色功能")
+    api_key = str(config.get("api_key") or "").strip()
+    if not api_key:
+        raise ProviderError("尚未配置语音模型密钥，请在「模型配置」中填写")
+    model = str(config.get("model") or "").strip() or DEFAULT_TARGET_MODEL
+    try:
+        timeout = float(config.get("timeout") or DEFAULT_TIMEOUT)
+    except (TypeError, ValueError):
+        timeout = DEFAULT_TIMEOUT
+    url = customization_url(str(config.get("base_url") or ""))
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    return headers, model, timeout, url
+
+
+def design_voice(
+    model_settings: Any,
+    data_dir: Path,
+    voice_prompt: str,
+    preview_text: str,
+) -> tuple[str, bytes]:
+    """用文字描述创建音色，直接返回 ``(voice_id, 试音音频)``。"""
+    prompt = str(voice_prompt or "").strip()
+    text = str(preview_text or "").strip()
+    if not prompt:
+        raise ProviderError("音色描述不能为空")
+    if not text:
+        raise ProviderError("试音文本不能为空")
+
+    headers, model, timeout, url = _enrollment_settings(model_settings)
+    token = uuid.uuid4().hex
+    payload = {
+        "model": ENROLLMENT_MODEL,
+        "input": {
+            "action": "create_voice",
+            "target_model": model,
+            "prefix": "d" + token[:12],
+            "voice_prompt": prompt,
+            "preview_text": text,
+            "language_hints": ["zh"],
+        },
+    }
+
+    try:
+        status, body = _post(url, headers, payload, timeout)
+    except (httpx.TimeoutException, httpx.TransportError) as exc:
+        raise ProviderError("音色设计失败：连接语音服务超时，请稍后重试") from exc
+
+    if status >= 400:
+        raise ProviderError(f"音色设计失败：{_message(body)}")
+
+    output = body.get("output")
+    output = output if isinstance(output, dict) else {}
+    voice_id = str(output.get("voice_id") or "").strip()
+    if not voice_id:
+        raise ProviderError("音色设计失败：上游未返回音色编号")
+
+    preview = output.get("preview_audio")
+    encoded = str(preview.get("data") or "").strip() if isinstance(preview, dict) else ""
+    if not encoded:
+        raise ProviderError("音色设计失败：上游未返回试音音频")
+    try:
+        audio = base64.b64decode(encoded, validate=False)
+    except (binascii.Error, ValueError) as exc:
+        raise ProviderError("音色设计失败：上游返回的试音音频无效") from exc
+    if not audio:
+        raise ProviderError("音色设计失败：上游返回的试音音频为空")
+
+    with _LOCK:
+        registry = _read_registry(Path(data_dir))
+        registry[f"design:{token}"] = {
+            "voice_id": voice_id,
+            "model": model,
+            "voice_prompt": prompt,
+            "created_at": _now(),
+        }
+        _write_registry(Path(data_dir), registry)
+    return voice_id, audio
+
+
 def ensure_voice(model_settings: Any, data_dir: Path, sample: bytes) -> str:
     """确保该参考音频对应的音色已创建，返回上游 ``voice_id``。"""
     if not sample:
@@ -267,23 +355,7 @@ def ensure_voice(model_settings: Any, data_dir: Path, sample: bytes) -> str:
         if isinstance(existing, dict) and str(existing.get("voice_id") or "").strip():
             return str(existing["voice_id"]).strip()
 
-        config = _config(model_settings)
-        provider = str(config.get("provider") or "bailian").strip().lower() or "bailian"
-        if provider != "bailian":
-            raise ProviderError("目前仅支持百炼（bailian）音色复刻")
-        api_key = str(config.get("api_key") or "").strip()
-        if not api_key:
-            raise ProviderError("尚未配置语音模型密钥，请在「模型配置」中填写")
-        model = str(config.get("model") or "").strip() or DEFAULT_TARGET_MODEL
-        try:
-            timeout = float(config.get("timeout") or DEFAULT_TIMEOUT)
-        except (TypeError, ValueError):
-            timeout = DEFAULT_TIMEOUT
-        url = customization_url(str(config.get("base_url") or ""))
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+        headers, model, timeout, url = _enrollment_settings(model_settings)
 
         payload = _create_payload(sample, "d" + digest[:12], model)
         try:
